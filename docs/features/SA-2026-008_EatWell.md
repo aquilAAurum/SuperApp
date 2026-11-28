@@ -27,7 +27,9 @@ EatWell (aquilAAurum/EatWell, earlier "NutriSnap") is a standalone vibe-coded ap
 | :-- | :-- | :-- | :-- |
 | **R1** | `eatwell` | Today (date switcher, budget ring, macros, meals), add food (search over 139 builtin foods, own foods, recents, favorites, quick add calories, servings), water (+/−), weight log, Trends (weight vs goal with ETA, calories vs budget, steps), Foods (own foods, favorites), Goals (Mifflin-St Jeor budget, weekly rate, safety floor, override, macro split, water goal, units). Health Connect: activity tiles (steps, active calories, exercise, sleep), exercise calories added to the budget, meals/weight/water written back. Gentle mode (low-residue choices first, from the Crohn's flare work in the old app). | **Built** (this change) |
 | R2 | `eatwell` | Barcode scan and packaged-food search (camera via M4 `files.pick`/camera; OpenFoodFacts through a server proxy, M6 pattern, so the phone never calls it directly). Copy a previous day / meal. Per-meal reminders (opt-in, `notify.post`). Import from the old app's JSON export. | Planned |
-| R3 | `mealplan` | Weekly meal planner (own recipes, family variants); logs planned meals into EatWell over the bus (M5 `eatwell.entry.create` request). Optional AI meal ideas via `ai.chat` (M6) with no coaching. | Planned |
+| **R3** | `eatwell` (Plan, Groceries tabs) | Recipes (ingredient lines parsed for amounts, per-serving nutrients), weekly meal plan (recipes or any food per day and meal, planned vs budget, copy last week, log a planned meal to the diary), grocery list (build from the week's plan scaled by servings and merged, manual items, aisles, check off, clear). Built **inside EatWell** rather than a separate `mealplan` subapp: subapps can only write their own collections and the M5 bus does not exist yet, so a separate app could not log to the diary. Split later if wanted. Optional AI meal ideas via `ai.chat` (M6) remain future work. | **Built** (0.3.0) |
+
+**R1.1 (0.2.0, after first phone use):** search returned nothing for ordinary words because the list had 139 foods and plurals did not match ("eggs" vs "Egg"). Fixed by singular-insensitive matching and a bundled reference database of 6,494 foods per 100 g (TempoLife dataset, CC-BY-4.0, mostly USDA SR Legacy; attribution in the Foods tab, `subapps/eatwell/data/README.md`), logged by weight (g or oz). Curated foods with real servings still rank first. Shipped as a subapp update (ADR-009), no APK.
 
 Out of scope: ads, coaching, social features, a subscription tier, AI photo calorie estimation (unreliable; may return as an explicit "estimate" in R3).
 
@@ -40,6 +42,9 @@ Out of scope: ads, coaching, social features, a subscription tier, AI photo calo
 | `eatwell_weights` | One weight per day (kg) | |
 | `eatwell_water` | Water additions (ml) | |
 | `eatwell_settings` | Profile and goals (units, sex, birth year, height, activity, goal weight, weekly rate, override, macro split, water goal, toggles) | One live record |
+| `eatwell_recipes` | Recipes: name, servings made, ingredient lines `[{qty, unit, name}]`, per-serving nutrients, notes, favorite | R3, migration `1764633600_eatwell_plan.js` |
+| `eatwell_plan` | Planned meals: date, meal, recipe or food ref, servings, per-serving nutrients copied at planning time, `logged_entry` once logged | R3 |
+| `eatwell_groceries` | Shopping list: name, qty, unit, aisle, checked, source (`manual` or `plan:<week>`) | R3 |
 
 All are synced collections (version, soft delete, owner-only rules, writes only through `/api/sa/ops`). Health Connect readings are **not** stored (ADR-010 §8).
 

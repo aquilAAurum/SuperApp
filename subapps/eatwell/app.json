@@ -1,18 +1,41 @@
 {
   "id": "eatwell",
   "name": "EatWell",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "sdk": ">=1.1 <2.0",
   "entry": "index.html",
-  "formFactors": ["phone", "tablet"],
+  "formFactors": [
+    "phone",
+    "tablet"
+  ],
   "scopes": {
-    "required": ["data.own"],
-    "optional": ["device.health.read", "device.health.write", "device.haptics"]
+    "required": [
+      "data.own"
+    ],
+    "optional": [
+      "device.health.read",
+      "device.health.write",
+      "device.haptics"
+    ]
   },
-  "collections": ["eatwell_entries", "eatwell_foods", "eatwell_weights", "eatwell_water", "eatwell_settings"],
-  "events": { "emits": [], "listens": [] },
+  "collections": [
+    "eatwell_entries",
+    "eatwell_foods",
+    "eatwell_weights",
+    "eatwell_water",
+    "eatwell_settings",
+    "eatwell_recipes",
+    "eatwell_plan",
+    "eatwell_groceries"
+  ],
+  "events": {
+    "emits": [],
+    "listens": []
+  },
   "deepLinks": [],
   "intents": [],
   "car": null,
-  "background": { "tasks": [] }
+  "background": {
+    "tasks": []
+  }
 }
