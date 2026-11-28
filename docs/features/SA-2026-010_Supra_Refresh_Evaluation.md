@@ -1,0 +1,173 @@
+# Feature Name: Supra refresh (evaluation of the UI & Architecture Redesign Specification)
+
+- **Feature ID:** SA-2026-010
+- **Version:** 0.1   · **Status:** Proposal   · **Date:** 2026-11-28
+- **Owner(s):** Qz (product), Jane (design), Russ (shell/server), Priya (security)   · **T-Shirt Size:** XL (whole spec) / M (Option A)
+- **Source:** *Supra Super App: UI & Architecture Redesign Specification* (11 pages, Nick, 2026-11-28)
+- **Sequencing:** starts after the current Contacts, Weather and EatWell work is completed
+
+This document checks the spec against how Supra is built today (`main` at db8030e), lists the issues that would come up, and offers three ways to implement it. Nothing here is decided. Nick picks an option, and the ADRs listed in §6 are then written and accepted before build starts.
+
+## 1. Executive Summary
+
+The spec's product direction fits what Today already does: one scroll, an agenda at the centre, people to reach, glance cards, and quick add. About 60% of it is a **visual and interaction refresh** that the current Svelte shell can absorb in one to two sprints with no architecture change.
+
+The remaining 40% is written as if Supra were a **native Kotlin app** (Room, WorkManager, `Dispatchers.IO`, Baseline Profiles, R8, `TouchDelegate`, AICore). Supra is a Capacitor WebView shell with sandboxed subapps (ADR-002, ADR-003). Those items are still possible, but each one is a **native plugin** with its own security review, and a few would conflict with accepted ADRs.
+
+It also assumes subapps that **do not exist yet**:
+- **Hello** is a demo subapp, not a messaging app.
+- **Local News** and **Calendar** have no code.
+- **Family** categories (spouse, kids) need shared data between users, and PocketBase rules today are strictly owner-only.
+
+**Recommendation:** Option B (§5), the refresh plus the Andon actions and device-calendar ingestion, delivered in three releases. Travel/traffic, widgets, the status-bar chip, family lanes and natural-language parsing go to a later phase, each behind its own ADR.
+
+## 2. What already exists (the spec builds on these)
+
+| Spec idea | Supra today | Gap |
+| :-- | :-- | :-- |
+| Single continuous scroll, no paging (§1) | Today is one scroll; *People to reach* is already a horizontal strip | None; keep |
+| 4 zones (§1, §4) | Now card, People to reach, Agenda, Apps + Sync centre/Diagnostics buttons | Strip the buttons, restyle; see issue I-1 on zone count |
+| Local-first optimistic writes (§6.1) | Encrypted SQLCipher mirror + outbox (ADR-004); writes apply locally, then sync with a 250 ms debounce | Measure the frame budget on-device; no rewrite needed |
+| Live subapp tiles (§4.6) | `core_glances` cards projected on the server (ADR-011); EatWell intake already projected | Add Contacts "N due" and Weather glances; render tiles from glances |
+| Subapp fault isolation, cached fallback (§7.2) | Subapps run in sandboxed iframes; Today never runs subapp code; glances are data | Already satisfied by design. Tiles read synced glances, so there is no 100 ms subapp call to time out |
+| Health Connect (§8.2) | ADR-010 accepted: `device.health.*`, aggregates only, never stored on Today | Change tokens are a plugin change; see I-9 |
+| Contacts cadence and touch log (§4.3) | Contacts subapp has "log a touch"; reach-out due dates projected into `core_agenda` | Bottom sheet on Today needs a shell → Contacts write path (I-4) |
+| Settings holds system tools (§5) | Settings has server URL, health toggle and subapp versions; Sync centre and Diagnostics are separate screens | Move entry points only |
+| Lock-screen privacy (§10.3) | No notifications yet (M4 backlog) | Design them private from the start |
+
+## 3. Issues found
+
+Severity: **High** means it blocks or conflicts with an accepted decision, **Med** needs a decision before build, and **Low** is a fix inside the work.
+
+### Product and scope
+
+- **I-1 (Med) The zone count is inconsistent.** §1 caps Today at four zones: Context Bar, Andon Queue, Agenda and Dock. §4 then numbers Zone 1 as Free Time, Zone 2 Andon, Zone 3 Agenda and Zone 4 News + Dock. On top of those sit a context bar, Hello banners and a Local News card, which makes five or six bands. *Proposal:* the header is chrome and does not count. The zones are (1) Now/Free time, (2) Exceptions (people + priority messages), (3) Agenda, (4) Digest + Dock.
+- **I-2 (High) Hello is not a messaging app.** "Unread direct messages", "Message in Hello", "pinned contacts" and "0 unread" all assume a chat product. `subapps/hello` is the bridge demo. Android does not let a third-party app read SMS, Signal or WhatsApp threads, except through notification capture, which the spec itself defers to Phase 2. *Options:*
+  - (a) Drop the Hello surfaces from this release.
+  - (b) Make "Message" hand off to the contact's preferred channel. Contacts already routes channels (ADR-007), so this opens SMS, Signal or WhatsApp with the number filled in.
+  - (c) Build Hello as a real messaging product, which is a separate feature.
+  - *Recommend (b) now, and (c) only if wanted.*
+- **I-3 (High) Local News and Weather have no subapp or data source.** The repo has no weather work yet. If Weather is being built elsewhere, its output should be a `core_glances` card (`app_id: weather`) so Today reads it like EatWell. The news card needs a source (RSS feeds or a news API) fetched **by the mini PC** on a cron and stored as glances. That keeps the phone's location and reading habits off third-party servers and makes the card work offline. It needs an ADR covering source choice, location precision (city level) and retention.
+- **I-4 (Med) Inline actions write another app's data.** "Log Touchpoint" on Today writes a Contacts interaction. ADR-011 deliberately limits the shell to completing its **own** items (`assertAppOwns`). *Options:*
+  - (a) The shell sends a typed intent over the bus and Contacts performs the write. This is cleanest but needs the M5 bus.
+  - (b) Add a narrow, audited shell capability `contacts.logTouch` on the server: a hook validates and writes the interaction and the projection updates.
+  - *Recommend (b) as an ADR-011 amendment, so it is not blocked on M5.*
+- **I-5 (High) The family categories need shared data that does not exist.** Spouse, Kid 1, Kid 2 and Shared Family Events require either several users sharing calendars or one owner tagging items by person. Every collection is owner-only today, and opening that up is a security model change (Track F). *Recommend:* phase 1 uses **single owner + category tag**. Items carry a `category` (you / partner / kid1 / kid2 / family / fyi) chosen by the owner. That is enough for the colour channel and the filter chips. Real multi-user sharing gets its own ADR later.
+- **I-6 (Med) Travel and traffic need a paid API and location.** "When to leave", prep-start traffic pulls and Navigate need a routing provider (e.g. Google Routes, which is billed), the device's location (`device.location` is declared but not built, M4), and the event's address. The API key must stay on the mini PC (as `core_integrations` already does for Claude), and the phone asks the server. Navigate is an external launch (`google.navigation:` intent, M4). *Recommend:* a later phase. Phase 1 can parse `+25m drive +10m prep` into a fixed lead-in with no traffic lookups.
+- **I-7 (Low) The "27d+ overdue (5)" header hides real differences.** It works today only because every imported contact shares one date (seen on device 2026-11-28). With real data, counts differ. *Proposal:* header "People to reach · 5 overdue", oldest first, days shown only on the bottom sheet. Also decide how contacts with no logged touch count: overdue, or "not yet scheduled".
+
+### Architecture and platform
+
+- **I-8 (High) The native-only items are mapped onto a WebView app.** §6–§8 name Room, WorkManager, `Dispatchers.IO`, Baseline Profiles, R8 full-mode, `TouchDelegate` and AICore. In Supra:
+  - **Room → already SQLCipher** through the Capacitor plugin (ADR-004). Keep it.
+  - **WorkManager** for unmetered/battery-not-low subapp updates and background sync is valid, but it needs a small Kotlin plugin. Today, subapp updates are checked on app open and by hand (ADR-009); there is no 6-hour poll to replace.
+  - **`Dispatchers.IO`, Baseline Profiles, R8** only affect native code. Supra's cold start is dominated by WebView start-up and JS bundle parsing.
+  - **`TouchDelegate`** → CSS padding gets the same 48 dp hit area.
+- **I-9 (Med) The 400 ms cold start is unlikely in a Capacitor shell.** WebView start-up alone is typically 300–600 ms on current Pixels. *Options:*
+  - (a) Measure first (on-device trace) and set the budget from data.
+  - (b) Paint a cached Today snapshot immediately from the mirror, which is perceived start-up.
+  - (c) A native Today screen, which would be a rewrite and is not recommended.
+  - *Recommend (a) + (b)*, with the release gate written as "first meaningful paint < 400 ms after the WebView is ready; total cold start measured and tracked".
+- **I-10 (High) LWW conflicts with ADR-004.** §7.3 asks for **last-write-wins with monotonic timestamps** for discrete actions. ADR-004 uses version checks (`baseVersion`) and surfaces conflicts in Sync centre, so nothing is silently lost. Append-only ledgers for cumulative data (calories, water) already match how EatWell entries work: each log is its own record. *Recommend:* keep ADR-004. Allow LWW only for fields where losing an older value is harmless (e.g. a focus block's title), listed per field in an ADR-004 amendment.
+- **I-11 (Med) Push-driven sync means FCM.** Waking the phone from the server needs Firebase Cloud Messaging, which means a Google project, a server key on the mini PC and a Google dependency. Today Supra uses PocketBase realtime (SSE) while the app is open, plus catch-up on open. *Options:*
+  - (a) Keep realtime + catch-up, and add a WorkManager periodic sync on unmetered networks.
+  - (b) Add FCM data messages (content-free pings only).
+  - *Recommend (a)*. Choose (b) only if departure alerts must fire while the app has not been opened.
+- **I-12 (Low) Protobuf/MessagePack is not worth it here.** Sync payloads are small JSON, and Tailscale Serve can gzip responses. Binary formats would add a schema toolchain to PocketBase's JS hooks and the bridge contracts (Ajv). *Recommend:* reject. Add response compression and measure bytes per sync instead.
+- **I-13 (Med) Device-to-device migration conflicts with the encryption design.** The SQLCipher key lives in the Android Keystore, which is hardware-bound and does not transfer, so a copied database would not decrypt. The server is the source of truth, so migrating to a Pixel 11 is: install, sign in, sync. *Recommend:* drop the D2D item and keep `allowBackup` off for the mirror.
+- **I-14 (Med) On-device natural-language parsing.** AICore (Gemini Nano) availability and its API are device- and version-gated. *Recommend:* v1 is a **deterministic grammar** covering times, durations, `+Nm drive/prep`, calorie amounts, "call/ping <name>" matched against Contacts, and quick chips. It is fully local and testable. An LLM fallback via AICore or the M6 Claude route can come later behind a setting.
+- **I-15 (Med) Widgets and the status-bar chip are native surfaces showing private data.**
+  - **Home/lock-screen widgets** need a Kotlin AppWidget (Glance) reading a small snapshot the shell writes. The snapshot is plaintext outside SQLCipher, so it must hold only what the widget shows, and lock-screen versions must redact.
+  - The **status-bar chip** (dynamic small-icon bitmap on an ongoing notification) is feasible with `IconCompat.createWithBitmap`. It is opt-in and needs `POST_NOTIFICATIONS`.
+  - Both are plugin work; schedule them after M4 notifications.
+- **I-16 (Low) Calendar ingestion is easiest through Android's `CalendarProvider`.** It reads every calendar already synced to the phone (Google and Outlook accounts) with no OAuth and no server secrets. Microsoft Graph or the Google API would add tokens to the mini PC. *Recommend:* use `CalendarProvider`, read-only, with events kept only on-device: mirrored into the local store, never synced to the server. Write-back stays a later decision.
+
+### Design system
+
+Contrast was computed for the proposed palette (WCAG 2.1, normal text needs 4.5:1):
+
+| Pair | Ratio | Verdict |
+| :-- | :-- | :-- |
+| text-primary `#F1F5F9` on card `#131822` | 16.2 | Pass |
+| text-secondary `#94A3B8` on card | 6.9 | Pass |
+| accent `#3B82F6` on card (text/links) | 4.8 | Pass |
+| **white on accent `#3B82F6`** (active day pill, CTA, `+`) | **3.7** | **Fail for text**. Use `#2563EB` (about 5.2:1 with white) or dark text on `#3B82F6` (5.3:1) |
+| health `#10B981` / contacts `#F59E0B` / cyan `#06B6D4` on card | 7.0 / 8.3 / 7.3 | Pass |
+| **news/FYI violet `#8B5CF6` on card** | **4.2** | **Fail for text**, passes 3:1 for icons/bars. Lighten to about `#A78BFA` for text |
+| rose `#F43F5E` on card | 4.8 | Pass |
+| FYI text at 75% opacity: primary / secondary on canvas | 10.0 / 4.7 | Pass, but secondary is close to the 4.5:1 line |
+
+- **I-17 (Med) Fix the two failing pairs above** before tokens v2 ships. The CI axe check would catch them anyway.
+- **I-18 (Low) "Pure #000000 status bars".** The status bar sits over the WebView's safe-area inset; painting it black is a one-line native setting. The OLED saving is real but small, so keep it.
+- **I-19 (Low) Motion.** Shared-element transitions of 200–250 ms and swipe-to-resolve must respect *Reduce motion*, and the swipe needs a visible button alternative for the axe/keyboard path. The spec's 24 px edge dead zone covers the system back gesture.
+
+## 4. Spec items by fit
+
+| Fit | Items |
+| :-- | :-- |
+| **Do as written** (shell only) | Compact header + silent sync indicator; slim week strip; tokens v2 (with I-17 fixes); translucent badges; settings relocation; collapse "Nothing planned" into one open-window bar; tabular numerals; 2-line clamp + "First L." names; intentional collapse / inbox-zero states; viewport containment (`overflow-x: clip`, contained carousel); 48 dp targets; 130% font scale |
+| **Do with a small decision** | Bottom sheet "Log touch" (I-4); "Block 2h focus" split; suggestion blocks Accept/Dismiss (ADR-011 amendment: suggestions are local, not synced, until accepted); Contacts/Weather/News glances on live tiles (I-3); category tag + filter chips (I-5 phase 1); quick-add grammar + chips (I-14) |
+| **Needs a native plugin + ADR** | Device calendars (I-16); notifications + channels + quiet hours (M4); WorkManager sync/updates (I-8, I-11); widgets (I-15); status-bar chip (I-15); haptics on swipe (plugin already installed) |
+| **Needs external services + ADR** | Weather/News sources (I-3); routing/traffic + Navigate (I-6); FCM (I-11, optional) |
+| **Recommend not doing** | Protobuf/MessagePack (I-12); D2D database transfer (I-13); blanket LWW (I-10); Baseline Profile/R8 as a start-up fix (I-9); native rewrite of Today |
+
+## 5. Implementation options
+
+### Option A: Visual refresh only (about 1–2 sprints, size M)
+- **Scope:** everything in "Do as written". Live tiles cover only what glances already provide (EatWell), plus Contacts "N due", which the shell computes from `core_agenda`.
+- **ADRs:** none new; tokens v2 recorded in the design brief.
+- **Risk:** low. It changes no data model, permissions or network behaviour.
+- **Leaves out:** inline actions, calendars, notifications, news.
+
+### Option B (recommended): Refresh + Andon actions + device calendars (about 3 releases, size L)
+- **R1 "Clean field"** = Option A, plus the I-17 colour fixes and the 27-day header fix (I-7).
+- **R2 "One-tap resolution":**
+  - Log touch bottom sheet (I-4b)
+  - Message hand-off through the contact's preferred channel (I-2b)
+  - Accept/Dismiss suggested blocks
+  - Focus split chips
+  - Quick-add grammar + context chips (I-14)
+  - Category tag + filter chips (I-5 phase 1)
+  - Weather + News glances fed by mini PC crons (I-3)
+- **R3 "Zero-open":**
+  - `CalendarProvider` read-only plugin (I-16)
+  - M4 notifications: channels, quiet hours, private lock-screen versions, actionable EatWell/Contacts nudges
+  - WorkManager unmetered sync (I-11a)
+  - Cold-start measurement + snapshot paint (I-9)
+- **ADRs:** ADR-012 Today v2 (zones, suggestions, shell write capability); ADR-013 External calendars (on-device only); ADR-014 Digest sources (weather/news on the mini PC); ADR-015 Notification policy; ADR-004 amendment (LWW fields).
+- **Risk:** medium. New permissions (calendar, notifications) get consent sheets (ADR-010 pattern) and threat model entries.
+
+### Option C: Full spec (multi-quarter, size XL)
+- **Scope:** Option B plus travel/traffic and Navigate (I-6), widgets and the status-bar chip (I-15), multi-user family sharing (I-5 phase 2), FCM push (I-11b), on-device LLM parsing (I-14), and Hello as a real messaging app (I-2c).
+- **ADRs:** five or more, including a security model change for sharing and a paid API.
+- **Risk:** high. Three new external dependencies (routing API, FCM, possibly AICore), a plaintext widget snapshot, and cross-user data.
+
+### Comparison
+
+| | A | B | C |
+| :-- | :-- | :-- | :-- |
+| Time-to-exit gain (§North Star) | Moderate: less clutter | High: triage without opening subapps | Highest: zero-open widgets and alerts |
+| New permissions | None | Calendar, notifications | + location, background, possibly FCM |
+| External services | None | Weather/news feeds (from the mini PC) | + routing API, FCM |
+| Accepted ADRs touched | None | ADR-011 (amend), ADR-004 (amend) | + owner-only security model |
+| Reversible | Fully | Per release | Hard (sharing, paid API) |
+
+## 6. Decisions needed from Nick
+
+1. Option A, B or C (recommend **B**).
+2. Hello: drop it from Today, hand off to the preferred channel (recommend), or build messaging.
+3. Weather: is it being built elsewhere? If so, agree that it publishes a `core_glances` card. News sources: which feeds?
+4. Family: are single-owner category tags enough for now?
+5. Accent colour: Electric Cobalt replaces the green `#1f7a43` from tokens v1.1.0, using `#2563EB` for filled controls.
+6. Contacts with no logged touch: overdue or "not yet scheduled" (I-7).
+
+## 7. Sequencing
+
+Starts after the current Contacts, Weather and EatWell work is completed. Two dependencies on that work:
+- Contacts' "log a touch" and cadence rules must be final before R2's bottom sheet.
+- Weather's output format must be agreed (glance card) before R2's digest card.
+
+R3 overlaps M4 (permissions and notifications) and should be planned together with it.
+
+## Appendix: Change Log
+- 0.1 (2026-11-28): first evaluation of the redesign spec against `main` at db8030e.
