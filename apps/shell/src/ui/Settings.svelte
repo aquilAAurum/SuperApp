@@ -51,6 +51,7 @@
     }
   }
 
+  // svelte-ignore state_referenced_locally
   let grantCount = $state(shell.grants.entries().length);
   $effect(() => shell.grants.onChange(() => (grantCount = shell.grants.entries().length)));
 
