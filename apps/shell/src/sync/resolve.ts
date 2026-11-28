@@ -73,3 +73,32 @@ export async function resolveRow(store: SyncStore, seq: number, action: Resoluti
   }
   return { collection: row.collection, ids: [row.recordId] };
 }
+
+/**
+ * Needs attention → Edit (spec §Sync centre, M3 follow-up): replace a failed or conflicting change
+ * with an edited payload and send it again as a new operation (new opId: the payload differs, so the
+ * server must not replay the old result). A version conflict is rebased on the server's version, like
+ * "Apply mine". Only fields the change already carried can be edited; reserved fields are stripped.
+ */
+export async function editRow(store: SyncStore, seq: number, patch: Record<string, unknown>, deps: Pick<ResolveDeps, 'newOpId'>): Promise<{ collection: string; ids: string[] }> {
+  const rows = await store.outbox();
+  const row = rows.find((r) => r.seq === seq);
+  if (!row) throw new Error(`Outbox row ${seq} not found`);
+  if (row.status === 'queued') throw new Error('Only failed or conflicting changes can be edited.');
+  if (row.op === 'delete') throw new Error('A delete has nothing to edit; retry or discard it.');
+  if (row.conflictKind === 'deleted_on_server') throw new Error('The record was deleted on the server; recreate or discard it.');
+  const allowed = new Set(Object.keys(row.payload));
+  const edited = clean(Object.fromEntries(Object.entries(patch).filter(([k]) => allowed.has(k))));
+  const payload = { ...row.payload, ...edited };
+  const entry = await store.getEntry(row.collection, row.recordId);
+  const later = rows.filter((r) => sameRecord(r, row) && r.seq > row.seq);
+  const base = row.status === 'conflict' && entry ? entry.confirmedVersion : row.baseVersion;
+  const next: OutboxRow = { ...row, payload, opId: deps.newOpId(), status: 'queued', attempts: 0, nextAttemptAt: 0, lastError: null, server: null, conflictKind: undefined, baseVersion: row.op === 'create' ? null : base };
+  const rebasedLater = row.status === 'conflict' ? later.map((r, i) => ({ ...r, opId: deps.newOpId(), baseVersion: r.op === 'create' ? null : (base ?? 0) + i + 1 })) : [];
+  let record = { ...(entry?.record ?? { id: row.recordId }) } as MirrorEntry['record'];
+  record = { ...record, ...payload };
+  for (const r of later) record = r.op === 'delete' ? { ...record, deleted: true } : { ...record, ...r.payload };
+  const mirror: MirrorEntry = { collection: row.collection, record, confirmedVersion: entry?.confirmedVersion ?? 0, pending: 1 + later.length };
+  await store.commit({ entries: [mirror], rows: [next, ...rebasedLater] });
+  return { collection: row.collection, ids: [row.recordId] };
+}

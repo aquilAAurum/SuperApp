@@ -65,3 +65,21 @@ To: Nick
 | Eval cases | 7 (`docs/evals/2026-11-21_*`) |
 
 From: Arthur
+
+## Close-out of M1–M3 (2026-11-28)
+
+| Milestone | Outcome | Evidence |
+| :-- | :-- | :-- |
+| M1 Foundations | Merged; server running on the mini PC | SA-2026-001 §11 |
+| M2 Shell and bridge | Merged; handshake 45/47/27 ms on the Pixel | SA-2026-002 §11, D10 R-5 |
+| M3 Data and sync | Merged; follow-ups built (daily integrity check, *Edit* in Needs attention, Tailscale hint) | SA-2026-003 §2.4 and §11, D10 R-6/R-8/R-12 |
+
+**Still open before `8_RELEASE` (v0.1.0):**
+1. HB-SEC-02: Nick confirms secret scanning and push protection are on (Settings → Code security).
+2. Release dry-run with rollback: tag `v0.1.0-rc.1`, approve the `release` environment, install the signed APK, and roll back to the debug APK (Theo, with Nick).
+
+**Retrospective (close-out):**
+- *Went well:* device evidence (handshake timing, ciphertext header, offline sync) closed every on-phone risk in one sitting.
+- *Improve:* milestone states in the roadmap lagged the merges by a week. States are now updated in the PR that changes them.
+- *Try:* each follow-up carries the finding ID (e.g. D10 R-12) into its test name, so the evidence trail is searchable.
+

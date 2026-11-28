@@ -279,6 +279,7 @@ export class Shell {
     await this.sync.catchUpAll();
     await this.subscribeRealtime();
     this.sync.schedule(0);
+    void this.sync.maybeIntegrityCheck();
     if (Date.now() - this.lastUpdateCheck >= Shell.UPDATE_INTERVAL_MS) void this.checkForUpdates();
   }
 

@@ -37,7 +37,7 @@ To: Janus
 | R-9 | Back navigation on device | SA-U4 | Back returns to launcher | **PASS** | High | M-4 (owner report) |
 | R-10 | Sandbox on Android WebView 158 | T-05 | network, parent DOM, storage, cookies blocked | **PASS**: all four blocked | Critical | Hello isolation check on device |
 | R-11 | Scope denial on device | T-03, KPI 3 | `SCOPE_DENIED`, logged with app, method, code, time | **PASS** | High | Diagnostics error log on device |
-| R-12 | Recovery after airplane mode | CORE-17 | Sync resumes when connectivity returns | **Finding**: Android dropped the Tailscale VPN after airplane mode; the shell correctly kept all writes and showed "Server unreachable", and drained once Tailscale reconnected. The message does not tell the owner to check Tailscale. | Medium | Follow-up: runbook §2 "Always-on VPN"; Sync centre hint |
+| R-12 | Recovery after airplane mode | CORE-17 | Sync resumes when connectivity returns | **Finding**: Android dropped the Tailscale VPN after airplane mode; the shell correctly kept all writes and showed "Server unreachable", and drained once Tailscale reconnected. The message does not tell the owner to check Tailscale. | Medium | **Fixed 2026-11-28:** Sync centre shows a Tailscale hint when the server is unreachable (e2e "when the server is unreachable, Sync centre says to check Tailscale") |
 | R-13 | Edge-to-edge layout | SA-U1 | Content clear of system bars | Fixed in 5efd3b4 (header drew under the status bar on Android 15+); verified on device | Medium | owner screenshots | CORE-22 | n/a until TV shell | not applicable | Low | Profile §8 |
 
 From: Russ
