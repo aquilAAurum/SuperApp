@@ -2,7 +2,23 @@
 var ops = require(__hooks + "/lib/ops.js");
 
 function plain(rec) {
-  return JSON.parse(JSON.stringify(rec.publicExport()));
+  var out = JSON.parse(JSON.stringify(rec.publicExport()));
+  // In the JSVM, json fields export as raw bytes (types.JSONRaw), which JSON.stringify turns into an
+  // array of numbers. Decode them from their string form so clients get the same JSON the REST API
+  // returns (the phone stores this record in its mirror).
+  var fields = rec.collection().fields;
+  for (var i = 0; i < fields.length; i++) {
+    var f = fields[i];
+    if (f.type() !== "json") continue;
+    var name = f.getName();
+    var text = rec.getString(name);
+    try {
+      out[name] = text === "" ? null : JSON.parse(text);
+    } catch (_) {
+      out[name] = null;
+    }
+  }
+  return out;
 }
 
 function isSyncedCollection(collection) {
