@@ -299,6 +299,19 @@ describe('Today projections (SA-2026-009, ADR-011)', () => {
     expect(res.body.items[0]).toMatchObject({ key: 'intake', value: 300, unit: 'kcal', detail: '500 ml water' });
   });
 
+  it('projects a contact with no logged touch as overdue from today, and keeps that day (ADR-012 #8)', async () => {
+    const id = rid();
+    await op('contacts_entities', id, 'create', { kind: 'person', title: 'Nia Brooks', title_key: 'nia brooks' });
+    await op('contacts_people', id, 'create', { entity: id, display_name: 'Nia Brooks' });
+    const [first] = await agenda(`contacts:reach_out:${id}`);
+    expect(first).toMatchObject({ kind: 'task', title: 'Reach out to Nia Brooks', notes: 'No touch logged yet', all_day: true });
+    expect(String(first!.start)).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    // A rebuild does not restart the clock.
+    expect((await api('/api/sa/agenda/rebuild', { method: 'POST', token: su })).status).toBe(200);
+    const [again] = await agenda(`contacts:reach_out:${id}`);
+    expect(again).toMatchObject({ id: first!.id, start: first!.start });
+  });
+
   it('rebuild restores projections for data that predates Today (superuser only)', async () => {
     const id = rid();
     await op('contacts_entities', id, 'create', { kind: 'person', title: 'Dev Rao', title_key: 'dev rao' });

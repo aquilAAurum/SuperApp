@@ -74,7 +74,7 @@ function keyDateItem(kd, person, today) {
  * next_touch if set, else (latest of last_touch and the newest logged interaction) + cadence_days.
  * person: { id, display_name, next_touch, last_touch, cadence_days }, lastInteraction: 'YYYY-MM-DD' | ''
  */
-function reachRow(person, lastInteraction, isGhost) {
+function reachRow(person, lastInteraction, isGhost, neverTouchedSince) {
   var next = parseYmd(person.next_touch) ? person.next_touch : null;
   var last = [person.last_touch, lastInteraction].filter(function (d) {
     return !!parseYmd(d);
@@ -85,7 +85,12 @@ function reachRow(person, lastInteraction, isGhost) {
     var d = parseYmd(last);
     due = ymd(new Date(d.getFullYear(), d.getMonth(), d.getDate() + cadence));
   }
-  return { id: person.id, display_name: person.display_name, due_on: due, is_ghost: !!isGhost };
+  // ADR-012 #8: a contact with no logged touch is overdue from the day it entered the queue. The
+  // caller passes that day (kept from the existing projection, else today), so the 7-day Aging
+  // clock starts when the rule first sees the contact, not at import.
+  var neverTouched = !next && !last;
+  if (neverTouched && parseYmd(neverTouchedSince)) due = neverTouchedSince;
+  return { id: person.id, display_name: person.display_name, due_on: due, is_ghost: !!isGhost, never_touched: neverTouched };
 }
 
 /** row: a contacts_reach_out view row { id, display_name, due_on, is_ghost } → core_agenda fields or null. */
@@ -103,9 +108,12 @@ function reachOutItem(row) {
     source_key: "contacts:reach_out:" + row.id,
     deep_link: "superapp://contacts/person/" + row.id,
     person: row.id,
-    notes: "",
+    notes: row.never_touched ? NEVER_TOUCHED_NOTE : "",
   };
 }
+
+/** Marks a reach-out projected for a contact with no logged touch (its start is the day it entered the queue). */
+var NEVER_TOUCHED_NOTE = "No touch logged yet";
 
 /**
  * EatWell's daily glance. entries: [{ kcal, deleted }], water: [{ ml, deleted }], settings: { budget_override } | null
@@ -245,10 +253,20 @@ function syncReachOut(app, hash, personId) {
       ghost = true;
     }
     var latest = app.findRecordsByFilter("contacts_interactions", "entity = {:e} && deleted = false && kind != 'Created'", "-occurred_on", 1, 0, { e: entity });
+    // Never-touched contacts keep the day they first entered the queue (the existing projection's start).
+    var since = ymd(new Date(new Date().toDateString()));
+    try {
+      var prev = app.findRecordById("core_agenda", projectedId(hash, owner, "contacts:reach_out:" + personId));
+      var prevDay = prev.getString("start").slice(0, 10);
+      if (!prev.getBool("deleted") && prev.getString("notes") === NEVER_TOUCHED_NOTE && parseYmd(prevDay)) since = prevDay;
+    } catch (_) {
+      // No projection yet: the clock starts today.
+    }
     row = reachRow(
       { id: personId, display_name: person.getString("display_name"), next_touch: person.getString("next_touch"), last_touch: person.getString("last_touch"), cadence_days: person.getInt("cadence_days") },
       latest.length ? latest[0].getString("occurred_on") : "",
       ghost,
+      since,
     );
   }
   var key = "contacts:reach_out:" + personId;
@@ -333,6 +351,7 @@ module.exports = {
   keyDateItem: keyDateItem,
   reachOutItem: reachOutItem,
   reachRow: reachRow,
+  NEVER_TOUCHED_NOTE: NEVER_TOUCHED_NOTE,
   eatwellGlance: eatwellGlance,
   projectedId: projectedId,
   guarded: guarded,

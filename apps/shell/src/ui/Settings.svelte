@@ -4,7 +4,9 @@
   import { showToast } from './store.ts';
   import { scopeLabel } from './consent-copy.ts';
 
-  const { shell, onBack, onSignedOut }: { shell: Shell; onBack: () => void; onSignedOut: () => void } = $props();
+  const { shell, onBack, onSignedOut, onNavigate }: { shell: Shell; onBack: () => void; onSignedOut: () => void; onNavigate: (v: 'sync' | 'diagnostics') => void } = $props();
+  // svelte-ignore state_referenced_locally
+  const syncState = shell.sync.status;
   // `shell` is a constant composition root and is never reassigned.
   // svelte-ignore state_referenced_locally
   const shellState = shell.state;
@@ -84,6 +86,20 @@
   <button type="button" onclick={onBack} aria-label="Back to launcher">←</button>
   <h1>Settings</h1>
 </header>
+
+<section class="section" aria-labelledby="system-h">
+  <h2 id="system-h">System</h2>
+  <ul class="nav">
+    <li>
+      <button type="button" class="navrow" onclick={() => onNavigate('sync')} aria-describedby="sync-row-state">
+        <span class="nl">Sync centre</span><span class="nv" id="sync-row-state" aria-hidden="true" data-state={$syncState.label}>{$syncState.label === 'Pending' ? `Pending (${$syncState.queued})` : $syncState.label}</span>
+      </button>
+    </li>
+    <li>
+      <button type="button" class="navrow" onclick={() => onNavigate('diagnostics')}><span class="nl">Diagnostics</span></button>
+    </li>
+  </ul>
+</section>
 
 <section class="section">
   <h2>Server</h2>
@@ -172,16 +188,56 @@
     gap: var(--space-2);
     height: var(--header-height);
     padding: 0 var(--space-2);
-    background: var(--color-surface);
+    background: var(--color-bg);
     border-bottom: 1px solid var(--color-border);
+  }
+  .bar button {
+    border: 0;
+    background: none;
+    min-width: var(--tap-target);
+    padding: 0;
+  }
+  .nav {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-md);
+    overflow: hidden;
+  }
+  .nav li + li {
+    border-top: 1px solid var(--color-border);
+  }
+  .navrow {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    border: 0;
+    border-radius: 0;
+    background: var(--color-surface);
+    text-align: left;
+  }
+  .nv {
+    font-size: var(--font-size-xs);
+    color: var(--color-text-muted);
+  }
+  .nv[data-state='Error'] {
+    color: var(--color-danger);
+  }
+  .nv[data-state='Offline'] {
+    color: var(--color-warning);
   }
   h1 {
     font-size: var(--font-size-lg);
+    font-weight: var(--weight-semibold);
     margin: 0;
   }
   h2 {
-    font-size: var(--font-size-md);
-    margin: 0 0 var(--space-2);
+    font-size: var(--font-size-sm);
+    font-weight: var(--weight-semibold);
+    color: var(--color-text-muted);
+    margin: 0 0 var(--space-3);
   }
   .section {
     padding: var(--space-4);

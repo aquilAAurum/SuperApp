@@ -3,6 +3,7 @@
   import type { Shell } from '../../shell.ts';
   import type { QuickAddInput } from '../../today/service.ts';
   import { showToast } from '../store.ts';
+  import { CATEGORIES, type AgendaCategory } from '../../today/agenda.ts';
 
   const { shell, day, onClose }: { shell: Shell; day: string; onClose: () => void } = $props();
 
@@ -19,6 +20,8 @@
   let date = $state(day);
   let time = $state('');
   let duration = $state(60);
+  let category = $state<AgendaCategory>('you');
+  let fyi = $state(false);
   let busy = $state(false);
   let error = $state('');
   let input: HTMLInputElement;
@@ -40,7 +43,7 @@
     }
     busy = true;
     try {
-      await shell.today.quickAdd({ title, kind, day: date, timeMin: m ? Number(m[1]) * 60 + Number(m[2]) : null, durationMin: duration });
+      await shell.today.quickAdd({ title, kind, day: date, timeMin: m ? Number(m[1]) * 60 + Number(m[2]) : null, durationMin: duration, category, commitment: fyi || category === 'fyi' ? 'fyi' : 'hard' });
       showToast(`${KINDS.find((k) => k.value === kind)!.label} added.`);
       onClose();
     } catch (err) {
@@ -53,6 +56,7 @@
 
 <div class="scrim" role="presentation" onclick={onClose}></div>
 <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="qa-h" data-testid="quick-add">
+  <span class="grab" aria-hidden="true"></span>
   <h2 id="qa-h">Add to your agenda</h2>
   <form onsubmit={save}>
     <label for="qa-title">What</label>
@@ -81,6 +85,22 @@
       </div>
     </div>
 
+    <fieldset>
+      <legend>For</legend>
+      <div class="cats">
+        {#each CATEGORIES as c (c.value)}
+          <label class="cat cat-{c.value}" class:on={category === c.value}>
+            <input type="radio" name="qa-cat" value={c.value} bind:group={category} />
+            <span class="sw" aria-hidden="true"></span>{c.label}
+          </label>
+        {/each}
+      </div>
+    </fieldset>
+    <label class="check">
+      <input type="checkbox" bind:checked={fyi} disabled={category === 'fyi'} />
+      FYI only (not a commitment)
+    </label>
+
     {#if kind === 'event' || kind === 'focus'}
       <label for="qa-dur">Length</label>
       <select id="qa-dur" bind:value={duration}>
@@ -100,7 +120,7 @@
   .scrim {
     position: fixed;
     inset: 0;
-    background: rgb(0 0 0 / 0.4);
+    background: rgb(0 0 0 / 0.55);
   }
   .sheet {
     position: fixed;
@@ -109,14 +129,23 @@
     bottom: 0;
     max-height: 90%;
     overflow-y: auto;
-    padding: var(--space-4) var(--space-4) calc(var(--space-4) + var(--inset-bottom));
+    padding: var(--space-2) var(--space-4) calc(var(--space-4) + var(--inset-bottom));
     background: var(--color-surface);
+    border-top: 1px solid var(--color-border);
     border-radius: var(--radius-xl) var(--radius-xl) 0 0;
-    box-shadow: var(--shadow-raised);
+  }
+  .grab {
+    display: block;
+    width: 36px;
+    height: 4px;
+    margin: 0 auto var(--space-3);
+    border-radius: 2px;
+    background: var(--color-border);
   }
   h2 {
     margin: 0 0 var(--space-3);
     font-size: var(--font-size-lg);
+    font-weight: var(--weight-semibold);
   }
   form {
     display: flex;
@@ -125,7 +154,9 @@
   }
   label,
   legend {
-    font-weight: 600;
+    font-size: var(--font-size-sm);
+    font-weight: var(--weight-semibold);
+    color: var(--color-text-muted);
   }
   fieldset {
     border: 0;
@@ -135,28 +166,96 @@
   .seg {
     display: grid;
     grid-template-columns: repeat(4, 1fr);
-    gap: var(--space-1);
+    gap: 2px;
     margin-top: var(--space-1);
+    padding: 2px;
+    border-radius: var(--radius-md);
+    background: var(--color-bg);
+    border: 1px solid var(--color-border);
   }
   .opt {
     display: flex;
     align-items: center;
     justify-content: center;
-    gap: var(--space-1);
-    min-height: var(--tap-target);
-    border: 1px solid var(--color-border);
+    min-height: 40px;
     border-radius: var(--radius-sm);
-    font-weight: 400;
-    font-size: var(--font-size-sm);
+    font-weight: var(--weight-medium);
+    color: var(--color-text-muted);
   }
   .opt.on {
-    border-color: var(--color-accent);
-    background: var(--color-accent-soft);
-    font-weight: 600;
+    background: var(--color-accent-fill);
+    color: var(--color-accent-text);
   }
-  .opt input {
-    width: auto;
+  .opt input,
+  .cat input {
+    position: absolute;
+    opacity: 0;
+    width: 1px;
     min-height: 0;
+  }
+  .opt:has(input:focus-visible),
+  .cat:has(input:focus-visible) {
+    outline: var(--focus-ring);
+    outline-offset: 2px;
+  }
+  .cats {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-1);
+    margin-top: var(--space-1);
+  }
+  .cat {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-height: 40px;
+    padding: 0 var(--space-3);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-pill);
+    font-weight: var(--weight-medium);
+    color: var(--color-text);
+  }
+  .cat.on {
+    border-color: var(--sw);
+    background: color-mix(in srgb, var(--sw) var(--badge-fill), transparent);
+  }
+  .sw {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: var(--sw);
+  }
+  .cat-you {
+    --sw: var(--color-cat-you);
+  }
+  .cat-partner {
+    --sw: var(--color-cat-partner);
+  }
+  .cat-kid1 {
+    --sw: var(--color-cat-kid1);
+  }
+  .cat-kid2 {
+    --sw: var(--color-cat-kid2);
+  }
+  .cat-family {
+    --sw: var(--color-cat-family);
+  }
+  .cat-fyi {
+    --sw: var(--color-cat-fyi);
+  }
+  .check {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-height: var(--tap-target);
+    color: var(--color-text);
+    font-weight: var(--weight-medium);
+  }
+  .check input {
+    width: 20px;
+    min-height: 20px;
+    accent-color: var(--color-accent-fill);
   }
   .two {
     display: grid;
@@ -168,6 +267,9 @@
     justify-content: flex-end;
     gap: var(--space-2);
     margin-top: var(--space-2);
+  }
+  .actions .primary {
+    min-width: 96px;
   }
   .error {
     color: var(--color-danger);

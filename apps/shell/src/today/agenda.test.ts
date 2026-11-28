@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { appOfLink, fmtDuration, glanceProgress, nowNext, parseWhen, planDay, weekOf, type AgendaItem } from './agenda.ts';
+import { appOfLink, categoryOf, isFyi, matchesFilter, fmtDuration, glanceProgress, initialsOf, NEVER_TOUCHED_NOTE, nowNext, openSummary, parseWhen, planDay, reachPiles, shortName, weekOf, type AgendaItem } from './agenda.ts';
 
 const at = (h: number, m = 0) => new Date(2026, 10, 28, h, m); // Sat 28 Nov 2026
 const item = (p: Partial<AgendaItem> & Pick<AgendaItem, 'start'>): AgendaItem => ({ id: p.title ?? p.start, kind: 'event', title: 'x', source_app: 'shell', status: 'open', ...p });
@@ -82,5 +82,68 @@ describe('helpers', () => {
     expect(appOfLink('https://x')).toBeNull();
     expect(glanceProgress({ id: 'g', app_id: 'eatwell', key: 'intake', date: 'd', title: 't', value: 1500, target: 2000 })).toBe(0.75);
     expect(glanceProgress({ id: 'g', app_id: 'eatwell', key: 'intake', date: 'd', title: 't', value: 1500 })).toBeNull();
+  });
+});
+
+describe('people to reach (ADR-012 #8)', () => {
+  const now = new Date(2026, 10, 28, 9, 0);
+  const reach = (id: string, name: string, start: string, extra: Partial<AgendaItem> = {}): AgendaItem => ({ id, kind: 'task', title: `Reach out to ${name}`, start, all_day: true, source_app: 'contacts', person: `p-${id}`, status: 'open', ...extra });
+
+  it('formats names as First L. without mid-word truncation', () => {
+    expect(shortName('Reach out to Stacy Boudreau')).toBe('Stacy B.');
+    expect(shortName('Joey Li')).toBe('Joey L.');
+    expect(shortName('Dr. Craig Mendez')).toBe('Dr. Craig');
+    expect(shortName('Jonathan van der Berg')).toBe('Jonathan B.');
+    expect(shortName('Cher')).toBe('Cher');
+    expect(initialsOf('Dr. Craig Mendez')).toBe('CM');
+    expect(initialsOf('Reach out to Santiago Silva')).toBe('SS');
+  });
+
+  it('splits due reach-outs into Aging (≤ 7 days) and Stale (> 7 days), oldest first', () => {
+    const piles = reachPiles(
+      [
+        reach('a', 'Ava T', '2026-11-28', { notes: NEVER_TOUCHED_NOTE }),
+        reach('b', 'Ben O', '2026-11-21'), // exactly 7 days: still Aging
+        reach('c', 'Cleo P', '2026-11-20'), // 8 days: Stale
+        reach('d', 'Dev R', '2026-11-01'),
+        reach('e', 'Eli S', '2026-11-30'), // not due yet
+        reach('f', 'Fay G', '2026-11-25', { status: 'done' }),
+        reach('g', 'Gus H', '2026-11-25', { deleted: true }),
+        { ...reach('h', 'Hal I', '2026-11-25'), person: null },
+      ],
+      now,
+    );
+    expect(piles.aging.map((e) => [e.item.id, e.daysOverdue, e.neverTouched])).toEqual([
+      ['b', 7, false],
+      ['a', 0, true],
+    ]);
+    expect(piles.stale.map((e) => [e.item.id, e.daysOverdue])).toEqual([
+      ['d', 27],
+      ['c', 8],
+    ]);
+  });
+
+  it('summarises open hours as one bar', () => {
+    const plan = planDay([], '2026-11-28', new Date(2026, 10, 28, 8, 45));
+    expect(openSummary(plan)).toEqual({ startMin: 525, endMin: 1260, minutes: 735 });
+    const busy = planDay([{ id: 'x', kind: 'event', title: 'All day long', start: '2026-11-28T08:00', end: '2026-11-28T21:00', source_app: 'shell' }], '2026-11-28', new Date(2026, 10, 28, 8, 45));
+    expect(openSummary(busy)).toBeNull();
+  });
+});
+
+describe('categories and filters (ADR-013 #1)', () => {
+  const it_ = (p: Partial<AgendaItem>): AgendaItem => ({ id: 'x', kind: 'event', title: 'x', start: '2026-11-28T10:00', source_app: 'shell', ...p });
+  it('defaults to You / hard commitment and filters Family, Kids and FYI', () => {
+    expect(categoryOf(it_({}))).toBe('you');
+    expect(categoryOf(it_({ category: '' }))).toBe('you');
+    expect(isFyi(it_({ commitment: 'fyi' }))).toBe(true);
+    expect(isFyi(it_({ category: 'fyi' }))).toBe(true);
+    expect(isFyi(it_({}))).toBe(false);
+    expect(matchesFilter(it_({ category: 'partner' }), 'family')).toBe(true);
+    expect(matchesFilter(it_({ category: 'family' }), 'family')).toBe(true);
+    expect(matchesFilter(it_({ category: 'kid2' }), 'kids')).toBe(true);
+    expect(matchesFilter(it_({ category: 'kid2' }), 'family')).toBe(false);
+    expect(matchesFilter(it_({}), 'fyi')).toBe(false);
+    expect(matchesFilter(it_({}), 'all')).toBe(true);
   });
 });

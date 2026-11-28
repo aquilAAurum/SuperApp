@@ -2,35 +2,33 @@
   import { onMount } from 'svelte';
   import type { Shell } from '../shell.ts';
   import type { AppStatus } from '../host/lifecycle.ts';
+  import { isLauncherApp } from '../host/deprecated.ts';
+  import Glyph from './Glyph.svelte';
 
-  const { shell, onOpen, onNavigate }: { shell: Shell; onOpen: (id: string) => void; onNavigate: (v: 'diagnostics' | 'settings' | 'sync') => void } = $props();
+  const { shell, onOpen }: { shell: Shell; onOpen: (id: string) => void } = $props();
   // `shell` is a constant composition root and is never reassigned.
   // svelte-ignore state_referenced_locally
   const shellState = shell.state;
-  // svelte-ignore state_referenced_locally
-  const syncState = shell.sync.status;
   let statuses = $state<readonly AppStatus[]>([]);
-  // Spec §Home launcher: Synced, Pending (n), Offline, Error.
-  const syncLabel = $derived($syncState.label === 'Pending' ? `Pending (${$syncState.queued})` : $syncState.label);
 
   onMount(() => {
     void shell.refreshReachability();
     return shell.statuses((s) => (statuses = s));
   });
 
+  // Deprecated subapps (ADR-012 #6) are reachable only from Settings → Diagnostics.
   const apps = $derived(
     statuses
+      .filter((s) => isLauncherApp(s.appId))
       .map((s) => ({ status: s, bundle: shell.bundles.get(s.appId) }))
       .filter((x) => x.bundle)
       .sort((a, b) => a.bundle!.manifest.name.localeCompare(b.bundle!.manifest.name)),
   );
+  const domainOf = (app: string) => (app === 'contacts' ? 'contacts' : app === 'eatwell' ? 'health' : app === 'weather' || app === 'news' ? 'news' : 'accent');
 </script>
 
 <header class="bar">
   <h1>Apps</h1>
-  <button type="button" class="sync" data-state={$syncState.label} onclick={() => onNavigate('sync')} aria-label={`Sync status: ${syncLabel}. ${$syncState.detail} Open Sync centre.`}>
-    <span class="dot" aria-hidden="true"></span>{syncLabel}
-  </button>
 </header>
 
 {#if $shellState.safeMode}
@@ -46,15 +44,15 @@
         <li>
           <button
             type="button"
-            class="tile"
+            class="tile dom-{domainOf(status.appId)}"
             data-testid={`tile-${status.appId}`}
             data-state={status.state}
             disabled={status.state === 'disabled'}
             onclick={() => onOpen(status.appId)}
           >
-            <span class="icon" aria-hidden="true">{bundle!.manifest.name.slice(0, 1)}</span>
+            <span class="well" aria-hidden="true"><Glyph name={status.appId} size={24} /></span>
             <span class="name">{bundle!.manifest.name}</span>
-            {#if status.state !== 'installed'}<span class="state">{status.state}</span>{/if}
+            <span class="state">{status.state === 'installed' ? `v${bundle!.manifest.version}` : status.state}</span>
           </button>
         </li>
       {/each}
@@ -62,99 +60,79 @@
   {/if}
 </section>
 
-<nav class="section actions" aria-label="Shell">
-  <button type="button" onclick={() => onNavigate('sync')}>Sync centre</button>
-  <button type="button" onclick={() => onNavigate('diagnostics')}>Diagnostics</button>
-  <button type="button" onclick={() => onNavigate('settings')}>Settings</button>
-</nav>
-
 <style>
   .bar {
     display: flex;
     align-items: center;
-    justify-content: space-between;
     height: var(--header-height);
     padding: 0 var(--space-4);
-    background: var(--color-surface);
-    border-bottom: 1px solid var(--color-border);
+    background: var(--color-bg);
   }
   h1 {
     font-size: var(--font-size-lg);
+    font-weight: var(--weight-bold);
     margin: 0;
   }
-  .sync {
-    display: flex;
-    align-items: center;
-    gap: var(--space-2);
-    font-size: var(--font-size-sm);
-  }
-  .dot {
-    width: var(--space-2);
-    height: var(--space-2);
-    border-radius: 50%;
-    background: var(--color-text-muted);
-  }
-  .sync[data-state='Synced'] .dot {
-    background: var(--color-success);
-  }
-  .sync[data-state='Pending'] .dot {
-    background: var(--color-warning);
-  }
-  .sync[data-state='Error'] .dot {
-    background: var(--color-danger);
-  }
   .banner {
-    margin: var(--space-4);
+    margin: 0 var(--space-4) var(--space-3);
     padding: var(--space-3);
-    border-radius: var(--radius-sm);
-    background: var(--color-surface-raised);
+    border-radius: var(--radius-md);
+    background: color-mix(in srgb, var(--color-warning) var(--badge-fill), transparent);
+    border: 1px solid color-mix(in srgb, var(--color-warning) var(--badge-border), transparent);
     color: var(--color-warning);
   }
   .section {
-    padding: var(--space-4);
+    padding: var(--space-2) var(--space-4) var(--space-6);
   }
   .grid {
     list-style: none;
     margin: 0;
     padding: 0;
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(var(--tile-size), 1fr));
-    gap: var(--space-3);
+    grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+    gap: var(--space-2);
   }
   .tile {
+    --hue: var(--color-accent);
     width: 100%;
     height: auto;
     padding: var(--space-3) var(--space-2);
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: var(--space-1);
-    border-radius: var(--radius-md);
+    gap: var(--space-2);
+    background: var(--color-surface);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-lg);
   }
-  .icon {
+  .tile.dom-contacts {
+    --hue: var(--color-domain-contacts);
+  }
+  .tile.dom-health {
+    --hue: var(--color-domain-health);
+  }
+  .tile.dom-news {
+    --hue: var(--color-domain-news);
+  }
+  .well {
     display: grid;
     place-items: center;
-    width: var(--tap-target);
-    height: var(--tap-target);
+    width: 44px;
+    height: 44px;
     border-radius: var(--radius-md);
-    background: var(--color-accent);
-    color: var(--color-accent-text);
-    font-size: var(--font-size-lg);
-    font-weight: 700;
+    color: var(--hue);
+    background: color-mix(in srgb, var(--hue) var(--badge-fill), transparent);
   }
   .name {
     font-size: var(--font-size-sm);
+    font-weight: var(--weight-semibold);
   }
   .state {
-    font-size: var(--font-size-sm);
+    font-size: var(--font-size-xs);
     color: var(--color-text-muted);
+    font-weight: 400;
   }
   .muted {
     color: var(--color-text-muted);
-  }
-  .actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--space-3);
   }
 </style>

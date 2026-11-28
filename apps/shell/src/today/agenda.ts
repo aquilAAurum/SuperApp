@@ -3,6 +3,9 @@
  * own (callers pass `now`), so every rule here is unit-tested.
  */
 export type AgendaKind = 'event' | 'task' | 'reminder' | 'focus' | 'date';
+/** ADR-013 #1: whose commitment an item is (self-tagged). Empty means `you`. */
+export type AgendaCategory = 'you' | 'partner' | 'kid1' | 'kid2' | 'family' | 'fyi';
+export type Commitment = 'hard' | 'fyi';
 
 export interface AgendaItem {
   id: string;
@@ -18,8 +21,39 @@ export interface AgendaItem {
   deep_link?: string | null;
   person?: string | null;
   notes?: string | null;
+  category?: AgendaCategory | '' | null;
+  commitment?: Commitment | '' | null;
   deleted?: boolean;
   version?: number;
+}
+
+export const CATEGORIES: readonly { value: AgendaCategory; label: string }[] = [
+  { value: 'you', label: 'You' },
+  { value: 'partner', label: 'Partner' },
+  { value: 'kid1', label: 'Kid 1' },
+  { value: 'kid2', label: 'Kid 2' },
+  { value: 'family', label: 'Family' },
+  { value: 'fyi', label: 'FYI' },
+];
+
+export const categoryOf = (i: AgendaItem): AgendaCategory => (i.category ? i.category : 'you');
+/** Passive items: marked FYI, or in the FYI category. Hard commitments are everything else. */
+export const isFyi = (i: AgendaItem) => i.commitment === 'fyi' || i.category === 'fyi';
+
+export type AgendaFilter = 'all' | 'family' | 'kids' | 'fyi';
+export const FILTERS: readonly { value: AgendaFilter; label: string }[] = [
+  { value: 'all', label: 'All' },
+  { value: 'family', label: 'Family' },
+  { value: 'kids', label: 'Kids' },
+  { value: 'fyi', label: 'FYI' },
+];
+
+/** Week filter chips (spec §4.4): Family = partner + family, Kids = kid 1 + kid 2, FYI = passive items. */
+export function matchesFilter(i: AgendaItem, f: AgendaFilter): boolean {
+  if (f === 'all') return true;
+  if (f === 'fyi') return isFyi(i);
+  const c = categoryOf(i);
+  return f === 'kids' ? c === 'kid1' || c === 'kid2' : c === 'partner' || c === 'family';
 }
 
 export interface Glance {
@@ -221,4 +255,68 @@ export function appOfLink(link: string | null | undefined): string | null {
 export function glanceProgress(g: Glance): number | null {
   if (g.value === null || g.value === undefined || !g.target) return null;
   return Math.max(0, Math.min(1, g.value / g.target));
+}
+
+/**
+ * "First L." for people strips (spec §4.3): "Stacy Boudreau" → "Stacy B.", "Dr. Craig Mendez" →
+ * "Dr. Craig", "Joey" → "Joey". Never truncates mid-word.
+ */
+export function shortName(full: string): string {
+  const words = full.replace(/^Reach out to /, '').trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return '';
+  const honorific = /^(dr|mr|mrs|ms|mx|prof|rev|sir)\.?$/i.test(words[0]!);
+  if (honorific) return words.slice(0, 2).join(' ');
+  if (words.length === 1) return words[0]!;
+  return `${words[0]} ${words[words.length - 1]![0]!.toUpperCase()}.`;
+}
+
+export const initialsOf = (full: string) => {
+  const words = full.replace(/^Reach out to /, '').replace(/^(dr|mr|mrs|ms|mx|prof|rev|sir)\.?\s+/i, '').trim().split(/\s+/).filter(Boolean);
+  return ((words[0]?.[0] ?? '') + (words.length > 1 ? (words[words.length - 1]![0] ?? '') : '')).toUpperCase();
+};
+
+export interface ReachEntry {
+  item: AgendaItem;
+  /** Whole days past due (0 = due today). */
+  daysOverdue: number;
+  neverTouched: boolean;
+}
+
+export interface ReachPiles {
+  /** Due today or overdue by up to `staleAfterDays`, most overdue first. */
+  aging: ReachEntry[];
+  /** Overdue by more than `staleAfterDays`, most overdue first. */
+  stale: ReachEntry[];
+}
+
+/** Contacts projections mark never-touched contacts with this note (server lib/agenda-core.js). */
+export const NEVER_TOUCHED_NOTE = 'No touch logged yet';
+
+const dayDiff = (a: string, b: string) => Math.round((Date.parse(a) - Date.parse(b)) / 86_400_000);
+
+/**
+ * People to reach (ADR-012 #8): open reach-out tasks (task + person) due today or earlier, split
+ * into Aging (≤ 7 days overdue, including every never-touched contact's first week) and Stale.
+ */
+export function reachPiles(items: readonly AgendaItem[], now: Date, staleAfterDays = 7): ReachPiles {
+  const today = ymd(now);
+  const entries: ReachEntry[] = [];
+  for (const item of items) {
+    if (item.deleted || item.kind !== 'task' || !item.person || !isOpen(item)) continue;
+    const s = parseWhen(item.start);
+    if (!s || s.day > today) continue;
+    entries.push({ item, daysOverdue: dayDiff(today, s.day), neverTouched: item.notes === NEVER_TOUCHED_NOTE });
+  }
+  entries.sort((a, b) => b.daysOverdue - a.daysOverdue || a.item.title.localeCompare(b.item.title));
+  return {
+    aging: entries.filter((e) => e.daysOverdue <= staleAfterDays),
+    stale: entries.filter((e) => e.daysOverdue > staleAfterDays),
+  };
+}
+
+/** One-line summary of the open hours left in a day plan: `08:45–21:00 · 12 h 15 min open`. */
+export function openSummary(plan: DayPlan): { startMin: number; endMin: number; minutes: number } | null {
+  const free = plan.timeline.filter((e): e is Extract<TimelineEntry, { type: 'free' }> => e.type === 'free');
+  if (free.length === 0) return null;
+  return { startMin: free[0]!.startMin, endMin: free[free.length - 1]!.endMin, minutes: plan.freeMinutes };
 }

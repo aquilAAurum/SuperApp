@@ -1,61 +1,100 @@
 /*
- * Design tokens v1.1.0 (CORE-21; v1.1 adds the Today palette, SA-2026-009). All shell styling uses these custom properties; hard-coded
- * values are prohibited outside this file. Named by role, not appearance.
+ * Design tokens v2.0.0 (CORE-21; ADR-012 #2, SA-2026-010 R1 "Clean field"). Dark-first "Obsidian &
+ * Electric Cobalt": a four-tier slate surface hierarchy, hairline borders instead of shadows, and
+ * low-opacity semantic tints. All shell styling uses these custom properties; hard-coded values are
+ * prohibited outside this file. Named by role, not appearance.
+ *
+ * Contrast (WCAG 2.1 AA, checked against --color-surface #131822 and --color-bg #0B0E14):
+ * text 16.2:1, muted 6.9:1, accent text 4.8:1, white on accent fill #2563EB 5.2:1,
+ * health 7.0:1, contacts 8.3:1, news text #A78BFA 6.6:1. #8B5CF6 is for bars and icons only (4.2:1).
  */
 :root {
-  --color-bg: #eef2ef;
-  --color-surface: #ffffff;
-  --color-surface-raised: #e6ede8;
-  --color-text: #14201a;
-  --color-text-muted: #55625b;
-  --color-border: #d3ddd6;
-  --color-accent: #1f7a43;
+  color-scheme: dark;
+
+  /* Surfaces (dark, default) */
+  --color-bg: #0b0e14; /* surface-canvas */
+  --color-surface: #131822; /* surface-card */
+  --color-surface-raised: #1c2333; /* surface-elevated */
+  --color-border: #262f42; /* border-hairline */
+  --color-text: #f1f5f9; /* text-primary */
+  --color-text-muted: #94a3b8; /* text-secondary */
+
+  /* Accent: Electric Cobalt. --color-accent is for text, lines and the now-needle; filled controls use --color-accent-fill. */
+  --color-accent: #3b82f6;
+  --color-accent-fill: #2563eb;
   --color-accent-text: #ffffff;
-  --color-accent-soft: #e1f2e7;
-  --color-danger: #b3261e;
-  --color-success: #1e7a3d;
-  --color-warning: #8a5a00;
-  --color-focus: #1f5fbf;
-  /* Agenda kinds (Today, Week): text-safe on surface; soft variants are backgrounds. */
-  --color-kind-event: #1f5fbf;
-  --color-kind-event-soft: #e3ecfa;
-  --color-kind-task: #8a5a00;
-  --color-kind-task-soft: #fbf0db;
-  --color-kind-focus: #1f7a43;
-  --color-kind-focus-soft: #e1f2e7;
-  --color-kind-date: #a0306f;
-  --color-kind-date-soft: #f8e4ef;
-  --color-kind-reminder: #5b4bb7;
-  --color-kind-reminder-soft: #ece8fa;
-  --color-now: #c0362c;
+  --color-accent-soft: rgb(59 130 246 / 0.12);
+
+  /* Status */
+  --color-danger: #f87171;
+  --color-success: #10b981;
+  --color-warning: #f59e0b;
+  --color-focus: #60a5fa;
+
+  /* Domains (spec §3): one fixed hue per subapp domain. */
+  --color-domain-health: #10b981; /* EatWell, Health Connect, free time */
+  --color-domain-contacts: #f59e0b; /* Contacts, overdue outreach */
+  --color-domain-news: #a78bfa; /* Weather, Local News (text-safe) */
+  --color-domain-news-mark: #8b5cf6; /* bars and icons only */
+
+  /* Categories (ADR-013 #1, left-edge accent). Text-safe on --color-surface. */
+  --color-cat-you: #3b82f6;
+  --color-cat-partner: #f43f5e;
+  --color-cat-kid1: #06b6d4;
+  --color-cat-kid2: #f59e0b;
+  --color-cat-family: #10b981;
+  --color-cat-fyi: #a78bfa;
+
+  /* Agenda kinds (kept for Week and subapps that still use them). */
+  --color-kind-event: #60a5fa;
+  --color-kind-task: #f59e0b;
+  --color-kind-focus: #10b981;
+  --color-kind-date: #f472b6;
+  --color-kind-reminder: #a78bfa;
+  --color-now: #3b82f6;
+
+  /* Translucent badge rule (spec §3): 12% fill, 25% border, full-strength text. Use with --hue. */
+  --badge-fill: 12%;
+  --badge-border: 25%;
 
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 12px;
   --space-4: 16px;
+  --space-5: 20px;
   --space-6: 24px;
   --space-8: 32px;
 
-  --radius-sm: 6px;
+  --radius-sm: 8px;
   --radius-md: 12px;
-  --radius-lg: 18px;
+  --radius-lg: 16px;
+  --radius-xl: 20px;
+  --radius-pill: 999px;
 
+  /* Type scale (spec §9). rem-based so Android font scaling (up to 130%) applies. */
   --font-body: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   --font-mono: ui-monospace, 'Roboto Mono', monospace;
-  --font-size-sm: 0.875rem;
-  --font-size-md: 1rem;
-  --font-size-lg: 1.25rem;
-  --font-size-xl: 1.5rem;
+  --font-size-xs: 0.75rem; /* type-meta-caption floor (12sp) */
+  --font-size-sm: 0.8125rem; /* type-section-header (13sp) */
+  --font-size-md: 0.875rem; /* type-body-primary (14sp) */
+  --font-size-lg: 1rem;
+  --font-size-xl: 1.125rem; /* type-hero-metric (18sp) */
+  --font-size-2xl: 1.5rem;
+  --line-height-body: 1.35;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+  --weight-bold: 700;
 
-  --focus-ring: 3px solid var(--color-focus);
-  --tap-target: 48px;
-  --header-height: 56px;
-  --tile-size: 88px;
-  --motion-duration: 0.2s;
-  --shadow-raised: 0 1px 3px rgb(0 0 0 / 0.12);
-  --shadow-card: 0 1px 2px rgb(16 40 24 / 0.08), 0 2px 8px rgb(16 40 24 / 0.06);
-  --radius-xl: 22px;
+  --focus-ring: 2px solid var(--color-focus);
+  --tap-target: 48px; /* touch-target-min */
+  --header-height: 44px;
   --nav-height: 64px;
+  --tile-size: 88px;
+  --edge-dead-zone: 24px; /* spec §7.1: keep swipeable content clear of the system back gesture */
+  --motion-duration: 0.2s;
+  --motion-ease: cubic-bezier(0.2, 0, 0, 1);
+  --shadow-raised: none;
+  --shadow-card: none;
 
   /* System bar insets (Android edge-to-edge, viewport-fit=cover; Capacitor SystemBars). 0 in browsers. */
   --inset-top: env(safe-area-inset-top, 0px);
@@ -64,60 +103,73 @@
   --inset-right: env(safe-area-inset-right, 0px);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme='light']) {
-    --color-bg: #0f1412;
-    --color-surface: #18201c;
-    --color-surface-raised: #222c27;
-    --color-text: #e8efea;
-    --color-text-muted: #a3b2a9;
-    --color-border: #33403a;
-    --color-accent: #7fd6a2;
-    --color-accent-text: #0b2416;
-    --color-accent-soft: #1d3527;
-    --color-danger: #ffb4ab;
-    --color-success: #7dd99a;
-    --color-warning: #f2c46b;
-    --color-focus: #8fb4ff;
-    --color-kind-event: #9dbcff;
-    --color-kind-event-soft: #1c2a44;
-    --color-kind-task: #f2c46b;
-    --color-kind-task-soft: #3a2f16;
-    --color-kind-focus: #7fd6a2;
-    --color-kind-focus-soft: #1d3527;
-    --color-kind-date: #f2a6cf;
-    --color-kind-date-soft: #3e1f30;
-    --color-kind-reminder: #c3b6ff;
-    --color-kind-reminder-soft: #2a2447;
-    --color-now: #ff8a80;
+/* Light theme: same roles, slate-on-white. Chosen in Settings, or by the system when the theme is "System". */
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme='dark']) {
+    color-scheme: light;
+    --color-bg: #f5f7fa;
+    --color-surface: #ffffff;
+    --color-surface-raised: #eef1f6;
+    --color-border: #d9dfe8;
+    --color-text: #0f172a;
+    --color-text-muted: #475569;
+    --color-accent: #1d4ed8;
+    --color-accent-fill: #2563eb;
+    --color-accent-soft: rgb(37 99 235 / 0.1);
+    --color-danger: #b91c1c;
+    --color-success: #047857;
+    --color-warning: #b45309;
+    --color-focus: #1d4ed8;
+    --color-domain-health: #047857;
+    --color-domain-contacts: #92400e;
+    --color-domain-news: #6d28d9;
+    --color-domain-news-mark: #7c3aed;
+    --color-cat-you: #1d4ed8;
+    --color-cat-partner: #be123c;
+    --color-cat-kid1: #0e7490;
+    --color-cat-kid2: #b45309;
+    --color-cat-family: #047857;
+    --color-cat-fyi: #6d28d9;
+    --color-kind-event: #1d4ed8;
+    --color-kind-task: #b45309;
+    --color-kind-focus: #047857;
+    --color-kind-date: #be185d;
+    --color-kind-reminder: #6d28d9;
+    --color-now: #1d4ed8;
   }
 }
 
-:root[data-theme='dark'] {
-  --color-bg: #0f1412;
-  --color-surface: #18201c;
-  --color-surface-raised: #222c27;
-  --color-text: #e8efea;
-  --color-text-muted: #a3b2a9;
-  --color-border: #33403a;
-  --color-accent: #7fd6a2;
-  --color-accent-text: #0b2416;
-  --color-accent-soft: #1d3527;
-  --color-danger: #ffb4ab;
-  --color-success: #7dd99a;
-  --color-warning: #f2c46b;
-  --color-focus: #8fb4ff;
-  --color-kind-event: #9dbcff;
-  --color-kind-event-soft: #1c2a44;
-  --color-kind-task: #f2c46b;
-  --color-kind-task-soft: #3a2f16;
-  --color-kind-focus: #7fd6a2;
-  --color-kind-focus-soft: #1d3527;
-  --color-kind-date: #f2a6cf;
-  --color-kind-date-soft: #3e1f30;
-  --color-kind-reminder: #c3b6ff;
-  --color-kind-reminder-soft: #2a2447;
-  --color-now: #ff8a80;
+:root[data-theme='light'] {
+  color-scheme: light;
+  --color-bg: #f5f7fa;
+  --color-surface: #ffffff;
+  --color-surface-raised: #eef1f6;
+  --color-border: #d9dfe8;
+  --color-text: #0f172a;
+  --color-text-muted: #475569;
+  --color-accent: #1d4ed8;
+  --color-accent-fill: #2563eb;
+  --color-accent-soft: rgb(37 99 235 / 0.1);
+  --color-danger: #b91c1c;
+  --color-success: #047857;
+  --color-warning: #b45309;
+  --color-focus: #1d4ed8;
+  --color-domain-health: #047857;
+  --color-domain-contacts: #92400e;
+  --color-domain-news: #6d28d9;
+  --color-domain-news-mark: #7c3aed;
+  --color-cat-you: #1d4ed8;
+  --color-cat-partner: #be123c;
+  --color-cat-kid1: #0e7490;
+  --color-cat-kid2: #b45309;
+  --color-cat-family: #047857;
+  --color-cat-fyi: #6d28d9;
+  --color-kind-event: #1d4ed8;
+  --color-kind-task: #b45309;
+  --color-kind-focus: #047857;
+  --color-kind-date: #be185d;
+  --color-kind-reminder: #6d28d9;
+  --color-now: #1d4ed8;
 }
 
 @media (prefers-reduced-motion: reduce) {

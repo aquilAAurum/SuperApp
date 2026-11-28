@@ -13,6 +13,7 @@
   import Toasts from './ui/Toasts.svelte';
   import ConsentSheet from './ui/ConsentSheet.svelte';
   import { showToast } from './ui/store.ts';
+  import Glyph from './ui/Glyph.svelte';
 
   const { shell }: { shell: Shell } = $props();
 
@@ -20,8 +21,14 @@
   let view = $state<View>('loading');
   let selectedDay = $state(ymd(new Date()));
   let adding = $state(false);
-  const tabbed = $derived(view === 'home' || view === 'week' || view === 'apps');
+  const tabbed = $derived(view === 'home' || view === 'week' || view === 'apps' || view === 'settings');
   let activeApp = $state<string | null>(null);
+  // Sync centre and Diagnostics live in Settings (spec §5); Back returns to where they were opened from.
+  let returnTo = $state<View>('home');
+  function navigate(v: 'sync' | 'diagnostics' | 'settings', from: View) {
+    returnTo = from;
+    view = v;
+  }
   let host: HTMLElement;
   // `shell` is a constant composition root and is never reassigned.
   // svelte-ignore state_referenced_locally
@@ -109,28 +116,28 @@
     {:else if view === 'setup'}
       <Setup {shell} onDone={() => (view = 'home')} />
     {:else if view === 'home'}
-      <Today {shell} day={selectedDay} onDay={(d) => (selectedDay = d)} onOpen={open} onNavigate={(v) => (view = v)} onQuickAdd={() => (adding = true)} />
+      <Today {shell} day={selectedDay} onDay={(d) => (selectedDay = d)} onOpen={open} onNavigate={(v) => navigate(v, 'home')} onQuickAdd={() => (adding = true)} />
     {:else if view === 'week'}
       <Week {shell} day={selectedDay} onDay={(d) => (selectedDay = d)} onOpenDay={(d) => { selectedDay = d; view = 'home'; }} />
     {:else if view === 'apps'}
-      <Apps {shell} onOpen={open} onNavigate={(v) => (view = v)} />
+      <Apps {shell} onOpen={open} />
     {:else if view === 'sync'}
-      <SyncCentre {shell} onBack={() => (view = 'home')} />
+      <SyncCentre {shell} onBack={() => (view = returnTo)} />
     {:else if view === 'diagnostics'}
-      <Diagnostics {shell} onBack={() => (view = 'home')} />
+      <Diagnostics {shell} onBack={() => (view = returnTo)} onOpen={open} />
     {:else if view === 'settings'}
-      <Settings {shell} onBack={() => (view = 'home')} onSignedOut={() => (view = 'setup')} />
+      <Settings {shell} onBack={() => (view = 'home')} onSignedOut={() => (view = 'setup')} onNavigate={(v) => navigate(v, 'settings')} />
     {/if}
   </main>
 
   <section class="host" bind:this={host} hidden={view !== 'app'} aria-label="Running app" data-testid="subapp-host"></section>
   {#if tabbed}
     <nav class="tabs" aria-label="Main">
-      <button type="button" aria-current={view === 'home' ? 'page' : undefined} onclick={() => { view = 'home'; }}>Today</button>
-      <button type="button" aria-current={view === 'week' ? 'page' : undefined} onclick={() => (view = 'week')}>Week</button>
-      <button type="button" class="add" aria-label="Add to agenda" data-testid="add-button" onclick={() => (adding = true)}>+</button>
-      <button type="button" aria-current={view === 'apps' ? 'page' : undefined} onclick={() => (view = 'apps')}>Apps</button>
-      <button type="button" onclick={() => (view = 'settings')}>Settings</button>
+      <button type="button" aria-current={view === 'home' ? 'page' : undefined} onclick={() => { view = 'home'; }}><Glyph name="focus" /><span>Today</span></button>
+      <button type="button" aria-current={view === 'week' ? 'page' : undefined} onclick={() => (view = 'week')}><Glyph name="calendar" /><span>Week</span></button>
+      <button type="button" class="add" aria-label="Add to agenda" data-testid="add-button" onclick={() => (adding = true)}><svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" /></svg></button>
+      <button type="button" aria-current={view === 'apps' ? 'page' : undefined} onclick={() => (view = 'apps')}><Glyph name="apps" /><span>Apps</span></button>
+      <button type="button" aria-current={view === 'settings' ? 'page' : undefined} onclick={() => (view = 'settings')}><Glyph name="settings" /><span>Settings</span></button>
     </nav>
   {/if}
   {#if adding}
@@ -146,28 +153,34 @@
     grid-template-columns: repeat(5, 1fr);
     align-items: center;
     height: var(--nav-height);
-    background: var(--color-surface);
+    background: var(--color-bg);
     border-top: 1px solid var(--color-border);
   }
   .tabs button {
     min-height: var(--tap-target);
+    padding: 0;
     border: 0;
     background: none;
-    font-size: var(--font-size-sm);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    font-size: var(--font-size-xs);
+    font-weight: var(--weight-medium);
     color: var(--color-text-muted);
   }
   .tabs button[aria-current='page'] {
     color: var(--color-accent);
-    font-weight: 700;
+    font-weight: var(--weight-semibold);
   }
   .tabs .add {
     justify-self: center;
-    width: var(--tap-target);
+    width: 52px;
+    height: 52px;
     border-radius: 50%;
-    background: var(--color-accent);
+    background: var(--color-accent-fill);
     color: var(--color-accent-text);
-    font-size: var(--font-size-xl);
-    line-height: 1;
   }
   .shell {
     display: flex;
@@ -180,11 +193,18 @@
     gap: var(--space-2);
     height: var(--header-height);
     padding: 0 var(--space-2);
-    background: var(--color-surface);
+    background: var(--color-bg);
     border-bottom: 1px solid var(--color-border);
+  }
+  .app-bar button {
+    border: 0;
+    background: none;
+    min-width: var(--tap-target);
+    padding: 0;
   }
   .app-bar h1 {
     font-size: var(--font-size-lg);
+    font-weight: var(--weight-semibold);
     margin: 0;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -192,7 +212,8 @@
   }
   .content {
     flex: 1;
-    overflow: auto;
+    overflow-y: auto;
+    overflow-x: clip;
   }
   .content[hidden],
   .host[hidden] {
