@@ -2,7 +2,7 @@
 
 - **Feature ID:** SA-2026-009
 - **Doc ID:** D02 (PRD)   · **Producer:** Qz   · **Consumers:** Jane, Jules, Priya, Kumi Wai, Russ, Theo
-- **Version:** 0.5   · **Status:** Proposal (scoping; O-1 to O-7 decided by Nick 2026-11-28; O-8 deferred until a station is bought; spike decisions S-1 to S-4 approved 2026-11-28; S-3b done, its push proposal awaiting Nick; no code)   · **Date:** 2026-11-28
+- **Version:** 0.6   · **Status:** Proposal (scoping; O-1 to O-7 decided by Nick 2026-11-28; O-8 deferred until a station is bought; spike decisions S-1 to S-4 approved 2026-11-28; S-3b decisions approved 2026-11-28; no code)   · **Date:** 2026-11-28
 - **Owner(s):** Qz (content), Nick (approval)   · **T-Shirt Size:** L (four releases, §9)
 - **Subapp id:** `weather` (collections `weather_*`, events `weather.*`, deep links `superapp://weather/...`)
 - **Depends on:** SA-2026-003 (data and sync), SA-2026-004 (M4: `device.location`, `notify.post`), SA-2026-005 (M5: bus, inbox, deep links), the M6 server-proxy pattern, and an **agenda** (SA-2026-010, proposed in §7; none exists yet).
@@ -118,7 +118,7 @@ All free/public; terms and attribution confirmed in spike S-1 before build. Prim
 | Future radar, 0–6 h | HRRR simulated reflectivity (15-min sub-hourly) | "Future radar" continuation of the loop, clearly marked *model*. |
 | Precip type | MRMS precipitation flag | Rain / snow / mix colouring. |
 | Overlays | NWS alert polygons (from the alerts feed), lightning (later, source TBD in S-1), temperature, wind | Toggleable layers. |
-| Nowcast "starts in N min" | Server-side radar extrapolation (phase correlation of successive frames), cross-checked with HRRR 15-min | S-3 ([results](../sprints/weather-r0/Spikes.md#s-3-nowcast-starts-in-n-min)): extrapolation alone caught only 20–42 % of onsets, though it was well timed when it fired (4–12 % false alarms). S-3b ([results](../sprints/weather-r0/Spikes.md#s-3b-optical-flow--hrrr-blend)): optical flow (Farneback) OR HRRR 15-min (≥ 15 dBZ within ±9 km) caught 86 % of onsets 15 min ahead with 10 % false alarms, but only 63 % 30 min ahead. **Proposed:** push "Rain starting in ~15 min"; show 30–90 min leads in the app as "possible"; run in shadow mode for 4 weeks and enable each alert only when its live score meets the target. |
+| Nowcast "starts in N min" | Server-side radar extrapolation (phase correlation of successive frames), cross-checked with HRRR 15-min | S-3 ([results](../sprints/weather-r0/Spikes.md#s-3-nowcast-starts-in-n-min)): extrapolation alone caught only 20–42 % of onsets, though it was well timed when it fired (4–12 % false alarms). S-3b ([results](../sprints/weather-r0/Spikes.md#s-3b-optical-flow--hrrr-blend)): optical flow (Farneback) OR HRRR 15-min (≥ 15 dBZ within ±9 km) caught 86 % of onsets 15 min ahead with 10 % false alarms, but only 63 % 30 min ahead. **Approved (Nick, 2026-11-28):** push "Rain starting in ~15 min"; show 30–90 min leads in the app as "possible"; run in shadow mode for 4 weeks and enable each alert only when its live score meets the target (§6.5). |
 
 Map (S-2): the subapp draws a light base itself (state and county outlines, major roads and place labels from public-domain Census cartographic files, served once by the mini PC and cached) under the composited radar image. Vector base tiles (OpenFreeMap) cost 2.0–2.6 MiB per viewport plus the MapLibre library, so they are a later option. RainViewer is not used: its free API dropped nowcast on 2026-01-01.
 
@@ -165,7 +165,9 @@ Warnings (tornado, severe thunderstorm, flash flood, winter storm, blizzard, ice
 
 | Trigger (defaults; tunable) | Example message |
 | :-- | :-- |
-| Precip likely to start within 2 h: NWS hourly PoP ≥ 50 % and HRRR 15-min shows precipitation at the place (HRRR ≥ 15 dBZ within ±9 km; proposed with S-3b: plus "Rain starting in ~15 min" when optical flow or HRRR predicts onset within 20 min; all rain alerts start in shadow mode) | "Rain likely from about 3 pm." |
+| Precip likely to start within 2 h: NWS hourly PoP ≥ 50 % and HRRR 15-min shows precipitation at the place (HRRR ≥ 15 dBZ within ±9 km). Shadow mode first (§6.5) | "Rain likely from about 3 pm." |
+| Precip starting within 20 min at the place where the owner is: optical-flow extrapolation **or** HRRR (≥ 15 dBZ within ±9 km) predicts onset; at most once per rain event. Shadow mode first (§6.5) | "Rain starting in ~15 min." |
+| Precip possible in 30–90 min (same methods) | **In the app only**, no push: "Rain possible around 3:20". |
 | Precip type changes (rain → snow/ice) within 6 h | "Rain turns to snow around 9 pm." |
 | Temperature change ≥ 15 °F within 3 h, or crossing 32 °F with wet ground | "Falling to 30° by 6 pm; wet roads may freeze." |
 | Gusts ≥ 40 mph, or +20 mph above now, within 6 h | "Gusts to 45 mph after 4 pm." |
@@ -180,7 +182,11 @@ Compared against the last notified snapshot per day. Notify when: a day gains or
 ### 6.4 Notification budget
 
 - Per place and trigger type, one notification per 3 h; the same condition is not re-announced unless it worsens.
-- Quiet hours (default 22:00–07:00): only NWS warnings and "rain likely" alerts for the place where the owner currently is.
+- Quiet hours (default 22:00–07:00): only NWS warnings and the two rain alerts for the place where the owner currently is.
+
+### 6.5 Shadow mode for rain alerts (S-3b, approved)
+
+The "rain likely within 2 h" and "rain starting in ~15 min" rules first run silently on the mini PC for **4 weeks, including the first snow**. Every prediction is logged with the radar truth (first ≥ 20 dBZ at the point after a dry hour) and scored the way `spikes/weather-r0/nowcast_blend_eval.py` does. Each alert is switched on by a setting only when its live score meets the target: **≥ 70 % of onsets caught and ≤ 10 % false alarms** (≤ 15 % for the 2-h heads-up). Scores are shown in Diagnostics and re-checked monthly; an alert that drops below target goes back to shadow mode and the owner is told once.
 - Each notification states the source and links to the detail. Every sent and suppressed notification is logged (Diagnostics, app id `weather`).
 
 ## 7. Agenda integration
@@ -238,7 +244,7 @@ All synced (version, soft delete, owner-only rules). Server-derived collections 
 | Release | Scope | Needs |
 | :-- | :-- | :-- |
 | **R1 — Forecast and warnings** | Server NWS fetch/cache, places, Home (changes first, now, hourly 48 h, 7-day with rain/snow amounts), NWS alerts with notifications, station "now" with QC, comfort (feels-like, dew point, UV, AQI), **7 pm brief** and week-outlook change detection (§6.3). | M3 (done-ish), M4 `notify.post`, `device.location`, ntfy push |
-| **R2 — Radar** | Animated past radar + HRRR future radar, precip type, alert polygons, map with place pins; nowcast "starts in N min" (§6.2). | `weather.*` bridge methods, spike S-2 |
+| **R2 — Radar** | Animated past radar + HRRR future radar, precip type, alert polygons, map with place pins; optical-flow + HRRR nowcast (§4.2): "rain possible" in the app; the two rain alerts in shadow mode (§6.5). | `weather.*` bridge methods, spike S-2 |
 | **R3 — Sky** | Aurora (Kp, OVATION, storm alerts), moon/sun/twilight, meteor showers, eclipses, planets, ISS passes, viewing score, "Tonight's sky" in the brief and push for *good* aurora nights. | — |
 | **R4 — Agenda guard** | Conflict engine, badges in the agenda view, conflict notifications, route sampling for drives. | SA-2026-010 Agenda (Google Calendar sync, `core_agenda_events`), M5 bus |
 | R5 — Own station (later) | Owner's weather station as the first source for "now" (§4.1, §4.3), once one is bought. Nothing in R1–R4 depends on it; station readings plug into the existing observation pipeline. | A station (O-8) |
@@ -259,6 +265,7 @@ Out of scope: horoscope astrology (O-1), email delivery (O-5; push only), metric
 | WX-8 | Stale data (> 2 h for forecast, > 30 min for obs/radar) is labelled on every screen | E2E |
 | WX-9 | Home, brief, radar, sky, settings pass axe WCAG 2.1 AA | E2E |
 | WX-10 | Radar loop of 24 frames is playable within 3 s on the phone over Tailscale | Manual on phone (S-2 target) |
+| WX-12 | Rain alerts stay silent until their shadow-mode score meets the target; the score, the events and the switch are visible in Diagnostics | Unit (scorer on recorded fixtures) + integration; 4-week live log |
 | WX-11 | With location denied or older than 24 h, forecast and brief use Milford, MA and say so; with no reported timezone the brief fires at 19:00 `America/New_York`; a timezone change on the phone moves the next brief | Unit (fallback resolver, fake clock) + E2E |
 
 ## 11. Spikes
