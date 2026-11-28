@@ -265,8 +265,8 @@ Out of scope: horoscope astrology (O-1), email delivery (O-5; push only), metric
 | WX-8 | Stale data (> 2 h for forecast, > 30 min for obs/radar) is labelled on every screen | E2E |
 | WX-9 | Home, brief, radar, sky, settings pass axe WCAG 2.1 AA | E2E |
 | WX-10 | Radar loop of 24 frames is playable within 3 s on the phone over Tailscale | Manual on phone (S-2 target) |
-| WX-12 | Rain alerts stay silent until their shadow-mode score meets the target; the score, the events and the switch are visible in Diagnostics | Unit (scorer on recorded fixtures) + integration; 4-week live log |
 | WX-11 | With location denied or older than 24 h, forecast and brief use Milford, MA and say so; with no reported timezone the brief fires at 19:00 `America/New_York`; a timezone change on the phone moves the next brief | Unit (fallback resolver, fake clock) + E2E |
+| WX-12 | Rain alerts stay silent until their shadow-mode score meets the target; the score, the events and the switch are visible in Diagnostics | Unit (scorer on recorded fixtures) + integration; 4-week live log |
 
 ## 11. Spikes
 
