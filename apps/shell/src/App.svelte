@@ -10,6 +10,7 @@
   import Diagnostics from './ui/Diagnostics.svelte';
   import Settings from './ui/Settings.svelte';
   import SyncCentre from './ui/SyncCentre.svelte';
+  import Permissions from './ui/Permissions.svelte';
   import Toasts from './ui/Toasts.svelte';
   import ConsentSheet from './ui/ConsentSheet.svelte';
   import { showToast } from './ui/store.ts';
@@ -17,7 +18,7 @@
 
   const { shell }: { shell: Shell } = $props();
 
-  type View = 'loading' | 'setup' | 'home' | 'week' | 'apps' | 'app' | 'diagnostics' | 'settings' | 'sync';
+  type View = 'loading' | 'setup' | 'home' | 'week' | 'apps' | 'app' | 'diagnostics' | 'settings' | 'sync' | 'permissions';
   let view = $state<View>('loading');
   let selectedDay = $state(ymd(new Date()));
   let adding = $state(false);
@@ -25,7 +26,7 @@
   let activeApp = $state<string | null>(null);
   // Sync centre and Diagnostics live in Settings (spec §5); Back returns to where they were opened from.
   let returnTo = $state<View>('home');
-  function navigate(v: 'sync' | 'diagnostics' | 'settings', from: View) {
+  function navigate(v: 'sync' | 'diagnostics' | 'settings' | 'permissions', from: View) {
     returnTo = from;
     view = v;
   }
@@ -126,6 +127,8 @@
       <Apps {shell} onOpen={open} />
     {:else if view === 'sync'}
       <SyncCentre {shell} onBack={() => (view = returnTo)} />
+    {:else if view === 'permissions'}
+      <Permissions {shell} onBack={() => (view = returnTo)} />
     {:else if view === 'diagnostics'}
       <Diagnostics {shell} onBack={() => (view = returnTo)} onOpen={open} />
     {:else if view === 'settings'}

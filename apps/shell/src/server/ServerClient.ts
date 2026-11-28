@@ -10,6 +10,7 @@ import type { OutboxRow, SyncRecord } from '../sync/store.ts';
 import type { SendResult } from '../sync/worker.ts';
 import { validateServerUrl } from '../core/url-policy.ts';
 import type { SubappRecord } from '../host/updates.ts';
+import type { GrantsServer } from '../bridge/grants-mirror.ts';
 
 export const SECRET_TOKEN = 'superapp.server.token';
 export const SECRET_DEVICE = 'superapp.device.id';
@@ -144,6 +145,34 @@ export class ServerClient {
     await this.secrets.setSecret(SECRET_DEVICE, rec.id);
     this.logger.info('device.registered', { deviceId: rec.id, kind: reg.kind });
     return rec.id;
+  }
+
+  /** The server `grants` collection, mirrored one-way from the phone (SA-2026-004 §4.1, T-45). */
+  grantsServer(): GrantsServer {
+    const col = () => this.client().collection('grants');
+    const owner = () => {
+      const id = this.user?.id;
+      if (!id) throw new Error('Sign in first.');
+      return id;
+    };
+    return {
+      list: async (deviceId) =>
+        (await col().getFullList({ filter: this.client().filter('device = {:d}', { d: deviceId }), fields: 'id,appId,scope,decision', batch: 500 })).map((r) => ({
+          id: String(r.id),
+          appId: String(r.appId),
+          scope: String(r.scope),
+          decision: String(r.decision),
+        })),
+      create: async (deviceId, g, decidedAt) => {
+        await col().create({ device: deviceId, appId: g.appId, scope: g.scope, decision: g.decision, decidedAt, owner: owner() });
+      },
+      update: async (id, g, decidedAt) => {
+        await col().update(id, { decision: g.decision, decidedAt });
+      },
+      remove: async (id) => {
+        await col().delete(id);
+      },
+    };
   }
 
   async heartbeat(deviceId: string): Promise<void> {

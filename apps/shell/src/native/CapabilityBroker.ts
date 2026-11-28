@@ -7,6 +7,7 @@
  */
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { App } from '@capacitor/app';
+import { AppLauncher } from '@capacitor/app-launcher';
 import { Device } from '@capacitor/device';
 import { Haptics, ImpactStyle } from '@capacitor/haptics';
 import { Network } from '@capacitor/network';
@@ -16,6 +17,7 @@ import { CapacitorSQLite, SQLiteConnection } from '@capacitor-community/sqlite';
 import type { Capabilities, FormFactor, HealthBucket, HealthReadMetric, HealthUnavailableReason, HealthWriteRecord, HealthWriteType } from '@superapp/contracts';
 import type { SqlDatabase } from '../sync/sqlite-kv.ts';
 import type { DevicePort, HealthPort } from '../bridge/device-handlers.ts';
+import type { LaunchTarget } from '../launcher/external.ts';
 
 /**
  * In-repo Kotlin plugin (apps/shell/android/app/src/main/java/dev/superapp/shell/HealthConnectPlugin.kt,
@@ -200,8 +202,44 @@ export class CapabilityBroker {
     await Haptics.impact({ style: style === 'heavy' ? ImpactStyle.Heavy : style === 'medium' ? ImpactStyle.Medium : ImpactStyle.Light });
   }
 
+  async battery(): Promise<{ level: number | null; charging: boolean | null }> {
+    try {
+      const b = await Device.getBatteryInfo();
+      return { level: typeof b.batteryLevel === 'number' ? Math.round(b.batteryLevel * 100) / 100 : null, charging: typeof b.isCharging === 'boolean' ? b.isCharging : null };
+    } catch {
+      return { level: null, charging: null };
+    }
+  }
+
+  /**
+   * External apps and URLs (SA-2026-004 §4.3). Targets are validated by parseLaunchTarget before
+   * they get here. The browser build cannot launch phone apps; it reports them as not installed.
+   */
+  async canLaunch(t: LaunchTarget): Promise<boolean> {
+    if (!this.isNative) return t.kind === 'url';
+    if (t.kind === 'url') return true;
+    return (await AppLauncher.canOpenUrl({ url: t.package })).value;
+  }
+
+  async launch(t: LaunchTarget): Promise<boolean> {
+    if (!this.isNative) {
+      if (t.kind !== 'url') return false;
+      window.open(t.url, '_blank', 'noopener,noreferrer');
+      return true;
+    }
+    return (await AppLauncher.openUrl({ url: t.kind === 'package' ? t.package : t.url })).completed;
+  }
+
   /** The subset of the broker the device.* bridge handlers use. */
   devicePort(): DevicePort {
-    return { health: this.health, haptics: (s) => this.haptics(s) };
+    return {
+      health: this.health,
+      haptics: (s) => this.haptics(s),
+      info: async () => ({ ...(await this.device()), formFactor: this.formFactor() }),
+      battery: () => this.battery(),
+      network: () => this.network(),
+      canLaunch: (t) => this.canLaunch(t),
+      launch: (t) => this.launch(t),
+    };
   }
 }

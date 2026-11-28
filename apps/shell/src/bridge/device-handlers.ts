@@ -21,6 +21,7 @@ import {
 } from '@superapp/contracts';
 import type { Logger } from '../core/logger.ts';
 import { ShellError, type Handler } from './types.ts';
+import { parseLaunchTarget, type LaunchTarget } from '../launcher/external.ts';
 
 /** Native side, in Health Connect terms (permission names without the `android.permission.health.` prefix). */
 export interface HealthPort {
@@ -34,6 +35,11 @@ export interface HealthPort {
 export interface DevicePort {
   health: HealthPort;
   haptics(style: 'light' | 'medium' | 'heavy'): Promise<void>;
+  info(): Promise<{ name: string; model: string; osVersion: string; webViewVersion: string; platform: string; formFactor: string }>;
+  battery(): Promise<{ level: number | null; charging: boolean | null }>;
+  network(): Promise<{ connected: boolean; type: string }>;
+  canLaunch(t: LaunchTarget): Promise<boolean>;
+  launch(t: LaunchTarget): Promise<boolean>;
 }
 
 export function toStatus(s: { available: boolean; reason?: HealthUnavailableReason; granted: string[] }): HealthStatus {
@@ -56,6 +62,25 @@ export function deviceHandlers(port: DevicePort, logger: Logger): Partial<Record
   };
 
   return {
+    // device.info deliberately leaves out the device's user-given name (it often contains the owner's name).
+    'device.info': async () => {
+      const i = await port.info();
+      return { platform: i.platform, model: i.model, osVersion: i.osVersion, webViewVersion: i.webViewVersion, formFactor: i.formFactor };
+    },
+    'device.battery': async () => port.battery(),
+    'device.network': async () => port.network(),
+
+    // SA-2026-004 §4.3, T-44: allowlisted apps and safe URL schemes only; the URL itself is never logged.
+    'launcher.open': async ({ appId }, p) => {
+      if (p.device !== undefined) throw new ShellError('UNAVAILABLE', 'Opening on another device arrives with the message bus (M5).');
+      const target = parseLaunchTarget(String(p.target ?? ''));
+      if (!target) throw new ShellError('INVALID_PARAMS', 'target must be an allowed app (e.g. "netflix") or an https:, tel:, sms:, mailto: or geo: URL.');
+      if (!(await port.canLaunch(target))) throw new ShellError('UNAVAILABLE', target.kind === 'package' ? `${target.app.name} is not installed on this device.` : 'No app on this device can open that link.');
+      const launched = await port.launch(target);
+      logger.info('launcher.opened', { appId, kind: target.kind, target: target.kind === 'package' ? target.app.id : target.scheme, launched });
+      return { launched };
+    },
+
     'device.haptics': async (_ctx, p) => {
       await port.haptics((p.style as 'light' | 'medium' | 'heavy' | undefined) ?? 'light');
       return {};

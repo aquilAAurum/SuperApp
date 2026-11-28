@@ -142,6 +142,56 @@ test.describe('M2 acceptance', () => {
   });
 });
 
+test.describe('M4 acceptance (SA-2026-004 S1)', () => {
+  test.beforeEach(async ({ page, server }) => {
+    void server;
+    // No real network: the launched page is aborted, the popup is what we check.
+    await page.context().route('https://www.netflix.com/**', (r) => r.abort());
+    await signIn(page);
+  });
+
+  test('a consent-gated call asks first; revoking it in the Permissions centre ends the session and it asks again', async ({ page }) => {
+    await openHello(page);
+    const popup = page.waitForEvent('popup');
+    await helloFrame(page).getByRole('button', { name: 'Open netflix.com' }).click();
+    const sheet = page.getByRole('dialog');
+    await expect(sheet).toContainText('Hello');
+    await expect(sheet).toContainText('open other apps');
+    await sheet.getByRole('button', { name: 'Allow', exact: true }).click();
+    await popup;
+    await expect(helloFrame(page).getByTestId('result-launch')).toContainText('Launch: opened');
+    await expect(page.locator('iframe[data-app-id="hello"]')).toHaveCount(1);
+
+    await page.getByRole('button', { name: 'Back to launcher' }).click();
+    await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    await page.getByRole('button', { name: /^Permissions/ }).click();
+    const card = page.getByTestId('perm-hello');
+    await expect(card).toContainText('Open other apps');
+    await expect(card).toContainText('Allowed');
+    await expectNoAxeViolations(page);
+    await card.getByRole('button', { name: 'Revoke: Hello (test app), Open other apps' }).click();
+    await expect(card).toContainText('Not asked yet');
+    // The suspended session was ended, not just the decision forgotten.
+    await expect(page.locator('iframe[data-app-id="hello"]')).toHaveCount(0);
+
+    await page.getByRole('button', { name: 'Back to Settings' }).click();
+    await page.getByRole('button', { name: 'Diagnostics' }).click();
+    await page.getByTestId('tile-hello').click();
+    await expect(helloFrame(page).locator('#status[data-connected="true"]')).toBeVisible();
+    await helloFrame(page).getByRole('button', { name: 'Open netflix.com' }).click();
+    await expect(page.getByRole('dialog')).toContainText('open other apps');
+  });
+
+  test('sys.capabilities lists the M4 methods now implemented', async ({ page }) => {
+    await openHello(page);
+    await helloFrame(page).getByRole('button', { name: 'Show capabilities' }).click();
+    const caps = helloFrame(page).getByTestId('result-caps');
+    await expect(caps).toContainText('launcher.open');
+    await expect(caps).toContainText('device.info');
+    await expect(caps).toContainText('device.battery');
+  });
+});
+
 test('setup screen meets WCAG 2.1 AA (axe-core)', async ({ page, server }) => {
   void server;
   await page.goto('/');

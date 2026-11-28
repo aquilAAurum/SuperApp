@@ -97,6 +97,18 @@ New surface: `device.health.*` bridge methods, the in-repo Kotlin Health Connect
 | T-42 | Info disclosure | Health readings on Today leak into storage, logs or sync | L | H | Medium | Opt-in, off by default; aggregate read on demand; never written to mirror/server/logs (only a count is logged) | unit `service.test.ts` "never stores it" |
 | T-43 | Tampering | Malformed or hostile agenda text breaks the shell UI | M | M | Medium | Server field patterns/limits; Svelte text interpolation only (no `{@html}`, lint-enforced); deep links parsed to an installed app id only | lint; unit `agenda.test.ts` appOfLink |
 
+
+### C.5 Permissions and device (SA-2026-004, M4)
+
+| ID | STRIDE | Threat | L | I | Risk | Mitigation | Verified by |
+| :-- | :-- | :-- | :-- | :-- | :-- | :-- | :-- |
+| T-44 | Elevation | A subapp uses `launcher.open` to open arbitrary intents, URLs or apps (phishing pages, `intent:` URIs, payment apps) | M | M | Medium | Needs `apps.launch` in the manifest and a consent grant. Targets are limited to an allowlist of package ids (in `<queries>`) and the `https:`, `tel:`, `sms:`, `mailto:` and `geo:` schemes. `intent:`, `javascript:`, `file:` and `content:` are refused with `INVALID_PARAMS`. The URL is never logged, only its kind | unit `launcher.test.ts` |
+| T-45 | Tampering | A forged or edited server `grants` row widens what an app may do on the phone | L | H | Medium | The phone is the authority: the server copy is a mirror for visibility and backup and is **never read back into enforcement**. Grants are owner-only rows tied to this device | unit `grants-mirror.test.ts` "server rows never grant" |
+| T-46 | Info disclosure | Precise location leaks to an app or off the device (S2) | M | H | High | Per-app consent and the Android permission, asked in context. Coarse accuracy unless the app asks for high accuracy and the owner allowed it. The shell never stores or logs coordinates. Weather rounds to 0.01° before any network call | S2 unit tests; e2e consent |
+| T-47 | Info disclosure | An app copies the whole address book (S2) | M | H | High | Read-only, consent per app, `query` required beyond 500 results, results capped per call, every call logged with a count (no content) | S2 unit tests |
+| T-48 | Spoofing / Info disclosure | A notification impersonates another app or the shell, or shows private details on the lock screen (S3) | M | M | Medium | Title is prefixed with the app name by the shell. Private visibility with a redacted public version. Channels are owned by the shell. Budget and quiet hours (ADR-015). Deep links are routed only to installed apps | S3 unit tests |
+| T-49 | Tampering | Shared-in content (S4) carries hostile text or files to an app | M | M | Medium | Shared text is passed as data only (no HTML). Files go through the picker or share sheet with size and mime limits, are stored in `core_files` (owner-only, 25 MB) and served with short-lived file tokens | S4 unit and integration tests |
+
 ## D. Data Inventory Delta (Priya)
 
 See [`project-profile.md` §5](project-profile.md). New with SA-2026-007 (R0): third-party contact data in `contacts_*` and `core_people` (owner-only; soft deletes purged after 14 days, ADR-005), the importer's local SQLite file on the machine that runs the migration (git-ignored; delete after cutover), and identities (the owner's own addresses and numbers, R1). No message content is stored; interactions hold date, channel, outcome and a short note. New in M3: encrypted local mirror and outbox of synced records (Android), IndexedDB copy in browser builds. New in M1–M2: server token and device id (Keystore), `core_devices` row, in-memory diagnostics buffers, `processed_ops` ledger (30-day retention, no payload beyond the op result).

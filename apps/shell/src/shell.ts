@@ -10,6 +10,8 @@ import { HandshakeGuard } from './bridge/handshake.ts';
 import { MemoryGrantStore, grantedScopes, type Decision } from './bridge/permissions.ts';
 import { coreHandlers } from './bridge/handlers.ts';
 import { deviceHandlers } from './bridge/device-handlers.ts';
+import { GrantsMirror } from './bridge/grants-mirror.ts';
+import { EXTERNAL_APPS, parseLaunchTarget, type ExternalApp } from './launcher/external.ts';
 import { SubappLifecycle, type AppStatus } from './host/lifecycle.ts';
 import { domFrameFactory } from './host/frames.ts';
 import { loadBuiltinBundles, type BundleRef } from './host/bundles.ts';
@@ -52,6 +54,8 @@ export class Shell {
   readonly broker = new CapabilityBroker();
   readonly server = new ServerClient(this.broker, log);
   readonly grants = new MemoryGrantStore();
+  private grantsMirror!: GrantsMirror;
+  private grantsTimer: ReturnType<typeof setTimeout> | null = null;
   readonly logs = new RingLog<LogEntry>(500);
   readonly bundles = new Map<string, BundleRef>();
   /** Copies shipped in the APK; the fallback when a server-installed version is rolled back. */
@@ -148,6 +152,8 @@ export class Shell {
       requestConsent: (appId, manifest, scope) => this.askConsent(appId, manifest, scope),
     });
     this.cleanups.push(this.grants.onChange(() => void this.broker.setPref(GRANTS_PREF, JSON.stringify(this.grants.toJSON())).catch(() => undefined)));
+    this.grantsMirror = new GrantsMirror(this.server.grantsServer(), log);
+    this.cleanups.push(this.grants.onChange(() => this.scheduleGrantsMirror()));
     this.handshake = new HandshakeGuard({
       router: this.router,
       createChannel: () => {
@@ -280,6 +286,7 @@ export class Shell {
     await this.subscribeRealtime();
     this.sync.schedule(0);
     void this.sync.maybeIntegrityCheck();
+    void this.mirrorGrants();
     if (Date.now() - this.lastUpdateCheck >= Shell.UPDATE_INTERVAL_MS) void this.checkForUpdates();
   }
 
@@ -425,6 +432,55 @@ export class Shell {
     }
     this.consentQueue = keep;
     if (this.consent.get()?.appId === appId) this.consent.set(keep[0]?.req ?? null);
+  }
+
+  /** Mirror remembered decisions to the server shortly after they change (and on resume). */
+  private scheduleGrantsMirror(delayMs = 1000): void {
+    if (this.grantsTimer) clearTimeout(this.grantsTimer);
+    this.grantsTimer = setTimeout(() => {
+      this.grantsTimer = null;
+      void this.mirrorGrants();
+    }, delayMs);
+  }
+
+  async mirrorGrants(): Promise<void> {
+    const deviceId = this.state.get().deviceId;
+    if (!deviceId || !this.server.user || this.state.get().reachability.state !== 'online') return;
+    await this.grantsMirror.sync(deviceId, () => this.grants.entries());
+  }
+
+  /** Phone apps from the allowlist that are installed here (Apps tab). Empty in the browser build. */
+  async phoneApps(): Promise<ExternalApp[]> {
+    const out: ExternalApp[] = [];
+    for (const a of EXTERNAL_APPS) {
+      const t = parseLaunchTarget(a.id);
+      try {
+        if (t && t.kind === 'package' && (await this.broker.canLaunch(t))) out.push(a);
+      } catch {
+        // Not visible or not installed.
+      }
+    }
+    return out;
+  }
+
+  /** The owner taps a phone app on the Apps tab (no consent needed: the owner asked directly). */
+  async openPhoneApp(id: string): Promise<boolean> {
+    const t = parseLaunchTarget(id);
+    if (!t || t.kind !== 'package') return false;
+    const ok = await this.broker.launch(t);
+    log.info('launcher.opened', { appId: 'shell', kind: 'package', target: t.app.id, launched: ok });
+    return ok;
+  }
+
+  /** Permissions centre → Reset all for this app: forget every decision and end its session. */
+  resetAllGrants(appId: string): void {
+    for (const g of this.grants.entries()) if (g.appId === appId) this.grants.delete(g.appId, g.scope);
+    log.info('consent.reset_all', { appId });
+    const st = this.lifecycle.get(appId)?.state;
+    if (st === 'active' || st === 'suspended') {
+      this.lifecycle.close(appId, 'permission_revoked');
+      this.onAppClosed(appId);
+    }
   }
 
   /** Settings → Permissions: forget a decision and end the app's session so it takes effect now. */
