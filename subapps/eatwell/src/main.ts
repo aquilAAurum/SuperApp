@@ -10,6 +10,21 @@ import { BUILTIN_BY_REF } from './foods.ts';
 import { FOODDB_ATTRIBUTION } from './fooddb.ts';
 import { Health, type DayActivity } from './health.ts';
 import {
+  aisleFor,
+  copyWeek,
+  formatIngredient,
+  groceriesForWeek,
+  groupByAisle,
+  mergeIntoList,
+  parseIngredient,
+  plannedKcal,
+  weekDays,
+  weekStart,
+  type Grocery,
+  type PlanItem,
+  type Recipe,
+} from './plan.ts';
+import {
   ACTIVITY_LABEL,
   COLLECTIONS,
   MEALS,
@@ -26,6 +41,7 @@ import {
   favorites,
   fmtNum,
   isByWeight,
+  loggableFromRecipe,
   fmtWater,
   fmtWeight,
   goalEta,
@@ -100,14 +116,17 @@ function errorText(err: unknown): string {
 
 // ------------------------------------------------------------------ state
 
-type Tab = 'today' | 'trends' | 'foods' | 'goals';
+type Tab = 'today' | 'plan' | 'list' | 'trends' | 'goals' | 'foods' | 'recipes';
+type RecipeDraft = { name: string; yield_servings: string; ingredients: string; kcal: string; protein_g: string; carbs_g: string; fat_g: string; notes: string };
 type Sheet =
-  | { kind: 'add'; meal: Meal; list: 'recent' | 'favorites' | 'mine'; query: string }
+  /** `plan` set: picking puts the food on the meal plan for that date instead of the diary. */
+  | { kind: 'add'; meal: Meal; list: 'recent' | 'favorites' | 'mine'; query: string; plan?: string }
   /** `servings` is a serving count, or for by-weight foods (per 100 g) an amount in `unit`. */
-  | { kind: 'serving'; food: Loggable; meal: Meal; servings: string; unit?: 'g' | 'oz'; entry?: Entry }
+  | { kind: 'serving'; food: Loggable; meal: Meal; servings: string; unit?: 'g' | 'oz'; entry?: Entry; plan?: string; planItem?: PlanItem }
   | { kind: 'quick'; meal: Meal }
   | { kind: 'food'; food?: OwnFood; draft: FoodDraft; errors: Partial<Record<keyof FoodDraft, string>>; thenLog?: Meal }
-  | { kind: 'weight' };
+  | { kind: 'weight' }
+  | { kind: 'recipe'; recipe?: Recipe; draft: RecipeDraft; error: string };
 
 let raw: Raw = emptyRaw();
 let tab: Tab = 'today';
@@ -116,6 +135,9 @@ let sheets: Sheet[] = [];
 let activity: DayActivity | null = null;
 let activityFor = '';
 let trendRange: 7 | 30 | 90 = 30;
+let planWeek = weekStart(localToday());
+/** Text typed in the grocery box survives re-renders caused by sync. */
+let groceryDraft = '';
 let trendSteps = new Map<string, number>();
 let trendStepsKey = '';
 let loaded = false;
@@ -147,23 +169,24 @@ async function save<T extends Record<string, unknown>>(collection: string, data:
   return id;
 }
 
-async function addEntry(food: Loggable, meal: Meal, servings: number, editing?: Entry): Promise<void> {
+async function addEntry(food: Loggable, meal: Meal, servings: number, editing?: Entry, onDate = editing?.date ?? date): Promise<string> {
   const n = scale(food, servings);
   const now = new Date();
   const data = {
-    date,
+    date: onDate,
     meal,
     name: food.name,
     brand: food.brand ?? '',
     servings,
     serving_label: food.serving_label,
     food_ref: food.ref,
-    logged_at: editing?.logged_at ?? (date === localToday() ? now.toISOString() : ''),
+    logged_at: editing?.logged_at ?? (onDate === localToday() ? now.toISOString() : ''),
     ...n,
   };
   const id = await save(COLLECTIONS.entries, data, editing);
   if (settings().hc_write) void health.writeEntries([{ id, ...data } as Entry]);
   void sa.device.haptics('light').catch(() => undefined);
+  return id;
 }
 
 async function deleteEntry(e: Entry): Promise<void> {
@@ -175,6 +198,9 @@ async function toggleFavorite(f: Loggable): Promise<void> {
   if (f.source === 'own') {
     const own = raw.foods.find((x) => x.id === f.ref);
     if (own) await save(COLLECTIONS.foods, { favorite: !own.favorite }, own);
+  } else if (f.source === 'recipe') {
+    const r = raw.recipes.find((x) => `r:${x.id}` === f.ref);
+    if (r) await save(COLLECTIONS.recipes, { favorite: !r.favorite }, r);
   } else if (f.ref.startsWith('b:') || f.ref.startsWith('u:')) {
     const row = favoriteRefs(raw).get(f.ref);
     if (row) await save(COLLECTIONS.foods, { favorite: !row.favorite }, row);
@@ -419,10 +445,10 @@ function addSheet(s: Extract<Sheet, { kind: 'add' }>): HTMLElement {
       items = favorites(raw);
       empty = 'Tap ☆ on a food to keep it here.';
     } else {
-      items = catalog(raw).filter((f) => f.source === 'own');
-      empty = 'Foods you create show up here.';
+      items = catalog(raw).filter((f) => f.source === 'own' || f.source === 'recipe');
+      empty = 'Foods and recipes you create show up here.';
     }
-    results.replaceChildren(...(items.length ? items.map((f) => foodRow(f, () => openServing(f, s.meal))) : [h('li', { class: 'empty muted', 'data-testid': 'food-empty' }, empty)]));
+    results.replaceChildren(...(items.length ? items.map((f) => foodRow(f, () => openServing(f, s.meal, s.plan))) : [h('li', { class: 'empty muted', 'data-testid': 'food-empty' }, empty)]));
   };
   const input = h('input', {
     id: 'food-search',
@@ -444,20 +470,22 @@ function addSheet(s: Extract<Sheet, { kind: 'add' }>): HTMLElement {
   return h(
     'div',
     { class: 'sheet', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'sheet-title' },
-    sheetHeader(`Add to ${MEAL_LABEL[s.meal]}`),
+    sheetHeader(s.plan ? `Plan ${MEAL_LABEL[s.meal].toLowerCase()}, ${dayLabel(s.plan, localToday())}` : `Add to ${MEAL_LABEL[s.meal]}`),
     h('div', { class: 'row' }, h('label', { for: 'add-meal' }, 'Meal'), mealSelect(s.meal, (m) => ((s.meal = m), render()), 'add-meal')),
     input,
     lists,
     results,
-    h('div', { class: 'row gap' }, btn('Quick add calories', () => openSheet({ kind: 'quick', meal: s.meal }), 'ghost'), btn('Create a food', () => openSheet({ kind: 'food', draft: blankDraft(s.query), errors: {}, thenLog: s.meal }), 'ghost')),
+    s.plan
+      ? h('div', { class: 'row gap' }, btn('Create a recipe', () => openSheet({ kind: 'recipe', draft: blankRecipe(s.query), error: '' }), 'ghost'))
+      : h('div', { class: 'row gap' }, btn('Quick add calories', () => openSheet({ kind: 'quick', meal: s.meal }), 'ghost'), btn('Create a food', () => openSheet({ kind: 'food', draft: blankDraft(s.query), errors: {}, thenLog: s.meal }), 'ghost')),
   );
 }
 
-function openServing(food: Loggable, meal: Meal): void {
+function openServing(food: Loggable, meal: Meal, plan?: string): void {
   if (isByWeight(food)) {
     const oz = units() === 'imperial';
-    openSheet({ kind: 'serving', food, meal, servings: oz ? '4' : '100', unit: oz ? 'oz' : 'g' });
-  } else openSheet({ kind: 'serving', food, meal, servings: '1' });
+    openSheet({ kind: 'serving', food, meal, servings: oz ? '4' : '100', unit: oz ? 'oz' : 'g', plan });
+  } else openSheet({ kind: 'serving', food, meal, servings: '1', plan });
 }
 
 const G_PER_OZ = 28.3495;
@@ -510,6 +538,10 @@ function servingSheet(s: Extract<Sheet, { kind: 'serving' }>): HTMLElement {
   const submit = () => {
     const n = servingsOf(s);
     if (n === null) return showTotals();
+    if (s.plan || s.planItem) {
+      run(savePlanItem(s.food, s.meal, n, s.planItem?.date ?? s.plan!, s.planItem).then(() => closeSheet(true)), s.planItem ? 'Plan updated' : 'Added to the plan');
+      return;
+    }
     run(
       addEntry(s.food, s.meal, n, s.entry).then(() => closeSheet(true)),
       s.entry ? 'Saved' : `Added to ${MEAL_LABEL[s.meal]}`,
@@ -537,7 +569,7 @@ function servingSheet(s: Extract<Sheet, { kind: 'serving' }>): HTMLElement {
   return h(
     'div',
     { class: 'sheet', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'sheet-title' },
-    sheetHeader(s.entry ? 'Edit entry' : s.food.name),
+    sheetHeader(s.entry ? 'Edit entry' : s.planItem ? 'Planned meal' : s.food.name),
     h('p', { class: 'muted' }, byWeight ? `${fmtNum(s.food.kcal)} cal per 100 g` : [s.food.brand, `Serving: ${s.food.serving_label}`].filter(Boolean).join(' · ')),
     h(
       'div',
@@ -546,10 +578,12 @@ function servingSheet(s: Extract<Sheet, { kind: 'serving' }>): HTMLElement {
       h('div', { class: 'stepper' }, btn('−', () => bump(-step), 'icon', { 'aria-label': byWeight ? 'Less' : 'Fewer servings' }), input, unitSelect, btn('+', () => bump(step), 'icon', { 'aria-label': byWeight ? 'More' : 'More servings' })),
     ),
     h('div', { class: 'row' }, h('label', { for: 'serving-meal' }, 'Meal'), mealSelect(s.meal, (m) => (s.meal = m), 'serving-meal')),
-    h('p', { class: 'muted small' }, dayLabel(s.entry?.date ?? date, localToday())),
+    h('p', { class: 'muted small' }, `${s.plan || s.planItem ? 'Plan · ' : ''}${dayLabel(s.planItem?.date ?? s.plan ?? s.entry?.date ?? date, localToday())}`),
     totals,
     err,
-    btn(s.entry ? 'Save' : 'Add to diary', submit, 'primary wide', { 'data-testid': 'serving-submit' }),
+    btn(s.entry || s.planItem ? 'Save' : s.plan ? 'Add to plan' : 'Add to diary', submit, 'primary wide', { 'data-testid': 'serving-submit' }),
+    s.planItem && !s.planItem.logged_entry ? btn('Log it to the diary', () => run(logPlanItem(s.planItem!, s.meal, servingsOf(s)).then(() => closeSheet(true)), `Logged to ${MEAL_LABEL[s.meal]}`), 'ghost wide', { 'data-testid': 'plan-log' }) : null,
+    s.planItem ? btn('Remove from plan', () => run(sa.data.delete(COLLECTIONS.plan, s.planItem!.id).then(() => closeSheet(true)), 'Removed from the plan'), 'danger wide') : null,
     s.entry ? btn('Delete entry', () => run(deleteEntry(s.entry!).then(() => closeSheet(true)), 'Entry deleted'), 'danger wide') : null,
   );
 }
@@ -774,7 +808,7 @@ function foodsView(): HTMLElement {
   return h(
     'div',
     { class: 'view' },
-    h('div', { class: 'daybar' }, h('h1', null, 'Foods')),
+    h('div', { class: 'daybar' }, btn('←', () => switchTab('goals'), 'icon', { 'aria-label': 'Back to Goals' }), h('h1', null, 'My foods'), h('span', { class: 'spacer' })),
     h(
       'section',
       { class: 'card', 'aria-labelledby': 'my-h' },
@@ -882,6 +916,7 @@ function goalsView(): HTMLElement {
     'div',
     { class: 'view' },
     h('div', { class: 'daybar' }, h('h1', null, 'Goals')),
+    h('div', { class: 'row gap' }, btn('My foods & favorites', () => switchTab('foods'), 'ghost', { 'data-testid': 'open-foods' }), btn('Recipes', () => switchTab('recipes'), 'ghost', { 'data-testid': 'open-recipes' })),
     h(
       'section',
       { class: 'card hero-sm', 'aria-labelledby': 'gb-h' },
@@ -932,6 +967,281 @@ function goalsView(): HTMLElement {
   );
 }
 
+// ------------------------------------------------------------------ Plan (meal plan for a week)
+
+async function savePlanItem(food: Loggable, meal: Meal, servings: number, onDate: string, existing?: PlanItem): Promise<void> {
+  const per = { kcal: Math.round(food.kcal), protein_g: food.protein_g, carbs_g: food.carbs_g, fat_g: food.fat_g, fiber_g: food.fiber_g, sugar_g: food.sugar_g, sodium_mg: food.sodium_mg };
+  const recipeId = food.ref.startsWith('r:') ? food.ref.slice(2) : '';
+  const data: Record<string, unknown> = { date: onDate, meal, name: food.name, servings, serving_label: food.serving_label, recipe_id: recipeId, food_ref: recipeId ? '' : food.ref };
+  for (const [k, v] of Object.entries(per)) if (typeof v === 'number') data[k] = v;
+  await save(COLLECTIONS.plan, data, existing);
+}
+
+/** A plan item as something loggable (per-serving nutrients were copied when it was planned). */
+function planLoggable(p: PlanItem): Loggable {
+  const recipe = p.recipe_id ? raw.recipes.find((r) => r.id === p.recipe_id && !r.deleted) : undefined;
+  if (recipe) return loggableFromRecipe(recipe);
+  return { ref: p.food_ref ?? '', name: p.name, serving_label: p.serving_label || '1 serving', source: 'recent', favorite: false, kcal: p.kcal ?? 0, protein_g: p.protein_g, carbs_g: p.carbs_g, fat_g: p.fat_g, fiber_g: p.fiber_g, sugar_g: p.sugar_g, sodium_mg: p.sodium_mg };
+}
+
+async function logPlanItem(p: PlanItem, meal: Meal, servings: number | null): Promise<void> {
+  const entryId = await addEntry(planLoggable(p), meal, servings ?? p.servings ?? 1, undefined, p.date);
+  await save(COLLECTIONS.plan, { logged_entry: entryId }, p);
+}
+
+function openPlanItem(p: PlanItem): void {
+  const food = planLoggable(p);
+  const servings = p.servings ?? 1;
+  if (isByWeight(food)) openSheet({ kind: 'serving', food, meal: p.meal, servings: String(round(servings * 100)), unit: 'g', planItem: p });
+  else openSheet({ kind: 'serving', food, meal: p.meal, servings: String(servings), planItem: p });
+}
+
+function planView(): HTMLElement {
+  const today = localToday();
+  const days = weekDays(planWeek);
+  const live = raw.plan.filter((p) => !p.deleted);
+  const kg = weightOn(raw.weights, today)?.kg ?? null;
+  const budget = budgetFor(settings(), kg, new Date().getFullYear(), null).base;
+  const fmtDay = (d: string) => parseYmd(d).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  const lastWeek = addDays(planWeek, -7);
+  const lastWeekCount = live.filter((p) => p.date >= lastWeek && p.date < planWeek).length;
+
+  const dayCard = (d: string) => {
+    const items = live.filter((p) => p.date === d).sort((a, b) => MEALS.indexOf(a.meal) - MEALS.indexOf(b.meal) || a.name.localeCompare(b.name));
+    const kcal = plannedKcal(live, d);
+    return h(
+      'section',
+      { class: `card plan-day${d === today ? ' is-today' : ''}`, 'aria-labelledby': `pd-${d}`, 'data-date': d },
+      h(
+        'div',
+        { class: 'meal-head' },
+        h('h2', { id: `pd-${d}` }, parseYmd(d).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' }), d === today ? h('span', { class: 'chip today-chip' }, 'Today') : null),
+        h('span', { class: 'muted' }, kcal ? `${fmtNum(kcal)} of ${fmtNum(budget)} cal` : ''),
+        btn('Add', () => openSheet({ kind: 'add', meal: 'dinner', list: 'mine', query: '', plan: d }), 'add', { 'aria-label': `Add a meal on ${parseYmd(d).toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' })}` }),
+      ),
+      items.length
+        ? h(
+            'ul',
+            { class: 'entries' },
+            ...items.map((p) =>
+              h(
+                'li',
+                null,
+                h(
+                  'button',
+                  { type: 'button', class: 'entry', 'data-testid': 'plan-item', onclick: () => openPlanItem(p) },
+                  h(
+                    'span',
+                    { class: 'entry-main' },
+                    h('span', { class: 'entry-name' }, p.name),
+                    h('span', { class: 'muted small' }, [MEAL_LABEL[p.meal], isByWeight(p) ? fmtAmount((p.servings ?? 1) * 100) : p.servings && p.servings !== 1 ? `${p.servings} servings` : '', p.logged_entry ? '✓ Logged' : ''].filter(Boolean).join(' · ')),
+                  ),
+                  h('span', { class: 'entry-kcal' }, fmtNum((p.kcal ?? 0) * (p.servings ?? 1))),
+                ),
+              ),
+            ),
+          )
+        : null,
+    );
+  };
+
+  return h(
+    'div',
+    { class: 'view' },
+    h(
+      'div',
+      { class: 'daybar' },
+      btn('‹', () => ((planWeek = addDays(planWeek, -7)), render()), 'icon', { 'aria-label': 'Previous week' }),
+      h('h1', { class: 'daylabel', 'data-testid': 'plan-week' }, `${fmtDay(days[0]!)} – ${fmtDay(days[6]!)}`),
+      btn('›', () => ((planWeek = addDays(planWeek, 7)), render()), 'icon', { 'aria-label': 'Next week' }),
+    ),
+    h(
+      'div',
+      { class: 'row gap wrap' },
+      btn('Recipes', () => switchTab('recipes'), 'ghost'),
+      btn('Add week to groceries', () => run(addWeekToGroceries(planWeek)), 'ghost', { 'data-testid': 'plan-to-groceries' }),
+      lastWeekCount
+        ? btn('Copy last week', () => run(copyLastWeek(), `Copied ${lastWeekCount} planned item${lastWeekCount === 1 ? '' : 's'}`), 'ghost')
+        : null,
+    ),
+    ...days.map(dayCard),
+  );
+}
+
+async function copyLastWeek(): Promise<void> {
+  for (const item of copyWeek(raw.plan, addDays(planWeek, -7), planWeek)) await save(COLLECTIONS.plan, item as unknown as Record<string, unknown>);
+}
+
+async function addWeekToGroceries(start: string): Promise<void> {
+  const needed = groceriesForWeek(raw.plan, raw.recipes, start);
+  const planned = raw.plan.filter((p) => !p.deleted && p.date >= start && p.date <= addDays(start, 6));
+  if (!planned.length) return toast('Nothing is planned this week yet.', 'error');
+  if (!needed.length) return toast('The planned meals have no recipe ingredients to add.', 'error');
+  const { add, bump } = mergeIntoList(raw.groceries, needed);
+  for (const g of add) await save(COLLECTIONS.groceries, { ...g, source: `plan:${start}` });
+  for (const b of bump) await save(COLLECTIONS.groceries, { qty: b.qty }, b.item);
+  toast(add.length || bump.length ? `Groceries: ${add.length} added${bump.length ? `, ${bump.length} updated` : ''}.` : 'Everything is already on the list.');
+}
+
+// ------------------------------------------------------------------ Recipes
+
+const blankRecipe = (name = ''): RecipeDraft => ({ name, yield_servings: '4', ingredients: '', kcal: '', protein_g: '', carbs_g: '', fat_g: '', notes: '' });
+const recipeDraftOf = (r: Recipe): RecipeDraft => {
+  const n = (v: number | undefined) => (typeof v === 'number' ? String(v) : '');
+  return {
+    name: r.name,
+    yield_servings: String(r.yield_servings ?? 1),
+    ingredients: (r.ingredients ?? []).map(formatIngredient).join('\n'),
+    kcal: n(r.kcal),
+    protein_g: n(r.protein_g),
+    carbs_g: n(r.carbs_g),
+    fat_g: n(r.fat_g),
+    notes: r.notes ?? '',
+  };
+};
+
+function recipesView(): HTMLElement {
+  const list = raw.recipes.filter((r) => !r.deleted).sort((a, b) => Number(Boolean(b.favorite)) - Number(Boolean(a.favorite)) || a.name.localeCompare(b.name));
+  return h(
+    'div',
+    { class: 'view' },
+    h('div', { class: 'daybar' }, btn('←', () => switchTab('plan'), 'icon', { 'aria-label': 'Back to Plan' }), h('h1', null, 'Recipes'), btn('New', () => openSheet({ kind: 'recipe', draft: blankRecipe(), error: '' }), 'add', { 'data-testid': 'recipe-new' })),
+    h(
+      'section',
+      { class: 'card' },
+      list.length
+        ? h(
+            'ul',
+            { class: 'foods' },
+            ...list.map((r) =>
+              h(
+                'li',
+                { class: 'food' },
+                h(
+                  'button',
+                  { type: 'button', class: 'food-pick', onclick: () => openSheet({ kind: 'recipe', recipe: r, draft: recipeDraftOf(r), error: '' }) },
+                  h('span', { class: 'entry-main' }, h('span', { class: 'entry-name' }, `${r.favorite ? '★ ' : ''}${r.name}`), h('span', { class: 'muted small' }, `Makes ${r.yield_servings ?? 1} · ${(r.ingredients ?? []).length} ingredients`)),
+                  h('span', { class: 'entry-kcal' }, r.kcal ? `${fmtNum(r.kcal)}` : '—'),
+                ),
+              ),
+            ),
+          )
+        : h('p', { class: 'muted' }, 'Save the meals you cook. Their ingredients go to the grocery list when you plan them.'),
+    ),
+  );
+}
+
+function recipeSheet(s: Extract<Sheet, { kind: 'recipe' }>): HTMLElement {
+  const d = s.draft;
+  const input = (k: keyof RecipeDraft, label: string, opts: Record<string, unknown> = {}) =>
+    h('div', { class: 'field' }, h('label', { for: `recipe-${k}` }, label), h('input', { id: `recipe-${k}`, value: d[k], oninput: (ev: Event) => (d[k] = (ev.currentTarget as HTMLInputElement).value), ...opts }));
+  const num = { type: 'number', inputMode: 'decimal', min: '0', step: 'any' };
+  const ingredients = h('textarea', { id: 'recipe-ingredients', rows: 8, placeholder: '2 cups brown rice\n1 lb chicken breast\n1 red bell pepper\nsoy sauce', oninput: (ev: Event) => (d.ingredients = (ev.currentTarget as HTMLTextAreaElement).value) });
+  ingredients.value = d.ingredients;
+  const notes = h('textarea', { id: 'recipe-notes', rows: 3, maxLength: 5000, oninput: (ev: Event) => (d.notes = (ev.currentTarget as HTMLTextAreaElement).value) });
+  notes.value = d.notes;
+  const submit = () => {
+    const name = d.name.trim();
+    const yieldN = Number(d.yield_servings);
+    const lines = d.ingredients.split('\n').map(parseIngredient).filter((x): x is NonNullable<typeof x> => x !== null);
+    const nums: Record<string, number> = {};
+    const problems: string[] = [];
+    if (!name) problems.push('Give the recipe a name.');
+    if (!Number.isFinite(yieldN) || yieldN < 1 || yieldN > 100) problems.push('Servings must be 1 to 100.');
+    if (lines.length > 100) problems.push('Keep it to 100 ingredient lines.');
+    for (const [k, max] of [['kcal', 20000], ['protein_g', 2000], ['carbs_g', 2000], ['fat_g', 2000]] as const) {
+      if (!d[k].trim()) continue;
+      const v = Number(d[k]);
+      if (!Number.isFinite(v) || v < 0 || v > max) problems.push(`Check ${k === 'kcal' ? 'calories' : k.replace('_g', '')}.`);
+      else nums[k] = k === 'kcal' ? Math.round(v) : round(v, 1);
+    }
+    if (problems.length) {
+      s.error = problems.join(' ');
+      render();
+      return;
+    }
+    run(
+      save(COLLECTIONS.recipes, { name: name.slice(0, 120), yield_servings: Math.round(yieldN), ingredients: lines, notes: d.notes.trim().slice(0, 5000), ...nums }, s.recipe).then(() => closeSheet()),
+      s.recipe ? 'Recipe saved' : 'Recipe created',
+    );
+  };
+  return h(
+    'div',
+    { class: 'sheet', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'sheet-title' },
+    sheetHeader(s.recipe ? 'Edit recipe' : 'New recipe'),
+    h(
+      'form',
+      { class: 'form', novalidate: true, onsubmit: (ev: Event) => (ev.preventDefault(), submit()) },
+      input('name', 'Name', { maxLength: 120, autocomplete: 'off' }),
+      input('yield_servings', 'Makes (servings)', { ...num, min: '1', step: '1' }),
+      h('div', { class: 'field' }, h('label', { for: 'recipe-ingredients' }, 'Ingredients, one per line'), ingredients, h('span', { class: 'muted small' }, 'Amounts like "1 1/2 cups" or "400 g" are read for the grocery list.')),
+      h('h2', null, 'Per serving (optional)'),
+      h('div', { class: 'grid2' }, input('kcal', 'Calories', { ...num, step: '1' }), input('protein_g', 'Protein (g)', num), input('carbs_g', 'Carbs (g)', num), input('fat_g', 'Fat (g)', num)),
+      h('div', { class: 'field' }, h('label', { for: 'recipe-notes' }, 'Notes'), notes),
+      h('p', { class: 'error', role: 'alert' }, s.error),
+      h('button', { type: 'submit', class: 'primary wide', 'data-testid': 'recipe-save' }, 'Save recipe'),
+    ),
+    s.recipe ? btn(s.recipe.favorite ? 'Remove from favorites' : 'Add to favorites', () => run(save(COLLECTIONS.recipes, { favorite: !s.recipe!.favorite }, s.recipe).then(() => closeSheet())), 'ghost wide') : null,
+    s.recipe ? btn('Delete recipe', () => run(sa.data.delete(COLLECTIONS.recipes, s.recipe!.id).then(() => closeSheet()), 'Recipe deleted'), 'danger wide') : null,
+  );
+}
+
+// ------------------------------------------------------------------ Groceries
+
+async function addGrocery(text: string): Promise<void> {
+  const parsed = parseIngredient(text);
+  if (!parsed) return;
+  await save(COLLECTIONS.groceries, { name: parsed.name, ...(parsed.qty !== undefined ? { qty: parsed.qty } : {}), unit: parsed.unit ?? '', aisle: aisleFor(parsed.name), checked: false, source: 'manual' });
+}
+
+function groceriesView(): HTMLElement {
+  const groups = groupByAisle(raw.groceries);
+  const live = raw.groceries.filter((g) => !g.deleted);
+  const checked = live.filter((g) => g.checked);
+  const open = live.length - checked.length;
+  const field = h('input', {
+    id: 'grocery-new',
+    placeholder: 'Add an item, e.g. 2 lb apples',
+    autocomplete: 'off',
+    maxLength: 100,
+    value: groceryDraft,
+    'aria-label': 'New grocery item',
+    oninput: (ev: Event) => (groceryDraft = (ev.currentTarget as HTMLInputElement).value),
+  });
+  const add = () => {
+    const text = groceryDraft.trim();
+    if (!text) return;
+    groceryDraft = '';
+    run(addGrocery(text));
+  };
+  const row = (g: Grocery) =>
+    h(
+      'li',
+      { class: `grocery${g.checked ? ' done' : ''}` },
+      h(
+        'button',
+        { type: 'button', class: 'grocery-check', role: 'checkbox', 'aria-checked': String(Boolean(g.checked)), 'data-testid': 'grocery-item', onclick: () => run(save(COLLECTIONS.groceries, { checked: !g.checked }, g)) },
+        h('span', { class: 'box', 'aria-hidden': 'true' }, g.checked ? '✓' : ''),
+        h('span', { class: 'grocery-name' }, formatIngredient(g)),
+      ),
+      btn('×', () => run(sa.data.delete(COLLECTIONS.groceries, g.id)), 'icon', { 'aria-label': `Remove ${g.name}` }),
+    );
+  return h(
+    'div',
+    { class: 'view' },
+    h('div', { class: 'daybar' }, h('h1', null, 'Groceries'), h('span', { class: 'muted', 'data-testid': 'grocery-count' }, open ? `${open} to get` : '')),
+    h('form', { class: 'row add-row', onsubmit: (ev: Event) => (ev.preventDefault(), add()) }, field, h('button', { type: 'submit', class: 'primary' }, 'Add')),
+    h('div', { class: 'row gap wrap' }, btn("Add this week's plan", () => run(addWeekToGroceries(weekStart(localToday()))), 'ghost'), checked.length ? btn(`Clear ${checked.length} checked`, () => run(clearChecked(checked), 'Cleared'), 'ghost', { 'data-testid': 'grocery-clear' }) : null),
+    groups.length
+      ? h('div', { class: 'aisles' }, ...groups.map((g) => h('section', { class: 'card', 'aria-label': g.aisle }, h('h2', null, g.aisle), h('ul', { class: 'groceries' }, ...g.items.map(row)))))
+      : h('section', { class: 'card' }, h('p', { class: 'muted' }, 'Your list is empty. Add items above, or plan meals with recipes and add the week.')),
+  );
+}
+
+async function clearChecked(items: Grocery[]): Promise<void> {
+  for (const g of items) await sa.data.delete(COLLECTIONS.groceries, g.id);
+}
+
 // ------------------------------------------------------------------ shell
 
 function switchTab(t: Tab): void {
@@ -944,9 +1254,10 @@ function switchTab(t: Tab): void {
 }
 
 function tabBar(): HTMLElement {
+  const current = tab === 'foods' ? 'goals' : tab === 'recipes' ? 'plan' : tab;
   const item = (t: Tab, label: string) =>
-    h('button', { type: 'button', class: `tab${tab === t ? ' on' : ''}`, 'aria-current': tab === t ? 'page' : undefined, onclick: () => switchTab(t), 'data-testid': `tab-${t}` }, tabIcon(t), h('span', null, label));
-  return h('nav', { class: 'tabs', 'aria-label': 'EatWell' }, item('today', 'Today'), item('trends', 'Trends'), item('foods', 'Foods'), item('goals', 'Goals'));
+    h('button', { type: 'button', class: `tab${current === t ? ' on' : ''}`, 'aria-current': current === t ? 'page' : undefined, onclick: () => switchTab(t), 'data-testid': `tab-${t}` }, tabIcon(t), h('span', null, label));
+  return h('nav', { class: 'tabs', 'aria-label': 'EatWell' }, item('today', 'Today'), item('plan', 'Plan'), item('list', 'Groceries'), item('trends', 'Trends'), item('goals', 'Goals'));
 }
 
 /** 24 px stroke icons (decorative; the label carries the meaning). */
@@ -954,6 +1265,9 @@ const TAB_ICON: Record<Tab, string> = {
   today: 'M12 3a9 9 0 1 0 9 9h-9z M14 2.5v7.5h7.5A9 9 0 0 0 14 2.5z',
   trends: 'M3 17l6-6 4 4 8-8 M15 7h6v6',
   foods: 'M7 3v8a2 2 0 0 0 4 0V3 M9 11v10 M17 3c-2 2-2 6 0 8v10',
+  plan: 'M4 6h16v14H4z M4 10h16 M8 3v4 M16 3v4',
+  list: 'M9 6h11 M9 12h11 M9 18h11 M4 6l1 1 2-2 M4 12l1 1 2-2 M4 18l1 1 2-2',
+  recipes: 'M4 19V5a2 2 0 0 1 2-2h12v18H6a2 2 0 0 1-2-2z M8 7h6',
   goals: 'M12 21a9 9 0 1 0 0-18a9 9 0 0 0 0 18z M12 16a4 4 0 1 0 0-8a4 4 0 0 0 0 8z',
 };
 function tabIcon(t: Tab): SVGElement {
@@ -974,17 +1288,18 @@ function render(): void {
   const focusId = active?.id;
   if (top) {
     const body =
-      top.kind === 'add' ? addSheet(top) : top.kind === 'serving' ? servingSheet(top) : top.kind === 'quick' ? quickSheet(top) : top.kind === 'food' ? foodSheet(top) : weightSheet();
+      top.kind === 'add' ? addSheet(top) : top.kind === 'serving' ? servingSheet(top) : top.kind === 'quick' ? quickSheet(top) : top.kind === 'food' ? foodSheet(top) : top.kind === 'recipe' ? recipeSheet(top) : weightSheet();
     main.replaceChildren(body);
     $('nav').replaceChildren();
   } else {
-    main.replaceChildren(tab === 'today' ? todayView() : tab === 'trends' ? trendsView() : tab === 'foods' ? foodsView() : goalsView());
+    const views: Record<Tab, () => HTMLElement> = { today: todayView, plan: planView, list: groceriesView, trends: trendsView, goals: goalsView, foods: foodsView, recipes: recipesView };
+    main.replaceChildren(views[tab]());
     $('nav').replaceChildren(tabBar());
   }
   // Keep the caret where the owner was typing; otherwise land on the sheet's first control.
   const again = focusId ? document.getElementById(focusId) : null;
   if (again) again.focus();
-  else if (top) (main.querySelector('#food-search, #servings, #quick-kcal, #food-name, #weight-value') as HTMLElement | null)?.focus();
+  else if (top) (main.querySelector('#food-search, #servings, #quick-kcal, #food-name, #weight-value, #recipe-name') as HTMLElement | null)?.focus();
 }
 
 async function main(): Promise<void> {

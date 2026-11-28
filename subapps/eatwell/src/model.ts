@@ -2,6 +2,7 @@
 // relies on (budget, totals, macros, trends) are unit-tested. Amounts are metric internally.
 import { BUILTIN_FOODS, type BuiltinFood } from './foods.ts';
 import { dbFoods } from './fooddb.ts';
+import type { Grocery, PlanItem, Recipe } from './plan.ts';
 
 export const COLLECTIONS = {
   entries: 'eatwell_entries',
@@ -9,6 +10,9 @@ export const COLLECTIONS = {
   weights: 'eatwell_weights',
   water: 'eatwell_water',
   settings: 'eatwell_settings',
+  recipes: 'eatwell_recipes',
+  plan: 'eatwell_plan',
+  groceries: 'eatwell_groceries',
 } as const;
 export type CollectionKey = keyof typeof COLLECTIONS;
 
@@ -83,8 +87,11 @@ export interface Raw {
   weights: Weight[];
   water: Water[];
   settings: Settings[];
+  recipes: Recipe[];
+  plan: PlanItem[];
+  groceries: Grocery[];
 }
-export const emptyRaw = (): Raw => ({ entries: [], foods: [], weights: [], water: [], settings: [] });
+export const emptyRaw = (): Raw => ({ entries: [], foods: [], weights: [], water: [], settings: [], recipes: [], plan: [], groceries: [] });
 
 export const DEFAULTS: Required<Pick<Settings, 'units' | 'activity' | 'rate_kg_week' | 'protein_pct' | 'carbs_pct' | 'fat_pct' | 'water_goal_ml' | 'exercise_adds' | 'hc_write' | 'gentle_mode'>> = {
   units: 'imperial',
@@ -328,7 +335,7 @@ export interface Loggable extends Nutrients {
   brand?: string;
   serving_label: string;
   /** builtin: curated with real servings; db: reference database, per 100 g (logged by weight). */
-  source: 'builtin' | 'db' | 'own' | 'recent';
+  source: 'builtin' | 'db' | 'own' | 'recipe' | 'recent';
   favorite: boolean;
   gentle?: boolean;
 }
@@ -338,6 +345,24 @@ export const builtinRef = (f: BuiltinFood) => `b:${f.key}`;
 export function loggableFromBuiltin(f: BuiltinFood, favorite = false): Loggable {
   return { ref: builtinRef(f), name: f.name, serving_label: f.serving, source: 'builtin', favorite, gentle: f.gentle, ...f.n };
 }
+/** Recipe refs are `r:<id>`; nutrients are per serving of the recipe. */
+export function loggableFromRecipe(r: Recipe): Loggable {
+  return {
+    ref: `r:${r.id}`,
+    name: r.name,
+    serving_label: '1 serving',
+    source: 'recipe',
+    favorite: Boolean(r.favorite),
+    kcal: r.kcal ?? 0,
+    protein_g: r.protein_g,
+    carbs_g: r.carbs_g,
+    fat_g: r.fat_g,
+    fiber_g: r.fiber_g,
+    sugar_g: r.sugar_g,
+    sodium_mg: r.sodium_mg,
+  };
+}
+
 export function loggableFromOwn(f: OwnFood): Loggable {
   return {
     ref: f.id,
@@ -368,7 +393,8 @@ export function catalog(raw: Raw): Loggable[] {
   const own = raw.foods.filter((f) => !f.deleted && !f.builtin_ref).map(loggableFromOwn);
   const builtin = BUILTIN_FOODS.map((f) => loggableFromBuiltin(f, Boolean(favs.get(builtinRef(f))?.favorite)));
   const db = dbFoods().map((f): Loggable => ({ ref: f.ref, name: f.name, serving_label: PER_100G, source: 'db', favorite: Boolean(favs.get(f.ref)?.favorite), ...f.n }));
-  return [...own, ...builtin, ...db];
+  const recipes = raw.recipes.filter((r) => !r.deleted).map(loggableFromRecipe);
+  return [...recipes, ...own, ...builtin, ...db];
 }
 
 /** Serving label of database foods: amounts are logged by weight (servings = grams / 100). */
@@ -410,7 +436,7 @@ export function searchFoods(items: Loggable[], query: string, limit = 50): Logga
     let s = 0;
     if (t.name.startsWith(phrase)) s += 10;
     if (t.words[0]?.startsWith(q[0]!)) s += 6;
-    if (f.source === 'own') s += 30;
+    if (f.source === 'own' || f.source === 'recipe') s += 30;
     if (f.favorite) s += 20;
     if (f.source === 'builtin') s += 8;
     s -= t.name.length / 25;

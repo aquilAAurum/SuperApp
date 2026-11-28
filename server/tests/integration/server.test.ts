@@ -178,6 +178,19 @@ describe('eatwell subapp collections (SA-2026-008)', () => {
     expect(anon.body.totalItems ?? 0).toBe(0);
   });
 
+  it('take recipes, plan items and groceries (R3) through ops', async () => {
+    const r = rid();
+    const recipe = await op('eatwell_recipes', r, 'create', { name: 'Stir-fry', yield_servings: 4, ingredients: [{ qty: 2, unit: 'cup', name: 'rice' }], kcal: 520 });
+    expect(recipe.status).toBe(200);
+    expect(recipe.body.record.ingredients).toEqual([{ qty: 2, unit: 'cup', name: 'rice' }]);
+    expect((await op('eatwell_plan', rid(), 'create', { date: '2026-11-30', meal: 'dinner', name: 'Stir-fry', recipe_id: r, servings: 2, kcal: 520 })).status).toBe(200);
+    const g = rid();
+    expect((await op('eatwell_groceries', g, 'create', { name: 'rice', qty: 1, unit: 'cup', aisle: 'Pantry', checked: false, source: 'plan:2026-11-30' })).status).toBe(200);
+    expect((await op('eatwell_groceries', g, 'update', { checked: true }, 1)).body.record).toMatchObject({ checked: true, version: 2 });
+    expect((await op('eatwell_groceries', rid(), 'create', { name: 'x', aisle: 'Garden' })).status).toBe(400);
+    expect((await op('eatwell_plan', rid(), 'create', { date: '2026-11-30', meal: 'second breakfast', name: 'x' })).status).toBe(400);
+  });
+
   it('reject malformed diary records', async () => {
     expect((await op('eatwell_entries', rid(), 'create', { date: '28/11/2026', meal: 'breakfast', name: 'Bad date' })).status).toBe(400);
     expect((await op('eatwell_entries', rid(), 'create', { date: '2026-11-28', meal: 'brunch', name: 'Bad meal' })).status).toBe(400);
