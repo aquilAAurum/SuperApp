@@ -1,7 +1,7 @@
 # Feature Name: Shell and bridge (M2)
 
 - **Feature ID:** SA-2026-002
-- **Version:** 1.0   · **Status:** Proposal   · **Date:** 2026-11-21
+- **Version:** 1.1   · **Status:** Approved   · **Date:** 2026-11-21 (closed out 2026-11-28)
 - **Owner(s):** Qz   · **T-Shirt Size:** L
 - **RICE:** R:1 | I:3 | C:80% | E:1 = 2.4
 
@@ -55,7 +55,7 @@ Handshake < 500 ms; launcher interactive < 1 s after boot with a cached session.
 ## 7. RAID Log
 | Type | Item | Owner |
 | :-- | :-- | :-- |
-| Risk | On-phone timing not yet measured (no device in CI) | Russ |
+| Risk (closed 2026-11-28) | On-phone timing: **45 / 47 / 27 ms** on three cold launches, Pixel 10 Pro XL (D10 R-5) | Russ |
 | Assumption | Phone reaches the server via Tailscale Serve HTTPS (APK has cleartext off) | Theo |
 | Issue | LAN `http://` works in the browser only (ADR-003 §3) | Qz |
 
@@ -69,5 +69,19 @@ Handshake < 500 ms; launcher interactive < 1 s after boot with a cached session.
 ### 10.1 Sign-off — Qz, Anansi, Jane, Mara, Russ, Theo, Nick.
 ### 10.2 Definition of Done — every row in §2.1 green in CI (run link) plus the manual on-phone reading.
 
+## 11. Close-out (2026-11-28)
+- **Merged:** PR #6 (`8b38cfd`); Android fixes and the device run in PR #10 (`1b1679e`).
+- **DoD met:** every §2.1 row is green in CI (latest run 46188344170), and the manual on-phone reading is in D10:
+  - R-5: handshake 45/47/27 ms
+  - R-9: Back
+  - R-13: edge-to-edge
+- **Changed since:**
+  - The launcher became the Today home (SA-2026-009, ADR-011), then Today v2 (ADR-012).
+  - Diagnostics moved to Settings → System.
+  - `hello` is deprecated and kept as the bridge test fixture, opened from Diagnostics.
+  - The M2 acceptance tests run against that path.
+- **State:** `7_CEO_REVIEW` done (merged). `8_RELEASE` waits on v0.1.0 (D11).
+
 ## Appendix: Change Log
 - 1.0 (2026-11-21): initial.
+- 1.1 (2026-11-28): close-out, §11; on-phone timing recorded.

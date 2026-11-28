@@ -95,6 +95,37 @@ test.describe('M3 acceptance', () => {
     expect(server.ops.records.get(`hello_notes/${id}`)).toMatchObject({ text: 'Changed on another device', version: 2 });
   });
 
+  test('a conflicting change can be edited in Needs attention and sent again (M3 follow-up)', async ({ page, server }) => {
+    await openHello(page);
+    await hello(page).getByLabel('New note').fill('Original');
+    await hello(page).getByRole('button', { name: 'Add note' }).click();
+    await expect.poll(() => server.ops.liveRecords('hello_notes').length).toBe(1);
+    const id = server.ops.liveRecords('hello_notes')[0]!.id;
+    server.ops.editOnServer('hello_notes', id, { text: 'Changed on another device' });
+    await hello(page).getByRole('button', { name: 'Edit first note' }).click();
+    await expect(hello(page).getByTestId('sync-failed')).toContainText('needs attention');
+
+    await page.getByRole('button', { name: 'Back to launcher' }).click();
+    await page.getByTestId('sync-status').click();
+    const item = page.getByTestId(`attention-${id}`);
+    await item.getByTestId(`edit-${id}`).click();
+    await item.getByLabel('text').fill('Merged by hand');
+    await item.getByRole('button', { name: 'Save and send' }).click();
+    await expect(page.getByTestId('needs-attention')).toHaveCount(0);
+    await expect.poll(() => server.ops.records.get(`hello_notes/${id}`)).toMatchObject({ text: 'Merged by hand', version: 3 });
+
+    // Integrity check on demand: local and server agree after the fix.
+    await page.getByTestId('integrity-run').click();
+    await expect(page.getByTestId('integrity-last')).toContainText('all matched');
+  });
+
+  test('when the server is unreachable, Sync centre says to check Tailscale (D10 R-12)', async ({ page, server }) => {
+    server.offline = true;
+    await toSyncCentre(page);
+    await expect(page.getByTestId('tailscale-hint')).toContainText('Tailscale');
+    await expect(page.getByTestId('integrity-run')).toBeDisabled();
+  });
+
   test('Sync centre meets WCAG 2.1 AA (axe-core)', async ({ page }) => {
     const { default: AxeBuilder } = await import('@axe-core/playwright');
     await toSyncCentre(page);

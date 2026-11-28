@@ -1,7 +1,7 @@
 # Feature Name: Foundations (M1)
 
 - **Feature ID:** SA-2026-001
-- **Version:** 1.0   · **Status:** Proposal   · **Date:** 2026-11-21
+- **Version:** 1.1   · **Status:** Approved   · **Date:** 2026-11-21 (closed out 2026-11-28)
 - **Owner(s):** Qz   · **T-Shirt Size:** M
 - **RICE:** R:1 | I:3 | C:90% | E:0.5 = 5.4
 
@@ -60,5 +60,12 @@ Ops route answers in < 100 ms on the mini PC for single-record ops.
 ### 10.1 Sign-off — Qz, Jane, Mara, Russ, Theo, Nick.
 ### 10.2 Definition of Done — §2.1 criteria green in CI with run links in the PR.
 
+## 11. Close-out (2026-11-28)
+- **Merged:** PR #6 (`8b38cfd`), Nick. Every §2.1 criterion has run green in CI on every PR since (latest: run 46188344170 on PR #20, "PocketBase integration" and "Step 0, … unit" jobs).
+- **In use:** the mini PC has run the server since 2026-11-28 (`tools/install-windows.ps1`, PR #10). The phone syncs through the ops route.
+- **RAID:** both risks closed. The JSVM adapter is exercised by the integration job on every PR, and error shapes are asserted there. PocketBase stays pinned at v0.34.2.
+- **State:** `7_CEO_REVIEW` done (merged). `8_RELEASE` waits on the first tagged release (v0.1.0) for M1–M3 together (D11).
+
 ## Appendix: Change Log
 - 1.0 (2026-11-21): initial.
+- 1.1 (2026-11-28): close-out, §11.

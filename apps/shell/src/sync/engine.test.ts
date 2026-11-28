@@ -89,6 +89,32 @@ describe('SyncEngine', () => {
     expect(fake.liveRecords('hello_notes')).toHaveLength(1);
   });
 
+  it('the daily integrity check refetches drifted records and removes ones the server purged', async () => {
+    const { engine, fake, clock } = setup();
+    engine.subscribe('hello', 'hello_notes');
+    for (const n of [1, 2, 3]) fake.apply({ opId: `remote-op-000${n}`, collection: 'hello_notes', recordId: `remote00000000${n}`, op: 'create', payload: { n } });
+    await engine.refresh('hello_notes');
+    const { record: mine } = await engine.data.create('hello', 'hello_notes', { n: 4 }); // unsent: must be left alone
+    // Drift a catch-up would miss: a newer version with an old `updated`, a hard purge, and a record never pulled.
+    const r1 = fake.records.get('hello_notes/remote000000001')!;
+    fake.records.set('hello_notes/remote000000001', { ...r1, n: 10, version: 2 });
+    fake.records.delete('hello_notes/remote000000002');
+    fake.records.set('hello_notes/remote000000009', { ...r1, id: 'remote000000009', n: 9, version: 1 });
+
+    const report = await engine.integrityCheck();
+    expect(report).toMatchObject({ collections: 1, refetched: 2, removed: 1, failed: [] });
+    expect(await engine.data.get('hello_notes', 'remote000000001')).toMatchObject({ n: 10, version: 2 });
+    expect(await engine.data.get('hello_notes', 'remote000000002')).toBeNull();
+    expect(await engine.data.get('hello_notes', 'remote000000009')).toMatchObject({ n: 9 });
+    expect(await engine.data.get('hello_notes', mine.id)).toMatchObject({ n: 4 });
+    expect(await engine.lastIntegrity()).toMatchObject({ refetched: 2, removed: 1 });
+
+    // Once a day: a second call within 24 h does nothing; after a day it runs again.
+    expect(await engine.maybeIntegrityCheck()).toBeNull();
+    clock.t += 24 * 60 * 60 * 1000;
+    expect(await engine.maybeIntegrityCheck()).toMatchObject({ refetched: 0, removed: 0 });
+  });
+
   it('resolve() rebases a conflict and syncs it', async () => {
     const { engine, fake } = setup();
     const { record } = await engine.data.create('hello', 'hello_notes', { n: 1 });

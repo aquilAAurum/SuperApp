@@ -22,7 +22,7 @@ To: Janus → Nick
 | HB-QUAL-05 | PASS | typecheck step |
 | HB-A11Y-01 | PASS | axe in E2E |
 | HB-A11Y-02 | N/A | Touch-first; D-pad test with TV shell |
-| HB-SEC-01 | **Pending** | CodeQL Advanced first run |
+| HB-SEC-01 | PASS (2026-11-28) | CodeQL Advanced (actions, javascript-typescript, java-kotlin) green on every PR since PR #12, e.g. run 46188344082 on PR #20 |
 | HB-SEC-02 | **FAIL** | Repo setting not confirmed (Nick) |
 | HB-SEC-03 | PASS | `THREAT_MODEL.md` |
 | HB-SEC-04 | PASS | ESLint sink rules |
@@ -35,6 +35,8 @@ To: Janus → Nick
 | HB-LEG-01 | PASS | dependency-review licence policy; D18 |
 | HB-LEG-02 | N/A | Not distributed |
 
-**To reach PASS:** confirm HB-SEC-02 and the first CodeQL Advanced run (Nick/Mara), and a release dry-run with rollback (Theo). Each is listed in D13 next steps.
+**To reach PASS:** confirm HB-SEC-02 (Nick), and run a release dry-run with rollback (Theo, which needs Nick's approval of the `release` environment). Each is listed in D13 next steps.
+
+**Update 2026-11-28 (M1–M3 close-out):** HB-SEC-01 is now PASS. The D10 Medium finding R-12 is fixed: Sync centre shows a Tailscale hint when the server is unreachable. Two items remain: HB-SEC-02 and the v0.1.0 release dry-run.
 
 From: MRB (Mara, Russ, Priya, Qz, Theo)

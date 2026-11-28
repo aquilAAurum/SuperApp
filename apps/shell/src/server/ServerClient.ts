@@ -210,6 +210,25 @@ export class ServerClient {
     return items as unknown as SyncRecord[];
   }
 
+  /** id + version only, for the daily integrity check (spec §Integrity). */
+  async listVersions(collection: string): Promise<{ id: string; version: number }[]> {
+    const items = await this.client().collection(collection).getFullList({ fields: 'id,version', batch: 500 });
+    return items.map((r) => ({ id: String(r.id), version: Number((r as { version?: unknown }).version ?? 0) }));
+  }
+
+  /** Full records by id, 50 per request (integrity repairs). */
+  async getMany(collection: string, ids: string[]): Promise<SyncRecord[]> {
+    const out: SyncRecord[] = [];
+    for (let i = 0; i < ids.length; i += 50) {
+      const filter = ids
+        .slice(i, i + 50)
+        .map((id) => `id="${id.replace(/[^A-Za-z0-9_-]/g, '')}"`)
+        .join(' || ');
+      out.push(...((await this.client().collection(collection).getFullList({ filter, batch: 50 })) as unknown as SyncRecord[]));
+    }
+    return out;
+  }
+
   async getRecord(collection: string, id: string): Promise<SyncRecord | null> {
     try {
       return (await this.client().collection(collection).getOne(id)) as unknown as SyncRecord;

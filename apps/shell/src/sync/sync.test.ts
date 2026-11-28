@@ -3,7 +3,7 @@ import { MemoryKv } from './kv.ts';
 import { SyncStore } from './store.ts';
 import { DataService } from './data.ts';
 import { SyncWorker, backoffMs } from './worker.ts';
-import { resolveRow } from './resolve.ts';
+import { editRow, resolveRow } from './resolve.ts';
 import { FakeOpsServer } from '../../tests/support/fake-ops-server.ts';
 import { newRecordId } from '../core/ids.ts';
 import { quietLogger } from '../test-helpers.ts';
@@ -246,6 +246,43 @@ describe('sync: Needs attention actions', () => {
     expect(live).toHaveLength(1);
     expect(live[0]).toMatchObject({ text: 'still mine', version: 1 });
     expect(live[0]!.id).not.toBe(record.id);
+  });
+});
+
+describe('sync: Edit in Needs attention (M3 follow-up)', () => {
+  it('a conflicting change can be edited and is applied on top of the server version', async () => {
+    const s = setup();
+    const { record } = await s.data.create('hello', 'hello_notes', { text: 'a', keep: 1 });
+    await s.worker.run();
+    s.server.editOnServer('hello_notes', record.id, { text: 'server' });
+    await s.data.update('hello', 'hello_notes', record.id, { text: 'mine' });
+    await s.worker.run();
+    const [row] = await s.store.outbox();
+    const oldOpId = row!.opId;
+    await editRow(s.store, row!.seq, { text: 'merged by hand', version: 99, owner: 'someone-else', extra: 'ignored' }, { newOpId: () => crypto.randomUUID() });
+    const [queued] = await s.store.outbox();
+    expect(queued).toMatchObject({ status: 'queued', baseVersion: 2, payload: { text: 'merged by hand' } });
+    expect(queued!.opId).not.toBe(oldOpId);
+    expect(queued!.payload).not.toHaveProperty('extra');
+    expect(queued!.payload).not.toHaveProperty('owner');
+    expect(await s.data.get('hello_notes', record.id)).toMatchObject({ text: 'merged by hand' });
+    await s.worker.run();
+    expect(s.server.records.get(`hello_notes/${record.id}`)).toMatchObject({ text: 'merged by hand', version: 3, keep: 1 });
+  });
+
+  it('a failed (dead) change can be fixed and sent again; deletes and queued rows cannot be edited', async () => {
+    const s = setup();
+    await s.data.create('hello', 'hello_notes', { text: 'x' });
+    s.server.failNext = { count: 1, status: 400 };
+    await s.worker.run();
+    const [dead] = await s.store.outbox();
+    await editRow(s.store, dead!.seq, { text: 'fixed' }, { newOpId: () => crypto.randomUUID() });
+    await s.worker.run();
+    expect(s.server.liveRecords('hello_notes')[0]).toMatchObject({ text: 'fixed', version: 1 });
+
+    await s.data.create('hello', 'hello_notes', { text: 'y' });
+    const [q] = await s.store.outbox();
+    await expect(editRow(s.store, q!.seq, { text: 'z' }, { newOpId: () => crypto.randomUUID() })).rejects.toThrow('Only failed');
   });
 });
 
