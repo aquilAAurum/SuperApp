@@ -9,6 +9,7 @@ Run 2026-11-28 from a cloud session (network: the Supra environment with the wea
 | S-1 Sources | NWS, IEM radar, SWPC, EPA UV, Nominatim, Census, OpenFreeMap reachable and fit for personal self-hosted use. **RainViewer dropped nowcast on 2026-01-01** (free tier: past 2 h only, zoom ≤ 7). Open-Meteo free tier is < 10,000 calls/day per IP (hit from the shared cloud IP; fine from the mini PC). **CelesTrak unreachable from the cloud egress** (connection hangs). MADIS/CWOP redistribution is per provider and Synoptic's open tier is unclear, so citizen stations are not assured. | Keep the PRD's NOAA-first list. Drop RainViewer. Treat public citizen stations as optional (R1 uses NWS ASOS observations only) until MADIS/Synoptic terms are confirmed. Verify CelesTrak from the mini PC. |
 | S-2 Radar delivery | One bridge call per tile cannot work: a 24-frame loop is ~576 tiles and the bridge allows **50 calls/s per app** (≥ 11.5 s). Decoding is not the problem: the whole loop decodes in 0.44 s (CPU ×1) to 2.4 s (CPU ×6) in a sandboxed iframe; one composited image per frame takes 0.36–0.78 s. | **`weather.radarFrame` returns one server-composited image per frame** for the current viewport (24 calls per loop), cached on the mini PC. Base map: state/county outlines + roads drawn by the subapp (public-domain Census boundaries) rather than 2–2.6 MB of vector tiles per viewport plus MapLibre. On-phone timing (WX-10) still manual. |
 | S-3 Nowcast | Simple radar extrapolation caught only **20–42 %** of rain onsets at Milford (Sep–Nov 2026, 20–27 events). When it did fire, timing was good (most within ±10 min), with **4–12 % false alarms** on dry checks. Most misses were light rain that formed in place rather than moving in. | **No-go for pushing "rain in N min" from extrapolation alone.** R2 shows it in the app only, as "possible". Pushes for rain starting use NWS hourly PoP plus HRRR 15-min. Follow-up S-3b: optical flow (pysteps) blended with HRRR 15-min, re-scored, with a push target of ≥ 70 % detected and ≤ 10 % false alarms. |
+| S-3b Blend (proposed, for Nick) | Optical flow + HRRR 15-min, 43 rain onsets Jun–Nov 2026. **30 min ahead the target is not met:** best 63 % caught with 10 % false alarms, or 70 % with 13 %. **15 min ahead it is met:** "either fires" catches 86 % with 10 % false alarms. HRRR alone, rain within 2 h: 70 % at T-30 with 12 % false alarms, before the NWS PoP gate is applied. | Push **"Rain starting in ~15 min"** when either method fires with lead ≤ 20 min. 30-min leads stay in the app only. Keep the approved "rain likely within 2 h" rule (PoP + HRRR). Run everything in **shadow mode** on the mini PC for 4 weeks (with snow) before pushes go live, and enable each alert only if its live score meets the target. |
 | S-4 Google Calendar | Calendar API: an OAuth app left in *Testing* loses its refresh token after **7 days**; *In production* without verification is allowed for the owner alone (unverified-app warning, 100-user lifetime cap). Secret iCal address: no OAuth, has location and recurrence, but is a bearer secret per calendar and gives no incremental sync. | **Calendar API, app set to In production (unverified, owner only), `calendar.readonly`, `syncToken` polling every 10 min from the mini PC** (push needs a public HTTPS endpoint, which Supra does not have). Secret iCal address as the fallback if Google sign-in becomes a burden. |
 
 ## S-1 Data sources
@@ -109,6 +110,56 @@ Script: [`nowcast_eval.py`](../../../spikes/weather-r0/nowcast_eval.py).
 - R2 shows "Rain possible in ~N min" in the app only when the method fires.
 - The §6.2 "rain starting" push uses the NWS hourly PoP crossing 50 % within 2 h, plus HRRR 15-min reflectivity at the point, with the radar extrapolation confirming the timing when it agrees.
 - **S-3b**, before any minute-scale push: pysteps optical flow blended with HRRR 15-min, re-scored on these events plus the next winter's snow onsets. Target: ≥ 70 % detected at T-30 and ≤ 10 % false alarms.
+
+## S-3b Optical flow + HRRR blend
+
+Script: [`nowcast_blend_eval.py`](../../../spikes/weather-r0/nowcast_blend_eval.py), which reuses S-3's frames, events and radar truth (variant B: point dry for the hour before onset).
+
+- **EXT (extrapolation):** OpenCV Farneback dense optical flow on frames 10 min apart, back-tracked from the point in 5-min steps. pysteps would not install on the container's Python 3.13.
+- **HRRR:** NOAA HRRR sub-hourly REFD at 1000 m AGL in 15-min steps, from the newest run available at issue time (init ≤ issue − 60 min). Each step is fetched by byte range from the AWS Open Data bucket, about 140 KB per field.
+- **Blends:** OR fires if either fires (earliest lead); AND needs both (later lead).
+- **HRRR-2h:** HRRR shows rain at the point within 2 h. It is scored with a 2-h window and false alarms within 120 min.
+- **Events:** 43 onsets, Jun 1 – Nov 28, 2026; 86 dry controls.
+- **Scoring:** "detected" means a predicted onset in [0, lead + 30] min.
+
+**HRRR ≥ 15 dBZ within ±9 km** (best balance; the other variants follow):
+
+| Method | T-60 | T-45 | T-30 | T-15 | False alarms | Timing within ±15 min at T-30 |
+| :-- | :-- | :-- | :-- | :-- | :-- | :-- |
+| EXT | 14 % | 19 % | 37 % | **81 %** | **2 %** | 11 / 16 |
+| HRRR | 44 % | 37 % | 47 % | 49 % | 9 % | 9 / 20 |
+| **OR** | 51 % | 42 % | **63 %** | **86 %** | **10 %** | 15 / 27 |
+| AND | 7 % | 14 % | 21 % | 44 % | 1 % | 5 / 9 |
+| HRRR-2h | 58 % | 60 % | **70 %** | 70 % | 12 % | — |
+
+**Other HRRR settings** (EXT is unchanged across them):
+
+| HRRR setting | OR T-30 | OR T-15 | OR false alarms | HRRR-2h T-30 | HRRR-2h false alarms |
+| :-- | :-- | :-- | :-- | :-- | :-- |
+| ≥ 20 dBZ, ±9 km | 51 % | 86 % | 9 % | 56 % | 12 % |
+| ≥ 15 dBZ, ±9 km | 63 % | 86 % | 10 % | 70 % | 12 % |
+| ≥ 20 dBZ, ±15 km | 63 % | 91 % | 10 % | 70 % | 13 % |
+| ≥ 15 dBZ, ±15 km | 70 % | 91 % | 13 % | 72 % | 22 % |
+
+**Reading:**
+- Optical flow is a big step up from S-3's single shift at short range: 81 % of onsets caught 15 min ahead, with only 2 % false alarms. It still sees little at 30–60 min, because the rain that matters is often not on the radar yet, or forms in place.
+- HRRR fills part of that gap but misplaces rain by tens of km. Widening its box raises detection and false alarms together.
+- **Target (≥ 70 % caught and ≤ 10 % false alarms):**
+  - Not met at T-30; the closest settings give 63 % / 10 % or 70 % / 13 %.
+  - **Met at T-15** (OR: 86 % / 10 %; EXT alone: 81 % / 2 %).
+- HRRR-2h is the model half of the approved "rain likely within 2 h" rule. It reaches 70 % with 12 % false alarms. The NWS PoP ≥ 50 % gate is the other half; NWS forecasts are not archived, so the gate could not be scored here, but it can only remove alerts.
+
+**Caveats:**
+- The thresholds were tuned on the same 43 events, so live numbers will likely be a little worse.
+- Truth is radar, not a gauge.
+- No snow events were included.
+- The "issued T-15" lead means "15 min before onset"; a push at that point gives about 15 min of warning.
+
+**Proposed decision (for Nick):**
+1. **Push "Rain starting in ~15 min"** when EXT or HRRR (≥ 15 dBZ, ±9 km) predicts onset within 20 min at the place where the owner is, at most once per rain event.
+2. **30–90 min leads stay in the app** as "Rain possible around 3:20".
+3. **"Rain likely from about 3 pm"** (2-h window) stays as approved: NWS hourly PoP ≥ 50 % and HRRR ≥ 15 dBZ within ±9 km.
+4. **Shadow mode first.** R2 runs all three rules on the mini PC for 4 weeks, including the first snow, and logs predictions against radar truth with this script's scoring. Each alert is switched on only if its live score meets ≥ 70 % caught and ≤ 10 % false alarms (≤ 15 % for the 2-h rule, which is only a heads-up).
 
 ## S-4 Google Calendar access (for SA-2026-010)
 
