@@ -56,6 +56,15 @@ Two-way calendar publishing (ADR-013 #3), travel/traffic and Navigate, home/lock
 - **Live tiles:** EatWell shows "N kcal left" from its glance, Contacts shows "N due" from the reach piles, and any server glance from an app not installed here (Weather, News) gets its own tile.
 - **Not in R1:** the swipe gestures and the Hello banner (R2 / deprecated), and the 2-line clamp on chips (titles are short).
 
+## On-device fixes after R1 (Nick, 2026-11-28)
+
+| Found on the Pixel | Cause | Fix |
+| :-- | :-- | :-- |
+| The page scrolled sideways and below the nav into blank space | Screen-reader-only labels in the people strip were absolutely positioned with no positioned parent and stretched the document; the content area could also grow past the screen | `.visually-hidden` pinned to its container's corner; page and shell never scroll, only the content area does (`min-height: 0`); E2E asserts the document cannot scroll |
+| 375 contact cards were squeezed into an unreadable stack | A global `min-width: 0` on list items let carousel cards shrink | Rule limited to layout containers; cards keep their size; each pile shows 12 cards and a "+N more" card that opens Contacts |
+| The week strip could not move to other weeks | No paging | Previous/next arrows and a horizontal swipe on the strip |
+| Tapping a person opened Contacts' home screen | Deep links carried no route | The shell passes the link's route (`/person/<id>`) through `app.getContext()` on a cold start and an `app.navigate` event when Contacts is already open; Contacts 0.1.2 opens the card (person or entity id) |
+
 ## Retrospective
 
 A retro note is added here at the end of each release (what moved time-to-exit, what didn't).

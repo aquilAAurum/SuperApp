@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { appOfLink, categoryOf, isFyi, matchesFilter, fmtDuration, glanceProgress, initialsOf, NEVER_TOUCHED_NOTE, nowNext, openSummary, parseWhen, planDay, reachPiles, shortName, weekOf, type AgendaItem } from './agenda.ts';
+import { routeOfLink, appOfLink, categoryOf, isFyi, matchesFilter, fmtDuration, glanceProgress, initialsOf, NEVER_TOUCHED_NOTE, nowNext, openSummary, parseWhen, planDay, reachPiles, shortName, weekOf, type AgendaItem } from './agenda.ts';
 
 const at = (h: number, m = 0) => new Date(2026, 10, 28, h, m); // Sat 28 Nov 2026
 const item = (p: Partial<AgendaItem> & Pick<AgendaItem, 'start'>): AgendaItem => ({ id: p.title ?? p.start, kind: 'event', title: 'x', source_app: 'shell', status: 'open', ...p });
@@ -145,5 +145,15 @@ describe('categories and filters (ADR-013 #1)', () => {
     expect(matchesFilter(it_({ category: 'kid2' }), 'family')).toBe(false);
     expect(matchesFilter(it_({}), 'fyi')).toBe(false);
     expect(matchesFilter(it_({}), 'all')).toBe(true);
+  });
+});
+
+describe('deep link routes', () => {
+  it('turns a superapp link into the route the app starts on', () => {
+    expect(routeOfLink('superapp://contacts/person/abc123')).toBe('/person/abc123');
+    expect(routeOfLink('superapp://eatwell/')).toBe('/');
+    expect(routeOfLink('superapp://eatwell')).toBe('/');
+    expect(routeOfLink('https://evil.example/x')).toBe('/');
+    expect(routeOfLink(null)).toBe('/');
   });
 });

@@ -49,10 +49,13 @@
     view = 'home';
   }
 
-  async function open(appId: string) {
+  /** Opens an app, optionally on a route from a deep link (e.g. `/person/<id>`). */
+  async function open(appId: string, route = '/') {
     activeApp = appId;
     view = 'app';
+    shell.setRoute(appId, route);
     const st = await shell.lifecycle.launch(appId);
+    if (route !== '/') shell.navigateRunning(appId, route);
     if (st.state === 'crashed') {
       showToast(`${appId} could not start: ${st.lastError}`, 'error');
       goHome();
@@ -186,6 +189,7 @@
     display: flex;
     flex-direction: column;
     height: 100%;
+    overflow: hidden;
   }
   .app-bar {
     display: flex;
@@ -212,8 +216,10 @@
   }
   .content {
     flex: 1;
+    min-height: 0;
     overflow-y: auto;
-    overflow-x: clip;
+    overflow-x: hidden;
+    overscroll-behavior-y: contain;
   }
   .content[hidden],
   .host[hidden] {

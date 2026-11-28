@@ -23,7 +23,9 @@
     parseWhen,
     planDay,
     reachPiles,
+    routeOfLink,
     shortName,
+    addDays,
     weekOf,
     ymd,
     CATEGORIES,
@@ -45,7 +47,7 @@
     shell: Shell;
     day: string;
     onDay: (d: string) => void;
-    onOpen: (appId: string) => void;
+    onOpen: (appId: string, route?: string) => void;
     onNavigate: (v: 'sync') => void;
     onQuickAdd: () => void;
   } = $props();
@@ -65,6 +67,8 @@
   const shellState = shell.state;
   let statuses = $state<readonly AppStatus[]>([]);
   let showStale = $state(false);
+  /** Cards shown per pile; the rest are behind "+N more" (a vault import can make hundreds due at once). */
+  const PILE_CAP = 12;
 
   onMount(() => {
     void shell.refreshReachability();
@@ -137,7 +141,7 @@
 
   function activate(i: AgendaItem) {
     const app = appOfLink(i.deep_link) ?? (i.source_app !== 'shell' ? i.source_app : null);
-    if (app && shell.bundles.has(app)) onOpen(app);
+    if (app && shell.bundles.has(app)) onOpen(app, routeOfLink(i.deep_link));
     else if (app) showToast(`${sourceName(app)} is not installed on this phone.`, 'error');
   }
 
@@ -151,6 +155,18 @@
     await shell.today.startFocus(nn.focusWindow.startMin, end);
     showToast(`Focus until ${fmtClock(end)}. Protected on your agenda.`);
   }
+
+  // Week paging: arrows, or a horizontal swipe on the strip (spec: move to additional days).
+  let swipeX = 0;
+  let swipeY = 0;
+  const swipeStart = (e: PointerEvent) => {
+    swipeX = e.clientX;
+    swipeY = e.clientY;
+  };
+  const swipeEnd = (e: PointerEvent) => {
+    const dx = e.clientX - swipeX;
+    if (Math.abs(dx) > 48 && Math.abs(dx) > 2 * Math.abs(e.clientY - swipeY)) onDay(addDays(day, dx < 0 ? 7 : -7));
+  };
 
   const until = (min: number) => fmtDuration(Math.max(0, min - minutesOf($now)));
   const windowLen = $derived(nn.focusWindow ? nn.focusWindow.endMin - nn.focusWindow.startMin : 0);
@@ -171,8 +187,9 @@
   </button>
 </header>
 
-<nav class="week" aria-label="This week">
-  <ol>
+<nav class="week" aria-label="Week">
+  <button type="button" class="wnav" onclick={() => onDay(addDays(day, -7))} aria-label="Previous week"><span class="flip"><Glyph name="chevron" size={18} /></span></button>
+  <ol onpointerdown={swipeStart} onpointerup={swipeEnd}>
     {#each week as w (w.day)}
       <li>
         <button type="button" class="wday" class:today={w.isToday} aria-pressed={w.day === day} onclick={() => onDay(w.day)}>
@@ -184,6 +201,7 @@
       </li>
     {/each}
   </ol>
+  <button type="button" class="wnav" onclick={() => onDay(addDays(day, 7))} aria-label="Next week"><Glyph name="chevron" size={18} /></button>
 </nav>
 
 <div class="zones">
@@ -229,7 +247,7 @@
         </div>
         {#if piles.aging.length}
           <ul class="strip" aria-label="Aging" data-testid="reach-aging">
-            {#each piles.aging as e (e.item.id)}
+            {#each piles.aging.slice(0, PILE_CAP) as e (e.item.id)}
               <li>
                 <button type="button" class="person" class:fresh={e.neverTouched} onclick={() => activate(e.item)}>
                   <span class="avatar" aria-hidden="true">{initialsOf(e.item.title)}</span>
@@ -237,6 +255,14 @@
                 </button>
               </li>
             {/each}
+            {#if piles.aging.length > PILE_CAP}
+              <li>
+                <button type="button" class="person more" onclick={() => onOpen('contacts')} data-testid="aging-more">
+                  <span class="avatar" aria-hidden="true">+</span>
+                  <span class="pname"><span class="num">{piles.aging.length - PILE_CAP}</span> more</span><span class="visually-hidden"> in Contacts</span>
+                </button>
+              </li>
+            {/if}
           </ul>
         {/if}
         {#if piles.stale.length}
@@ -246,7 +272,7 @@
             <span class="chev" class:open={showStale}><Glyph name="chevron" size={16} /></span>
           </button>
           <ul id="reach-stale" class="strip" aria-label="Stale" hidden={!showStale} data-testid="reach-stale">
-            {#each piles.stale as e (e.item.id)}
+            {#each piles.stale.slice(0, PILE_CAP) as e (e.item.id)}
               <li>
                 <button type="button" class="person stale" onclick={() => activate(e.item)}>
                   <span class="avatar" aria-hidden="true">{initialsOf(e.item.title)}</span>
@@ -254,6 +280,14 @@
                 </button>
               </li>
             {/each}
+            {#if piles.stale.length > PILE_CAP}
+              <li>
+                <button type="button" class="person more" onclick={() => onOpen('contacts')} data-testid="stale-more">
+                  <span class="avatar" aria-hidden="true">+</span>
+                  <span class="pname"><span class="num">{piles.stale.length - PILE_CAP}</span> more</span><span class="visually-hidden"> in Contacts</span>
+                </button>
+              </li>
+            {/if}
           </ul>
         {/if}
       {:else}
@@ -426,16 +460,35 @@
   }
 
   .week {
-    padding: 0 var(--space-3) var(--space-2);
+    display: flex;
+    align-items: center;
+    padding: 0 var(--space-1) var(--space-2);
     border-bottom: 1px solid var(--color-border);
   }
   .week ol {
+    flex: 1;
     list-style: none;
     margin: 0;
     padding: 0;
     display: grid;
-    grid-template-columns: repeat(7, 1fr);
+    grid-template-columns: repeat(7, minmax(0, 1fr));
     gap: 2px;
+    touch-action: pan-y;
+  }
+  .wnav {
+    flex: 0 0 auto;
+    width: 32px;
+    min-height: var(--tap-target);
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--color-text-muted);
+    display: grid;
+    place-items: center;
+  }
+  .flip {
+    display: inline-flex;
+    transform: scaleX(-1);
   }
   .wday {
     width: 100%;
@@ -601,7 +654,17 @@
   .strip[hidden] {
     display: none;
   }
+  .strip > li {
+    flex: 0 0 auto;
+  }
+  .person.more .avatar {
+    color: var(--color-text-muted);
+    background: var(--color-surface-raised);
+    box-shadow: none;
+    font-size: var(--font-size-lg);
+  }
   .person {
+    position: relative;
     display: flex;
     flex-direction: column;
     align-items: center;

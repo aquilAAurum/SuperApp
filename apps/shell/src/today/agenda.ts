@@ -252,6 +252,13 @@ export function appOfLink(link: string | null | undefined): string | null {
   return m ? m[1]! : null;
 }
 
+/** `superapp://contacts/person/abc` → `/person/abc`; `/` when the link has no path. */
+export function routeOfLink(link: string | null | undefined): string {
+  const m = /^superapp:\/\/[a-z][a-z0-9]{1,31}(\/[^?#\s]*)?/.exec(String(link ?? ''));
+  const path = m?.[1] ?? '';
+  return path && path !== '/' ? path.slice(0, 200) : '/';
+}
+
 export function glanceProgress(g: Glance): number | null {
   if (g.value === null || g.value === undefined || !g.target) return null;
   return Math.max(0, Math.min(1, g.value / g.target));

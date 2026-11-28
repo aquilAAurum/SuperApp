@@ -4,13 +4,17 @@
   box-sizing: border-box;
 }
 
-/* Spec §7.1 viewport containment: nothing may widen the page; only marked strips scroll sideways. */
+/*
+ * Spec §7.1 viewport containment: the page itself never scrolls (no blank space beside or below the
+ * app). Only the content area scrolls vertically, and only marked strips scroll sideways.
+ */
 html,
 body {
   margin: 0;
   height: 100%;
-  max-width: 100vw;
-  overflow-x: clip;
+  width: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
   background: var(--color-bg);
   color: var(--color-text);
   font-family: var(--font-body);
@@ -22,6 +26,7 @@ body {
 
 #app {
   height: 100%;
+  overflow: hidden;
   /* Keep shell content clear of the Android status and navigation bars. */
   padding: var(--inset-top) var(--inset-right) var(--inset-bottom) var(--inset-left);
 }
@@ -72,8 +77,9 @@ textarea {
   padding: var(--space-2) var(--space-3);
 }
 
-/* Every flex/grid child may shrink below its content (spec §7.1: min-width: 0). */
-:where(main, section, header, nav, li, div) {
+/* Layout containers may shrink below their content (spec §7.1: min-width: 0). List items keep their
+   size, so carousel cards never squeeze together. */
+:where(main, section, header, nav) {
   min-width: 0;
 }
 
@@ -105,8 +111,12 @@ time,
   outline-offset: 2px;
 }
 
+/* Screen-reader-only text. Pinned to its positioned ancestor's corner (or the page's) so it can never
+   stretch the page: unpinned, it sat at its in-flow spot and widened the document on long strips. */
 .visually-hidden {
   position: absolute;
+  top: 0;
+  left: 0;
   width: 1px;
   height: 1px;
   overflow: hidden;

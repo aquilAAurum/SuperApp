@@ -140,6 +140,46 @@ test.describe('Today home (SA-2026-009)', () => {
   });
 });
 
+test('a vault-sized queue stays readable: 12 cards then "+N more", and the page itself never scrolls', async ({ page, server }) => {
+  await page.clock.setFixedTime(new Date(2026, 10, 28, 10, 2));
+  for (let n = 0; n < 40; n++)
+    server.ops.apply({ opId: `bulk-op-${n}-xxxx`, collection: 'core_agenda', recordId: `bulk${String(n).padStart(11, '0')}`, op: 'create', payload: { kind: 'task', title: `Reach out to Person Number${n}`, start: DAY, all_day: true, source_app: 'contacts', person: `person${String(n).padStart(9, '0')}`, status: 'open', notes: 'No touch logged yet' } });
+  await signIn(page);
+  const aging = page.getByTestId('reach-aging');
+  await expect(aging.getByRole('listitem')).toHaveCount(13);
+  await expect(page.getByTestId('aging-more')).toContainText('28 more');
+  // Cards keep their width (no squeezing) and the strip scrolls inside itself.
+  const widths = await aging.locator('.person').evaluateAll((els) => els.map((e) => e.getBoundingClientRect().width));
+  expect(Math.min(...widths)).toBeGreaterThan(60);
+  // Only the content area scrolls: the document stays put in both directions.
+  const doc = await page.evaluate(() => {
+    window.scrollTo(500, 500);
+    const se = document.scrollingElement!;
+    return { x: window.scrollX, y: window.scrollY, w: se.scrollWidth - se.clientWidth, h: se.scrollHeight - se.clientHeight };
+  });
+  expect(doc).toEqual({ x: 0, y: 0, w: 0, h: 0 });
+});
+
+test('the week strip pages to other weeks by arrows and by swipe', async ({ page, server }) => {
+  void server;
+  await page.clock.setFixedTime(new Date(2026, 10, 28, 10, 2));
+  await signIn(page);
+  await page.getByRole('button', { name: 'Next week' }).click();
+  await expect(page.getByRole('heading', { level: 1 })).toContainText('Dec 5');
+  await expect(page.getByRole('button', { name: /^Monday, November 30/ })).toBeVisible();
+  await page.getByRole('button', { name: 'Previous week' }).click();
+  await page.getByRole('button', { name: 'Previous week' }).click();
+  await expect(page.getByRole('heading', { level: 1 })).toContainText('Nov 21');
+  // Swipe left on the strip → next week.
+  const strip = page.getByRole('navigation', { name: 'Week' }).locator('ol');
+  const box = (await strip.boundingBox())!;
+  const y = box.y + box.height / 2;
+  await strip.dispatchEvent('pointerdown', { clientX: box.x + box.width - 20, clientY: y, pointerType: 'touch', bubbles: true });
+  await strip.dispatchEvent('pointerup', { clientX: box.x + 20, clientY: y + 4, pointerType: 'touch', bubbles: true });
+  await expect(page.getByRole('heading', { level: 1 })).toContainText('Nov 28');
+  await expect(page.getByRole('button', { name: 'Today', exact: true }).first()).toBeVisible();
+});
+
 test('health on Today is off by default and can be switched on in Settings', async ({ page, server }) => {
   void server;
   await signIn(page);
