@@ -1,7 +1,7 @@
 # Feature Name: Supra refresh (evaluation of the UI & Architecture Redesign Specification)
 
 - **Feature ID:** SA-2026-010
-- **Version:** 0.4   · **Status:** Approved   · **Date:** 2026-11-28
+- **Version:** 0.5   · **Status:** Approved   · **Date:** 2026-11-28
 - **Owner(s):** Qz (product), Jane (design), Russ (shell/server), Priya (security)   · **T-Shirt Size:** XL (whole spec) / M (Option A)
 - **Source:** *Supra Super App: UI & Architecture Redesign Specification* (11 pages, Nick, 2026-11-28)
 - **Sequencing:** starts after the current Contacts, Weather and EatWell work is completed
@@ -179,15 +179,16 @@ Source: `aquilAAurum/weather` `docs/SA-2026-009_Weather_And_Sky.md` v0.6 (planni
 
 | # | Finding | Proposed resolution |
 | :-- | :-- | :-- |
-| W-1 | **Feature ID collision.** The Weather PRD uses SA-2026-009, which is Today home here. It also proposes "SA-2026-010 Agenda", which is this document's ID. | Weather becomes **SA-2026-011** when its PRD moves into this repo. No separate Agenda PRD is needed (see W-2). |
+| W-1 | **Feature ID collision.** The Weather PRD uses SA-2026-009, which is Today home here. It also proposes "SA-2026-010 Agenda", which is this document's ID. | Weather is now **SA-2026-011** (PRD v0.7, `aquilAAurum/weather`). No separate Agenda PRD is needed (see W-2). |
 | W-2 | The Weather PRD (§7.1) says no agenda exists and proposes `core_agenda_events`. Since then **`core_agenda` exists** (ADR-011). | The weather guard reads `core_agenda`. The fields it needs are added there: `location`, rounded `lat`/`lon`, `trip_to_lat`/`trip_to_lon`, and an `activity` hint (`outdoor`, `travel`, `indoor`, `unknown`). This is additive, through an ADR-011 amendment. |
-| W-3 | **Calendar source conflict.** Weather O-3 decided Google Calendar read-only **via the server** (OAuth on the mini PC). ADR-013 #2 (accepted) keeps device calendars **on the phone only**. The server-side conflict engine (Weather R4) cannot see phone-only events. | **Decision needed (Nick).** (a) Server-side Google sync per O-3 and amend ADR-013 #2; (b) keep calendars phone-only and run conflict checks for device events on the phone, with the server checking Supra items only; (c) phone-only calendars, but the phone sends only what the guard needs (time window, rounded location, activity) for events the owner marks. |
+| W-3 | **Calendar source conflict.** Weather O-3 had Google Calendar read on the server; ADR-013 #2 keeps device calendars on the phone. | **Decided (Nick, 2026-11-28): option (b).** Device calendars stay phone-only. Their weather conflicts are checked on the phone with the same rules; the server checks Supra items in `core_agenda` only. Weather PRD v0.7 §7.1, §7.5. |
 | W-4 | Today needs a weather tile and digest (ADR-012 #7). The Weather PRD defines no `core_glances` output. | Weather's server refresh projects a `weather/now` glance (temperature, condition, active alert headline, source and time), the same as EatWell's intake projection. Added to Weather R1. |
-| W-5 | Weather R1 depends on M4 (`device.location`, `notify.post`) and self-hosted ntfy, none of which are built. | Build M4's location and notifications **before** Weather R1. ADR-015 (notification policy, Refresh R3) adopts ntfy and the Weather PRD's quiet hours and budget, so there is one policy for all apps. |
+| W-5 | Weather R1 depends on M4 (`device.location`, `notify.post`) and self-hosted ntfy, none of which are built. | **Decided (Nick, 2026-11-28): no Weather code until M4.** Build M4's location and notifications **before** Weather R1. ADR-015 (notification policy, Refresh R3) adopts ntfy and the Weather PRD's quiet hours and budget, so there is one policy for all apps. |
 | W-6 | Weather says "same token set as EatWell" and puts outlier lists in Diagnostics. | Inherits tokens v2 (ADR-012 #2). Diagnostics is reached from Settings. No conflict. |
 
 ## Appendix: Change Log
 - 0.1 (2026-11-28): first evaluation of the redesign spec against `main` at db8030e.
+- 0.5 (2026-11-28): W-3 decided (option b, phone-only calendars); Weather renumbered SA-2026-011; Weather coding held until M4.
 - 0.4 (2026-11-28): §8 alignment with the Weather & Sky PRD (W-1..W-6).
 - 0.3 (2026-11-28): never-touched contacts are overdue; Aging and Stale piles (ADR-012 #8).
 - 0.2 (2026-11-28): Nick's decisions recorded; Option B approved; Hello deprecated; ADR-012 and ADR-013 drafted.
