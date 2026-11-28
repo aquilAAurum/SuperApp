@@ -22,6 +22,9 @@ function seed(server: MockServer): void {
   put('contacts_contact_points', { id: id('cpava'), entity: id('ava'), channel: 'email', value: 'ava@northwind.example', value_norm: 'ava@northwind.example', is_primary: true, is_valid: true, source: 'vault' });
   put('contacts_edges', { id: id('g1'), source: id('ava'), target: id('northwind'), relation: 'works_at', origin: 'frontmatter' });
   put('contacts_edges', { id: id('g2'), source: id('ben'), target: id('northwind'), relation: 'worked_at', origin: 'frontmatter' });
+  // The server's reach-out projection for Ava (deep link by person id) and Ben (by entity id).
+  put('core_agenda', { id: id('reachava'), kind: 'task', title: 'Reach out to Ava Torres', start: daysAgo(5), all_day: true, status: 'open', source_app: 'contacts', person: id('pava'), deep_link: `superapp://contacts/person/${id('pava')}` });
+  put('core_agenda', { id: id('reachben'), kind: 'task', title: 'Reach out to Ben Okafor', start: daysAgo(2), all_day: true, status: 'open', source_app: 'contacts', person: id('pben'), deep_link: `superapp://contacts/person/${id('ben')}` });
 }
 
 async function openContacts(page: Page): Promise<void> {
@@ -39,6 +42,14 @@ test.describe('Contacts subapp', () => {
   test('the launcher shows the app under the new name', async ({ page }) => {
     await expect(page.getByRole('heading', { level: 1, name: '~Supra~' })).toBeVisible();
     await expect(page.getByTestId('tile-contacts')).toContainText('Contacts');
+  });
+
+  test('a person on Today opens their card in Contacts, cold and while Contacts is running', async ({ page }) => {
+    await page.getByTestId('reach-aging').getByRole('button', { name: /Reach out to Ava Torres/ }).click();
+    await expect(contacts(page).getByRole('heading', { level: 2, name: 'Ava Torres' })).toBeVisible({ timeout: 10_000 });
+    await page.getByRole('button', { name: 'Back to launcher' }).click();
+    await page.getByTestId('reach-aging').getByRole('button', { name: /Reach out to Ben Okafor/ }).click();
+    await expect(contacts(page).getByRole('heading', { level: 2, name: 'Ben Okafor' })).toBeVisible();
   });
 
   test('Today lists who is overdue from the synced records', async ({ page }) => {

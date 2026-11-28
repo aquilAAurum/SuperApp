@@ -56,6 +56,8 @@ export class Shell {
   readonly bundles = new Map<string, BundleRef>();
   /** Copies shipped in the APK; the fallback when a server-installed version is rolled back. */
   private readonly builtins = new Map<string, BundleRef>();
+  /** Route each app starts on (`app.getContext().route`), set by deep links such as `superapp://contacts/person/<id>`. */
+  private readonly routes = new Map<string, string>();
   /** Updates waiting for their app to stop running (spec §Hot updates: applies on next start). */
   private readonly pendingBundles = new Map<string, BundleRef>();
   readonly updater: SubappUpdater;
@@ -107,7 +109,7 @@ export class Shell {
         this.onAppClosed(appId);
       },
       markReady: (appId) => log.info('subapp.ready', { appId }),
-      route: () => '/',
+      route: (appId) => this.routes.get(appId) ?? '/',
     });
     const kv: Promise<KvBackend> = this.broker.openDatabase().then((db) => (db ? new SqliteKv(db) : new IndexedDbKv()));
     const db = new DeferredKv(kv);
@@ -432,6 +434,18 @@ export class Shell {
       this.lifecycle.close(appId, 'permission_revoked');
       this.onAppClosed(appId);
     }
+  }
+
+  /**
+   * Point an app at a route before it opens (cold start reads it from `app.getContext`), and tell an
+   * already-running app to go there (`app.navigate` event). Returns whether a running app was told.
+   */
+  setRoute(appId: string, route: string): void {
+    this.routes.set(appId, route);
+  }
+
+  navigateRunning(appId: string, route: string): boolean {
+    return this.router.emit(appId, 'app.navigate', { route });
   }
 
   statuses(fn: (s: readonly AppStatus[]) => void): () => void {

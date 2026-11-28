@@ -77,6 +77,30 @@ function back(): void {
   render(true);
 }
 
+/*
+ * Deep links from Supra's Today screen (`superapp://contacts/person/<id>` → route `/person/<id>`):
+ * open that person's card. The id may be the person record's id or its entity id. A route that
+ * arrives before the vault has loaded waits until it can be resolved.
+ */
+let pendingRoute: string | null = null;
+function entityForRoute(route: string): string | null {
+  const m = /^\/person\/([A-Za-z0-9_-]{1,40})$/.exec(route);
+  if (!m || !model) return null;
+  const id = m[1]!;
+  if (model.entities.has(id)) return id;
+  for (const p of model.personByEntity.values()) if (p.id === id) return p.entity;
+  return null;
+}
+function openRoute(route: string): boolean {
+  const id = entityForRoute(route);
+  if (!id) return false;
+  history.length = 0;
+  history.push({ name: 'today' });
+  view = { name: 'card', id };
+  render(true);
+  return true;
+}
+
 // ------------------------------------------------------------------ pieces
 const HEALTH: Record<Health, { icon: string; label: (r: ReachOut) => string }> = {
   overdue: { icon: '●', label: (r) => `Overdue ${-r.days!}d` },
@@ -465,6 +489,12 @@ async function main(): Promise<void> {
   const ctx = await sa.ready;
   document.documentElement.dataset.theme = ctx.theme;
   await sa.app.ready();
+  const { route } = await sa.app.getContext();
+  if (route && route !== '/') pendingRoute = route;
+  sa.on('app.navigate', (payload) => {
+    const next = (payload as { route?: unknown } | null)?.route;
+    if (typeof next === 'string' && next !== '/' && !openRoute(next)) pendingRoute = next;
+  });
   let first = true;
   watch = await watchAll(sa, (raw) => {
     const t0 = performance.now();
@@ -474,7 +504,8 @@ async function main(): Promise<void> {
     if (first) void sa.sys.log('info', 'contacts.loaded', { entities: model.entities.size, people: model.personByEntity.size, ms: Math.round(performance.now() - t0) });
     // Don't yank the screen away from someone typing in a form; data refreshes on the next render.
     const editing = view.name === 'card' && view.mode;
-    if (!editing && !graph) render(first);
+    if (pendingRoute && !editing && !graph && openRoute(pendingRoute)) pendingRoute = null;
+    else if (!editing && !graph) render(first);
     first = false;
   }, (s) => {
     loadState = s;
