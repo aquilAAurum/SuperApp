@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { zipSync } from 'fflate';
 import type { Page } from '@playwright/test';
-import { expect, signIn, test, type MockServer } from './fixtures.ts';
+import { expect, launchHello, signIn, test, type MockServer } from './fixtures.ts';
 
 // ADR-009: subapps pulled from the server's `subapps` collection, verified on the phone, applied on
 // the next start, rolled back when an update keeps crashing. The builtin Hello (1.1.0) is the base.
@@ -35,8 +35,7 @@ test.describe('subapp updates by pull', () => {
     await checkForUpdates(page);
     await expect(page.getByText('Hello updated to 1.2.0.')).toBeVisible();
     await expect(page.getByTestId('settings-subapps').locator('[data-app-id="hello"]')).toContainText('1.2.0 · from server');
-    await page.getByRole('button', { name: 'Back to launcher' }).click();
-    await page.getByTestId('tile-hello').click();
+    await launchHello(page);
     await expect(hello(page).getByRole('heading', { level: 1 })).toHaveText('Hello from a pulled update');
     await expect(hello(page).locator('#status[data-connected="true"]')).toBeVisible();
   });
@@ -53,13 +52,12 @@ test.describe('subapp updates by pull', () => {
     publish(server, '1.3.0', '<!doctype html><title>broken</title><p>never says hello</p>');
     await checkForUpdates(page);
     await expect(page.getByText('Hello updated to 1.3.0.')).toBeVisible();
-    await page.getByRole('button', { name: 'Back to launcher' }).click();
     for (let i = 0; i < 2; i++) {
-      await page.getByTestId('tile-hello').click();
-      await expect(page.getByTestId('tile-hello')).toBeVisible({ timeout: 15_000 }); // handshake timeout → back on the launcher
+      await launchHello(page);
+      await expect(page.getByTestId('tile-contacts')).toBeVisible({ timeout: 15_000 }); // handshake timeout → back on the launcher
     }
     await expect(page.getByText(/rolled back to the built-in version/)).toBeVisible({ timeout: 5_000 });
-    await page.getByTestId('tile-hello').click();
+    await launchHello(page);
     await expect(hello(page).getByRole('heading', { level: 1 })).toHaveText('Hello from a subapp');
   });
 });

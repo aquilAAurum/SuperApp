@@ -1,15 +1,16 @@
 import type { Page } from '@playwright/test';
-import { SERVER, expect, signIn, test } from './fixtures.ts';
+import { SERVER, expect, launchHello, signIn, test } from './fixtures.ts';
 
 const hello = (page: Page) => page.frameLocator('iframe[data-app-id="hello"]');
 
 async function openHello(page: Page) {
-  await page.getByTestId('tile-hello').click();
+  await launchHello(page);
   await expect(hello(page).locator('#status[data-connected="true"]')).toBeVisible();
 }
 
 async function toSyncCentre(page: Page) {
   if (await page.getByRole('button', { name: 'Back to launcher' }).isVisible()) await page.getByRole('button', { name: 'Back to launcher' }).click();
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
   await page.getByRole('button', { name: 'Sync centre', exact: true }).click();
 }
 
@@ -61,7 +62,7 @@ test.describe('M3 acceptance', () => {
     await page.getByLabel('Email').fill('nick@example.test');
     await page.getByLabel('Password').fill('correct-horse');
     await page.getByRole('button', { name: /sign in/i }).click();
-    await page.getByRole('button', { name: 'Sync centre', exact: true }).click();
+    await toSyncCentre(page);
     await expect(page.getByTestId('sync-outbox-count')).toHaveText('0', { timeout: 20_000 });
     const live = server.ops.liveRecords('hello_notes');
     expect(live).toHaveLength(100);
@@ -81,8 +82,10 @@ test.describe('M3 acceptance', () => {
     await expect(hello(page).getByTestId('sync-failed')).toContainText('needs attention');
 
     await page.getByRole('button', { name: 'Back to launcher' }).click();
+    // Andon rule: the indicator appears on Today only when sync needs attention, and opens Sync centre.
     await expect(page.getByTestId('sync-status')).toHaveAttribute('data-state', 'Error');
-    await page.getByRole('button', { name: 'Sync centre', exact: true }).click();
+    await expect(page.getByTestId('sync-status')).toBeVisible();
+    await page.getByTestId('sync-status').click();
     const item = page.getByTestId(`attention-${id}`);
     await expect(item).toHaveAttribute('data-status', 'conflict');
     await expect(item).toContainText('Conflict');
@@ -94,7 +97,7 @@ test.describe('M3 acceptance', () => {
 
   test('Sync centre meets WCAG 2.1 AA (axe-core)', async ({ page }) => {
     const { default: AxeBuilder } = await import('@axe-core/playwright');
-    await page.getByRole('button', { name: 'Sync centre', exact: true }).click();
+    await toSyncCentre(page);
     const results = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
     expect(results.violations.map((v) => v.id)).toEqual([]);
   });

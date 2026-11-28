@@ -78,7 +78,14 @@ export async function signIn(page: Page): Promise<void> {
   await page.getByLabel('Email').fill('nick@example.test');
   await page.getByLabel('Password').fill('correct-horse');
   await page.getByRole('button', { name: /sign in/i }).click();
-  await expect(page.getByTestId('tile-hello')).toBeVisible();
+  await expect(page.getByTestId('tile-contacts')).toBeVisible();
+}
+
+/** Hello is deprecated (ADR-012 #6): it is opened from Settings → Diagnostics → Bridge test apps. */
+export async function launchHello(page: Page): Promise<void> {
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.getByRole('button', { name: 'Diagnostics' }).click();
+  await page.getByTestId('tile-hello').click();
 }
 
 export const test = base.extend<{ server: MockServer }>({

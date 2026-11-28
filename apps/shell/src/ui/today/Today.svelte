@@ -1,22 +1,38 @@
 <script lang="ts">
+  /**
+   * Today v2 (ADR-012, SA-2026-010 R1 "Clean field"). A compact header and four zones, built for a
+   * five-second scan: (1) Now / Free time, (2) Exceptions (People to reach, open items), (3) Agenda,
+   * (4) Apps dock with live metrics. Empty zones collapse to one line.
+   */
   import { onMount } from 'svelte';
   import type { Shell } from '../../shell.ts';
   import type { AppStatus } from '../../host/lifecycle.ts';
+  import { isLauncherApp } from '../../host/deprecated.ts';
   import {
     appOfLink,
+    categoryOf,
     fmtClock,
     fmtDuration,
     glanceProgress,
+    initialsOf,
+    isFyi,
     isOpen,
     minutesOf,
     nowNext,
+    openSummary,
     parseWhen,
     planDay,
+    reachPiles,
+    shortName,
     weekOf,
     ymd,
+    CATEGORIES,
     type AgendaItem,
+    type Glance,
+    type ReachEntry,
   } from '../../today/agenda.ts';
   import { showToast } from '../store.ts';
+  import Glyph from '../Glyph.svelte';
 
   const {
     shell,
@@ -30,7 +46,7 @@
     day: string;
     onDay: (d: string) => void;
     onOpen: (appId: string) => void;
-    onNavigate: (v: 'diagnostics' | 'settings' | 'sync' | 'apps') => void;
+    onNavigate: (v: 'sync') => void;
     onQuickAdd: () => void;
   } = $props();
 
@@ -48,6 +64,7 @@
   // svelte-ignore state_referenced_locally
   const shellState = shell.state;
   let statuses = $state<readonly AppStatus[]>([]);
+  let showStale = $state(false);
 
   onMount(() => {
     void shell.refreshReachability();
@@ -59,48 +76,64 @@
     };
   });
 
+  // Andon rule (spec §6.1): the sync indicator shows only when something needs attention.
+  const syncHealthy = $derived($syncState.label === 'Synced' || $syncState.label === 'Pending');
   const syncLabel = $derived($syncState.label === 'Pending' ? `Pending (${$syncState.queued})` : $syncState.label);
   const plan = $derived(planDay($items, day, $now));
   const nn = $derived(nowNext(plan, $now));
   const week = $derived(weekOf($items, day, $now));
   const today = $derived(ymd($now));
-  const greeting = $derived(($now.getHours() < 12 ? 'Good morning' : $now.getHours() < 18 ? 'Good afternoon' : 'Good evening') + ($shellState.user?.name ? `, ${$shellState.user.name.split(' ')[0]}` : ''));
-  const dateLong = (d: string) => {
+  const piles = $derived(reachPiles($items, $now));
+  const dueCount = $derived(piles.aging.length + piles.stale.length);
+  const open = $derived(openSummary(plan));
+  const hasTimed = $derived(plan.timeline.some((e) => e.type === 'item'));
+
+  const toDate = (d: string) => {
     const [y, m, dd] = d.split('-').map(Number) as [number, number, number];
-    return new Date(y, m - 1, dd).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' });
+    return new Date(y, m - 1, dd);
   };
-  const weekdayShort = (d: string) => {
-    const [y, m, dd] = d.split('-').map(Number) as [number, number, number];
-    return new Date(y, m - 1, dd).toLocaleDateString(undefined, { weekday: 'narrow' });
-  };
+  const dateShort = (d: string) => toDate(d).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+  const dateLong = (d: string) => toDate(d).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' });
+  const weekdayShort = (d: string) => toDate(d).toLocaleDateString(undefined, { weekday: 'narrow' });
   const dayNum = (d: string) => Number(d.slice(8));
 
   const apps = $derived(
     statuses
+      .filter((s) => isLauncherApp(s.appId))
       .map((s) => ({ status: s, bundle: shell.bundles.get(s.appId) }))
       .filter((x) => x.bundle)
       .sort((a, b) => a.bundle!.manifest.name.localeCompare(b.bundle!.manifest.name)),
   );
+  const catLabel = (c: string) => CATEGORIES.find((x) => x.value === c)?.label ?? c;
   const sourceName = (app: string) => (app === 'shell' ? 'You' : (shell.bundles.get(app)?.manifest.name ?? app));
-  const reach = $derived(
-    [...plan.overdue, ...plan.allDay].filter((i) => i.kind === 'task' && i.person && isOpen(i)).slice(0, 8),
-  );
-  const attention = $derived(plan.overdue.filter((i) => !(i.kind === 'task' && i.person)));
-  // People already shown in "People to reach" are not repeated as all-day chips.
-  const allDay = $derived(plan.allDay.filter((i) => !reach.includes(i)));
+  // Reach-outs shown in People to reach are not repeated elsewhere.
+  const reachIds = $derived(new Set([...piles.aging, ...piles.stale].map((e) => e.item.id)));
+  const attention = $derived(plan.overdue.filter((i) => !reachIds.has(i.id)));
+  const allDay = $derived(plan.allDay.filter((i) => !reachIds.has(i.id)));
   const checkable = (i: AgendaItem) => i.source_app === 'shell' && (i.kind === 'task' || i.kind === 'reminder');
-  const initials = (title: string) =>
-    title
-      .replace(/^Reach out to /, '')
-      .split(/\s+/)
-      .slice(0, 2)
-      .map((w) => w[0]?.toUpperCase() ?? '')
-      .join('');
-  /** Whole days between an item's day and today (local dates compared as UTC midnights). */
   const daysLate = (i: AgendaItem) => {
     const s = parseWhen(i.start);
     return s ? Math.max(0, Math.round((Date.parse(today) - Date.parse(s.day)) / 86400000)) : 0;
   };
+
+  /** Domain hue per source app (spec §3); unknown apps use the accent. */
+  const domainOf = (app: string) => (app === 'contacts' ? 'contacts' : app === 'eatwell' ? 'health' : app === 'weather' || app === 'news' ? 'news' : 'accent');
+  const glanceFor = (app: string): Glance | undefined => $glances.find((g) => g.app_id === app);
+
+  /** One live metric per app tile (spec §4.6). */
+  function metric(appId: string): { text: string; alert: boolean; testid?: string; progress?: number | null; detail?: string | null } {
+    if (appId === 'contacts') return dueCount > 0 ? { text: `${dueCount} due`, alert: true } : { text: 'All current', alert: false };
+    const g = glanceFor(appId);
+    if (!g) return { text: 'Open', alert: false };
+    const value = g.value ?? null;
+    if (appId === 'eatwell' && value !== null && g.target) {
+      const left = Math.round(g.target - value);
+      return { text: left >= 0 ? `${left.toLocaleString()} ${g.unit ?? ''} left`.trim() : `${(-left).toLocaleString()} ${g.unit ?? ''} over`.trim(), alert: left < 0, testid: `glance-${g.app_id}-${g.key}`, progress: glanceProgress(g), detail: g.detail };
+    }
+    return { text: value === null ? g.title : `${value.toLocaleString()}${g.unit ? ` ${g.unit}` : ''}`, alert: false, testid: `glance-${g.app_id}-${g.key}`, progress: glanceProgress(g), detail: g.detail };
+  }
+  // Glances from apps that are not installed here (e.g. Weather, News published by the server) still get a tile.
+  const orphanGlances = $derived($glances.filter((g) => !apps.some((a) => a.status.appId === g.app_id)));
 
   function activate(i: AgendaItem) {
     const app = appOfLink(i.deep_link) ?? (i.source_app !== 'shell' ? i.source_app : null);
@@ -112,263 +145,297 @@
     await shell.today.toggleDone(i);
   }
 
-  async function focusNow() {
+  async function focus(lengthMin?: number) {
     if (!nn.focusWindow) return;
-    await shell.today.startFocus(nn.focusWindow.startMin, nn.focusWindow.endMin);
-    showToast(`Focus until ${fmtClock(nn.focusWindow.endMin)}. Protected on your agenda.`);
+    const end = lengthMin ? Math.min(nn.focusWindow.endMin, nn.focusWindow.startMin + lengthMin) : nn.focusWindow.endMin;
+    await shell.today.startFocus(nn.focusWindow.startMin, end);
+    showToast(`Focus until ${fmtClock(end)}. Protected on your agenda.`);
   }
 
   const until = (min: number) => fmtDuration(Math.max(0, min - minutesOf($now)));
+  const windowLen = $derived(nn.focusWindow ? nn.focusWindow.endMin - nn.focusWindow.startMin : 0);
+  const personLabel = (e: ReachEntry) => {
+    const name = e.item.title.replace(/^Reach out to /, '');
+    const when = e.neverTouched ? 'no touch logged yet' : e.daysOverdue === 0 ? 'due today' : `${e.daysOverdue} day${e.daysOverdue === 1 ? '' : 's'} overdue`;
+    return `Reach out to ${name}, ${when}`;
+  };
 </script>
 
-<header class="hero">
-  <div class="hero-top">
-    <h1 class="brand">~Supra~</h1>
-    <button type="button" class="sync" data-testid="sync-status" data-state={$syncState.label} onclick={() => onNavigate('sync')} aria-label={`Sync status: ${syncLabel}. ${$syncState.detail} Open Sync centre.`}>
-      <span class="dot" aria-hidden="true"></span>{syncLabel}
-    </button>
-  </div>
-  <p class="greeting">{day === today ? greeting : dateLong(day)}</p>
-  <p class="date">{day === today ? dateLong(day) : day < today ? 'Past day' : 'Upcoming'}</p>
+<header class="top">
+  <h1 class="title"><span class="visually-hidden">~Supra~, </span><time datetime={day}>{dateShort(day)}</time></h1>
+  {#if day !== today}
+    <button type="button" class="today-btn" onclick={() => onDay(today)}>Today</button>
+  {/if}
+  <button type="button" class="andon" hidden={syncHealthy} data-testid="sync-status" data-state={$syncState.label} onclick={() => onNavigate('sync')} aria-label={`Sync status: ${syncLabel}. ${$syncState.detail} Open Sync centre.`}>
+    <span class="dot" aria-hidden="true"></span>{syncLabel}
+  </button>
+</header>
 
-  <ol class="week" aria-label="This week">
+<nav class="week" aria-label="This week">
+  <ol>
     {#each week as w (w.day)}
       <li>
         <button type="button" class="wday" class:today={w.isToday} aria-pressed={w.day === day} onclick={() => onDay(w.day)}>
           <span class="wd" aria-hidden="true">{weekdayShort(w.day)}</span>
-          <span class="dn">{dayNum(w.day)}</span>
+          <span class="dn num" aria-hidden="true">{dayNum(w.day)}</span>
           <span class="visually-hidden">{dateLong(w.day)}, {w.count} item{w.count === 1 ? '' : 's'}</span>
           <span class="dots" aria-hidden="true">{#each Array(Math.min(w.count, 3)) as _, k (k)}<i></i>{/each}</span>
         </button>
       </li>
     {/each}
   </ol>
-</header>
-
-{#if $shellState.safeMode}
-  <p class="banner" role="status">Safe mode is on. All subapps are disabled. Turn it off in Settings.</p>
-{/if}
-
-<section class="card now" aria-labelledby="now-h" data-testid="now-card">
-  <h2 id="now-h" class="visually-hidden">Now and next</h2>
-  {#if plan.isToday && nn.current}
-    <p class="eyebrow">Now</p>
-    <p class="big">{nn.current.item.title}</p>
-    <p class="muted">Until {fmtClock(nn.current.endMin)} · {until(nn.current.endMin)} left</p>
-  {:else if plan.isToday && nn.focusWindow}
-    <p class="eyebrow">Free time</p>
-    <p class="big">{fmtDuration(nn.focusWindow.endMin - nn.focusWindow.startMin)} until {fmtClock(nn.focusWindow.endMin)}</p>
-    <button type="button" class="primary" onclick={focusNow} data-testid="start-focus">Protect it as focus time</button>
-  {:else if plan.isToday}
-    <p class="eyebrow">Today</p>
-    <p class="big">{plan.timeline.some((e) => e.type === 'item') ? 'Nothing else timed today' : 'Your day is open'}</p>
-  {:else}
-    <p class="eyebrow">{dateLong(day)}</p>
-    <p class="big">{plan.timeline.filter((e) => e.type === 'item').length + plan.allDay.length} items · {fmtDuration(plan.freeMinutes)} free</p>
-  {/if}
-  {#if nn.next && plan.isToday}
-    <p class="next">Next: <strong>{nn.next.item.title}</strong> at {fmtClock(nn.next.startMin)} ({until(nn.next.startMin)})</p>
-  {/if}
-  {#if plan.isToday && plan.timeline.some((e) => e.type === 'item')}
-    <!-- With nothing timed, this would repeat the free-time line above (off by the 5-minute rounding). -->
-    <p class="muted small">{fmtDuration(plan.freeMinutes)} free for the rest of the day</p>
-  {/if}
-</section>
-
-{#if reach.length}
-  <section class="section" aria-labelledby="reach-h">
-    <h2 id="reach-h">People to reach</h2>
-    <ul class="people">
-      {#each reach as r (r.id)}
-        <li>
-          <button type="button" class="person" onclick={() => activate(r)}>
-            <span class="avatar" aria-hidden="true">{initials(r.title)}</span>
-            <span class="visually-hidden">Reach out to</span>
-            <span class="pname">{r.title.replace(/^Reach out to /, '')}</span>
-            {#if daysLate(r) > 0}<span class="late"><span aria-hidden="true">{daysLate(r)} d</span><span class="visually-hidden">, {daysLate(r)} days overdue</span></span>{/if}
-          </button>
-        </li>
-      {/each}
-    </ul>
-  </section>
-{/if}
-
-{#if attention.length}
-  <section class="section" aria-labelledby="att-h">
-    <h2 id="att-h">Still open</h2>
-    <ul class="list">
-      {#each attention as i (i.id)}
-        <li class="row kind-{i.kind}">
-          {#if i.source_app === 'shell'}
-            <input type="checkbox" id={`done-${i.id}`} checked={!isOpen(i)} onchange={() => toggle(i)} />
-            <label for={`done-${i.id}`}>{i.title}</label>
-          {:else}
-            <button type="button" class="link" onclick={() => activate(i)}>{i.title}</button>
-          {/if}
-          <span class="late">{daysLate(i)} d late</span>
-        </li>
-      {/each}
-    </ul>
-  </section>
-{/if}
-
-<section class="section" aria-labelledby="agenda-h">
-  <h2 id="agenda-h">Agenda</h2>
-  {#if allDay.length}
-    <ul class="chips" aria-label="All day">
-      {#each allDay as i (i.id)}
-        <li>
-          <button type="button" class="chip kind-{i.kind}" class:done={!isOpen(i)} onclick={() => (checkable(i) ? toggle(i) : activate(i))}>
-            {i.title}<span class="src">{sourceName(i.source_app)}</span>
-          </button>
-        </li>
-      {/each}
-    </ul>
-  {/if}
-  <ol class="timeline" data-testid="timeline">
-    {#each plan.timeline as e, k (k)}
-      {#if e.type === 'now'}
-        <li class="nowline" aria-label={`Now, ${fmtClock(e.min)}`}><span>{fmtClock(e.min)}</span></li>
-      {:else if e.type === 'free'}
-        <li class="free">
-          <span class="time">{fmtClock(e.startMin)}</span>
-          <span class="freebox">Free · {fmtDuration(e.endMin - e.startMin)}</span>
-        </li>
-      {:else}
-        <li class="item kind-{e.item.kind}" class:done={!isOpen(e.item)} data-testid={`agenda-${e.item.id}`}>
-          <span class="time">{fmtClock(e.startMin)}</span>
-          <div class="body">
-            {#if checkable(e.item)}
-              <input type="checkbox" id={`done-${e.item.id}`} checked={!isOpen(e.item)} onchange={() => toggle(e.item)} aria-label={`Done: ${e.item.title}`} />
-            {/if}
-            <button type="button" class="title" onclick={() => activate(e.item)}>
-              <span class="t">{e.item.title}</span>
-              <span class="meta">{e.endMin > e.startMin ? `${fmtClock(e.startMin)}–${fmtClock(e.endMin)}` : fmtClock(e.startMin)} · {sourceName(e.item.source_app)}</span>
-            </button>
-          </div>
-        </li>
-      {/if}
-    {/each}
-  </ol>
-  {#if !plan.timeline.some((e) => e.type === 'item') && !allDay.length}
-    <p class="muted">Nothing planned. <button type="button" class="link" onclick={onQuickAdd}>Add something</button></p>
-  {/if}
-</section>
-
-{#if $glances.length || $health}
-  <section class="section" aria-labelledby="glance-h">
-    <h2 id="glance-h">Today at a glance</h2>
-    <ul class="glances">
-      {#each $glances as g (g.id)}
-        {@const p = glanceProgress(g)}
-        <li class="card glance" data-testid={`glance-${g.app_id}-${g.key}`}>
-          <button type="button" class="gbtn" onclick={() => { const a = appOfLink(g.deep_link) ?? g.app_id; if (shell.bundles.has(a)) onOpen(a); }}>
-            <span class="gtitle">{g.title}</span>
-            <span class="gvalue">{g.value ?? '–'}{#if g.unit}<small> {g.unit}</small>{/if}{#if g.target}<small> / {g.target}</small>{/if}</span>
-            {#if p !== null}<span class="bar" aria-hidden="true"><i style:width={`${Math.round(p * 100)}%`}></i></span>{/if}
-            {#if g.detail}<span class="muted small">{g.detail}</span>{/if}
-            <span class="src">{sourceName(g.app_id)}</span>
-          </button>
-        </li>
-      {/each}
-      {#if $health}
-        <li class="card glance">
-          <div class="gbtn">
-            <span class="gtitle">Activity</span>
-            <span class="gvalue">{$health.steps ?? '–'}<small> steps</small></span>
-            <span class="muted small">{$health.activeCalories === null ? 'Active calories not shared' : `${Math.round($health.activeCalories)} active kcal`}</span>
-            <span class="src">Health Connect</span>
-          </div>
-        </li>
-      {/if}
-    </ul>
-  </section>
-{/if}
-
-<section class="section" aria-labelledby="apps-heading">
-  <div class="sechead">
-    <h2 id="apps-heading">Apps</h2>
-    <button type="button" class="link" onclick={() => onNavigate('apps')}>All apps</button>
-  </div>
-  {#if apps.length === 0}
-    <p class="muted">No apps installed yet.</p>
-  {:else}
-    <ul class="approw">
-      {#each apps as { status, bundle } (status.appId)}
-        <li>
-          <button type="button" class="tile" data-testid={`tile-${status.appId}`} data-state={status.state} disabled={status.state === 'disabled'} onclick={() => onOpen(status.appId)}>
-            <span class="icon" aria-hidden="true">{bundle!.manifest.name.slice(0, 1)}</span>
-            <span class="name">{bundle!.manifest.name}</span>
-          </button>
-        </li>
-      {/each}
-    </ul>
-  {/if}
-</section>
-
-<nav class="section tools" aria-label="Shell">
-  <button type="button" onclick={() => onNavigate('sync')}>Sync centre</button>
-  <button type="button" onclick={() => onNavigate('diagnostics')}>Diagnostics</button>
 </nav>
 
+<div class="zones">
+  {#if $shellState.safeMode}
+    <p class="banner" role="status">Safe mode is on. All subapps are disabled. Turn it off in Settings.</p>
+  {/if}
+
+  <!-- Zone 1: Now / Free time -->
+  <section class="card now" aria-labelledby="now-h" data-testid="now-card">
+    <h2 id="now-h" class="visually-hidden">Now and next</h2>
+    {#if plan.isToday && nn.current}
+      <p class="eyebrow accent">Now</p>
+      <p class="hero">{nn.current.item.title}</p>
+      <p class="sub">Until <time class="num">{fmtClock(nn.current.endMin)}</time> · <span class="num">{until(nn.current.endMin)}</span> left</p>
+    {:else if plan.isToday && nn.focusWindow}
+      <p class="eyebrow health">Free time</p>
+      <p class="hero num">{fmtDuration(windowLen)} <span class="hero-sub">until {fmtClock(nn.focusWindow.endMin)}</span></p>
+      <div class="actions">
+        <button type="button" class="primary" onclick={() => focus()} data-testid="start-focus">Protect it as focus time</button>
+        {#if windowLen > 150}
+          <button type="button" class="ghost" onclick={() => focus(120)} data-testid="focus-2h">Block 2 h</button>
+        {/if}
+      </div>
+    {:else if plan.isToday}
+      <p class="eyebrow">Today</p>
+      <p class="hero">{hasTimed ? 'Nothing else timed today' : 'Your day is open'}</p>
+    {:else}
+      <p class="eyebrow">{dateLong(day)}</p>
+      <p class="hero num">{plan.timeline.filter((e) => e.type === 'item').length + plan.allDay.length} items · {fmtDuration(plan.freeMinutes)} free</p>
+    {/if}
+    {#if nn.next && plan.isToday}
+      <p class="next">Next: <strong>{nn.next.item.title}</strong> at <time class="num">{fmtClock(nn.next.startMin)}</time> <span class="muted num">({until(nn.next.startMin)})</span></p>
+    {/if}
+  </section>
+
+  <!-- Zone 2: Exceptions -->
+  {#if plan.isToday}
+    <section class="zone" aria-labelledby="reach-h" data-testid="reach">
+      {#if dueCount > 0}
+        <div class="zhead">
+          <h2 id="reach-h">People to reach</h2>
+          <span class="badge contacts" data-testid="reach-count"><span class="num">{dueCount}</span> overdue</span>
+        </div>
+        {#if piles.aging.length}
+          <ul class="strip" aria-label="Aging" data-testid="reach-aging">
+            {#each piles.aging as e (e.item.id)}
+              <li>
+                <button type="button" class="person" class:fresh={e.neverTouched} onclick={() => activate(e.item)}>
+                  <span class="avatar" aria-hidden="true">{initialsOf(e.item.title)}</span>
+                  <span class="pname">{shortName(e.item.title)}</span><span class="visually-hidden">: {personLabel(e)}</span>
+                </button>
+              </li>
+            {/each}
+          </ul>
+        {/if}
+        {#if piles.stale.length}
+          <button type="button" class="pile" aria-expanded={showStale} aria-controls="reach-stale" onclick={() => (showStale = !showStale)} data-testid="stale-toggle">
+            <span>Stale</span><span class="badge num">{piles.stale.length}</span>
+            <span class="pile-hint">over a week</span>
+            <span class="chev" class:open={showStale}><Glyph name="chevron" size={16} /></span>
+          </button>
+          <ul id="reach-stale" class="strip" aria-label="Stale" hidden={!showStale} data-testid="reach-stale">
+            {#each piles.stale as e (e.item.id)}
+              <li>
+                <button type="button" class="person stale" onclick={() => activate(e.item)}>
+                  <span class="avatar" aria-hidden="true">{initialsOf(e.item.title)}</span>
+                  <span class="pname">{shortName(e.item.title)}</span><span class="visually-hidden">: {personLabel(e)}</span>
+                </button>
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      {:else}
+        <h2 id="reach-h" class="visually-hidden">People to reach</h2>
+        <p class="clear" data-testid="reach-clear"><span class="ok"><Glyph name="check" size={16} /></span>All relationships current</p>
+      {/if}
+    </section>
+
+    {#if attention.length}
+      <section class="zone" aria-labelledby="att-h">
+        <div class="zhead"><h2 id="att-h">Still open</h2><span class="badge warn"><span class="num">{attention.length}</span></span></div>
+        <ul class="rows">
+          {#each attention as i (i.id)}
+            <li class="row">
+              {#if i.source_app === 'shell'}
+                <input type="checkbox" id={`done-${i.id}`} checked={!isOpen(i)} onchange={() => toggle(i)} />
+                <label for={`done-${i.id}`}>{i.title}</label>
+              {:else}
+                <button type="button" class="link" onclick={() => activate(i)}>{i.title}</button>
+              {/if}
+              <span class="late num">{daysLate(i)} d</span>
+            </li>
+          {/each}
+        </ul>
+      </section>
+    {/if}
+  {/if}
+
+  <!-- Zone 3: Agenda -->
+  <section class="zone" aria-labelledby="agenda-h">
+    <div class="zhead">
+      <h2 id="agenda-h">Agenda</h2>
+      <button type="button" class="link" onclick={onQuickAdd}>Add</button>
+    </div>
+    {#if allDay.length}
+      <ul class="chips" aria-label="All day">
+        {#each allDay as i (i.id)}
+          <li>
+            <button type="button" class="chip kind-{i.kind}" class:done={!isOpen(i)} onclick={() => (checkable(i) ? toggle(i) : activate(i))}>
+              <span class="t">{i.title}</span><span class="src">{sourceName(i.source_app)}</span>
+            </button>
+          </li>
+        {/each}
+      </ul>
+    {/if}
+    <ol class="timeline" data-testid="timeline">
+      {#if hasTimed}
+        {#each plan.timeline as e, k (k)}
+          {#if e.type === 'now'}
+            <li class="nowline" aria-label={`Now, ${fmtClock(e.min)}`}><time class="num">{fmtClock(e.min)}</time><span class="needle" aria-hidden="true"></span></li>
+          {:else if e.type === 'free'}
+            <li class="free"><span class="freebar num">Free · {fmtDuration(e.endMin - e.startMin)}</span></li>
+          {:else}
+            <li class="item cat-{categoryOf(e.item)}" class:fyi={isFyi(e.item)} class:done={!isOpen(e.item)} data-testid={`agenda-${e.item.id}`}>
+              <time class="time num">{fmtClock(e.startMin)}</time>
+              <span class="bar" aria-hidden="true"></span>
+              <div class="body">
+                {#if checkable(e.item)}
+                  <input type="checkbox" id={`done-${e.item.id}`} checked={!isOpen(e.item)} onchange={() => toggle(e.item)} aria-label={`Done: ${e.item.title}`} />
+                {/if}
+                <button type="button" class="ititle" onclick={() => activate(e.item)}>
+                  <span class="t">{e.item.title}</span>
+                  <span class="meta num">{e.endMin > e.startMin ? `${fmtClock(e.startMin)}–${fmtClock(e.endMin)}` : fmtClock(e.startMin)} · {categoryOf(e.item) === 'you' ? sourceName(e.item.source_app) : catLabel(categoryOf(e.item))}</span>
+                </button>
+              </div>
+            </li>
+          {/if}
+        {/each}
+      {:else if open}
+        <li class="free open" data-testid="open-summary"><span class="freebar num">{fmtClock(open.startMin)}–{fmtClock(open.endMin)} · {fmtDuration(open.minutes)} open</span></li>
+      {/if}
+    </ol>
+  </section>
+
+  <!-- Zone 4: Apps dock with live metrics -->
+  <section class="zone" aria-labelledby="apps-heading">
+    <h2 id="apps-heading" class="visually-hidden">Apps</h2>
+    {#if apps.length === 0 && orphanGlances.length === 0 && !$health}
+      <p class="muted">No apps installed yet.</p>
+    {:else}
+      <ul class="dock">
+        {#each apps as { status, bundle } (status.appId)}
+          {@const m = metric(status.appId)}
+          <li>
+            <button type="button" class="tile dom-{domainOf(status.appId)}" data-testid={`tile-${status.appId}`} data-state={status.state} disabled={status.state === 'disabled'} onclick={() => onOpen(status.appId)}>
+              <span class="well" aria-hidden="true"><Glyph name={status.appId} /></span>
+              <span class="tname">{bundle!.manifest.name}</span>
+              <span class="tmetric num" class:alert={m.alert} data-testid={m.testid}>{m.text}</span>
+              {#if m.progress !== undefined && m.progress !== null}<span class="meter" aria-hidden="true"><i style:width={`${Math.round(m.progress * 100)}%`}></i></span>{/if}
+              {#if m.detail}<span class="tdetail">{m.detail}</span>{/if}
+            </button>
+          </li>
+        {/each}
+        {#each orphanGlances as g (g.id)}
+          {@const m = metric(g.app_id)}
+          <li>
+            <div class="tile dom-{domainOf(g.app_id)}">
+              <span class="well" aria-hidden="true"><Glyph name={g.app_id} /></span>
+              <span class="tname">{g.title}</span>
+              <span class="tmetric num" data-testid={m.testid}>{m.text}</span>
+              {#if m.detail}<span class="tdetail">{m.detail}</span>{/if}
+            </div>
+          </li>
+        {/each}
+        {#if $health}
+          <li>
+            <div class="tile dom-health">
+              <span class="well" aria-hidden="true"><Glyph name="activity" /></span>
+              <span class="tname">Activity</span>
+              <span class="tmetric num">{$health.steps === null ? '–' : $health.steps.toLocaleString()} steps</span>
+              <span class="tdetail">{$health.activeCalories === null ? 'Active calories not shared' : `${Math.round($health.activeCalories)} active kcal`}</span>
+            </div>
+          </li>
+        {/if}
+      </ul>
+    {/if}
+  </section>
+</div>
+
 <style>
-  .hero {
-    background: var(--color-accent);
-    color: var(--color-accent-text);
-    padding: var(--space-3) var(--space-4) var(--space-4);
-    border-radius: 0 0 var(--radius-xl) var(--radius-xl);
-  }
-  .hero-top {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-  }
-  .brand {
-    margin: 0;
-    font-size: var(--font-size-md);
-    font-weight: 700;
-    opacity: 0.9;
-  }
-  .greeting {
-    margin: var(--space-3) 0 0;
-    font-size: var(--font-size-xl);
-    font-weight: 700;
-  }
-  .date {
-    margin: 0 0 var(--space-3);
-    opacity: 0.9;
-  }
-  .sync {
+  .top {
     display: flex;
     align-items: center;
     gap: var(--space-2);
+    height: var(--header-height);
+    padding: 0 var(--space-4);
+    background: var(--color-bg);
+  }
+  .title {
+    flex: 1;
+    margin: 0;
+    font-size: var(--font-size-lg);
+    font-weight: var(--weight-bold);
+    letter-spacing: -0.01em;
+  }
+  .today-btn {
+    min-height: 32px;
+    padding: 0 var(--space-3);
+    border-radius: var(--radius-pill);
     font-size: var(--font-size-sm);
-    background: var(--color-surface);
-    color: var(--color-text);
-    border-radius: var(--radius-lg);
+    background: transparent;
+    color: var(--color-accent);
+    border-color: color-mix(in srgb, var(--color-accent) var(--badge-border), transparent);
+  }
+  .andon {
+    --hue: var(--color-danger);
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-height: 32px;
+    padding: 0 var(--space-3);
+    border-radius: var(--radius-pill);
+    font-size: var(--font-size-xs);
+    font-weight: var(--weight-semibold);
+    color: var(--hue);
+    background: color-mix(in srgb, var(--hue) var(--badge-fill), transparent);
+    border: 1px solid color-mix(in srgb, var(--hue) var(--badge-border), transparent);
+  }
+  .andon[hidden] {
+    display: none;
+  }
+  .andon[data-state='Offline'] {
+    --hue: var(--color-warning);
   }
   .dot {
-    width: var(--space-2);
-    height: var(--space-2);
+    width: 6px;
+    height: 6px;
     border-radius: 50%;
-    background: var(--color-text-muted);
+    background: currentColor;
   }
-  .sync[data-state='Synced'] .dot {
-    background: var(--color-success);
-  }
-  .sync[data-state='Pending'] .dot {
-    background: var(--color-warning);
-  }
-  .sync[data-state='Error'] .dot {
-    background: var(--color-danger);
-  }
+
   .week {
+    padding: 0 var(--space-3) var(--space-2);
+    border-bottom: 1px solid var(--color-border);
+  }
+  .week ol {
     list-style: none;
     margin: 0;
     padding: 0;
     display: grid;
     grid-template-columns: repeat(7, 1fr);
-    gap: var(--space-1);
+    gap: 2px;
   }
   .wday {
     width: 100%;
@@ -377,172 +444,276 @@
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 2px;
+    gap: 1px;
     background: transparent;
-    color: var(--color-accent-text);
-    border: 1px solid transparent;
+    border: 0;
     border-radius: var(--radius-md);
+    color: var(--color-text-muted);
+  }
+  .wday.today {
+    color: var(--color-accent);
   }
   .wday[aria-pressed='true'] {
-    background: var(--color-surface);
-    color: var(--color-text);
-  }
-  .wday.today .dn {
-    text-decoration: underline;
-    text-underline-offset: 3px;
+    background: var(--color-accent-fill);
+    color: var(--color-accent-text);
   }
   .wd {
-    font-size: var(--font-size-sm);
-    opacity: 0.85;
+    font-size: var(--font-size-xs);
+    font-weight: var(--weight-medium);
   }
   .dn {
-    font-weight: 700;
+    font-size: var(--font-size-lg);
+    font-weight: var(--weight-semibold);
+    color: inherit;
+  }
+  .wday:not(.today):not([aria-pressed='true']) .dn {
+    color: var(--color-text);
   }
   .dots {
     display: flex;
     gap: 2px;
-    min-height: 6px;
+    min-height: 4px;
   }
   .dots i {
-    width: 5px;
-    height: 5px;
+    width: 4px;
+    height: 4px;
     border-radius: 50%;
     background: currentColor;
-    opacity: 0.8;
+    opacity: 0.7;
+  }
+
+  .zones {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-5);
+    padding: var(--space-4) var(--space-4) var(--space-8);
   }
   .card {
     background: var(--color-surface);
+    border: 1px solid var(--color-border);
     border-radius: var(--radius-lg);
-    box-shadow: var(--shadow-card);
   }
   .now {
-    margin: calc(-1 * var(--space-2)) var(--space-4) 0;
     padding: var(--space-4);
-    position: relative;
   }
   .eyebrow {
     margin: 0;
-    font-size: var(--font-size-sm);
-    font-weight: 700;
-    color: var(--color-accent);
+    font-size: var(--font-size-xs);
+    font-weight: var(--weight-bold);
     text-transform: uppercase;
-    letter-spacing: 0.04em;
+    letter-spacing: 0.06em;
+    color: var(--color-text-muted);
   }
-  .big {
-    margin: var(--space-1) 0 var(--space-2);
-    font-size: var(--font-size-lg);
-    font-weight: 700;
+  .eyebrow.health {
+    color: var(--color-domain-health);
   }
+  .eyebrow.accent {
+    color: var(--color-accent);
+  }
+  .hero {
+    margin: var(--space-1) 0 0;
+    font-size: var(--font-size-xl);
+    font-weight: var(--weight-semibold);
+    line-height: 1.25;
+  }
+  .hero-sub {
+    font-weight: var(--weight-medium);
+    color: var(--color-text-muted);
+  }
+  .sub,
   .next {
-    margin: var(--space-3) 0 0;
+    margin: var(--space-2) 0 0;
+    color: var(--color-text-muted);
+  }
+  .next strong {
+    color: var(--color-text);
+    font-weight: var(--weight-semibold);
+  }
+  .actions {
+    display: flex;
+    gap: var(--space-2);
+    margin-top: var(--space-3);
+  }
+  .actions .primary {
+    flex: 1;
+  }
+  .ghost {
+    background: transparent;
+    color: var(--color-accent);
   }
   .muted {
     color: var(--color-text-muted);
-    margin: var(--space-1) 0 0;
-  }
-  .small {
-    font-size: var(--font-size-sm);
+    margin: 0;
   }
   .banner {
-    margin: var(--space-4);
+    margin: 0;
     padding: var(--space-3);
-    border-radius: var(--radius-sm);
-    background: var(--color-surface-raised);
+    border-radius: var(--radius-md);
+    background: color-mix(in srgb, var(--color-warning) var(--badge-fill), transparent);
+    border: 1px solid color-mix(in srgb, var(--color-warning) var(--badge-border), transparent);
     color: var(--color-warning);
   }
-  .section {
-    padding: var(--space-4) var(--space-4) 0;
+
+  .zhead {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    margin-bottom: var(--space-3);
+  }
+  .zhead h2 {
+    flex: 1;
   }
   h2 {
-    font-size: var(--font-size-md);
-    margin: 0 0 var(--space-3);
+    margin: 0;
+    font-size: var(--font-size-sm);
+    font-weight: var(--weight-semibold);
+    color: var(--color-text-muted);
+    letter-spacing: 0.01em;
   }
-  .sechead {
-    display: flex;
-    justify-content: space-between;
-    align-items: baseline;
+  .badge.contacts {
+    --hue: var(--color-domain-contacts);
+  }
+  .badge.warn {
+    --hue: var(--color-warning);
   }
   .link {
-    min-height: auto;
-    padding: 0;
+    min-height: 32px;
+    padding: 0 var(--space-2);
     border: 0;
     background: none;
     color: var(--color-accent);
-    text-decoration: underline;
+    font-weight: var(--weight-semibold);
   }
-  .people,
-  .glances,
-  .approw,
-  .chips,
-  .list {
+
+  /* People strip: the only sideways scroller (spec §7.1), clear of the back-gesture edges. */
+  .strip {
     list-style: none;
-    margin: 0;
-    padding: 0;
-  }
-  .people,
-  .glances,
-  .approw {
+    margin: 0 calc(-1 * var(--space-4));
+    padding: 0 var(--edge-dead-zone) var(--space-1);
     display: flex;
-    gap: var(--space-3);
+    gap: var(--space-2);
+    width: calc(100% + 2 * var(--space-4));
     overflow-x: auto;
-    padding-bottom: var(--space-2);
+    overscroll-behavior-x: contain;
+    scroll-padding-inline: var(--edge-dead-zone);
+    scrollbar-width: none;
+  }
+  .strip[hidden] {
+    display: none;
   }
   .person {
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: var(--space-1);
-    width: calc(var(--tile-size) - var(--space-2));
-    height: auto;
-    padding: var(--space-2) var(--space-1);
+    gap: var(--space-2);
+    width: 76px;
+    padding: var(--space-3) var(--space-1);
     background: var(--color-surface);
-    border: 0;
+    border: 1px solid var(--color-border);
     border-radius: var(--radius-md);
-    box-shadow: var(--shadow-card);
   }
   .avatar {
     display: grid;
     place-items: center;
-    width: var(--tap-target);
-    height: var(--tap-target);
+    width: 40px;
+    height: 40px;
     border-radius: 50%;
-    background: var(--color-kind-date-soft);
-    color: var(--color-kind-date);
-    font-weight: 700;
+    font-size: var(--font-size-sm);
+    font-weight: var(--weight-bold);
+    color: var(--color-domain-contacts);
+    background: color-mix(in srgb, var(--color-domain-contacts) var(--badge-fill), transparent);
+    box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--color-domain-contacts) 55%, transparent);
+  }
+  .person.fresh .avatar {
+    box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--color-domain-contacts) var(--badge-border), transparent);
+  }
+  .person.stale .avatar {
+    color: var(--color-text-muted);
+    background: var(--color-surface-raised);
+    box-shadow: none;
   }
   .pname {
-    font-size: var(--font-size-sm);
-    text-align: center;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    font-size: var(--font-size-xs);
+    font-weight: var(--weight-medium);
     white-space: nowrap;
-    max-width: 100%;
   }
-  .late {
+  .pile {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    width: 100%;
+    margin-top: var(--space-2);
+    padding: 0 var(--space-3);
+    background: transparent;
     font-size: var(--font-size-sm);
-    color: var(--color-danger);
-    font-weight: 600;
+    color: var(--color-text);
+    text-align: left;
+  }
+  .pile-hint {
+    flex: 1;
+    font-size: var(--font-size-xs);
+    color: var(--color-text-muted);
+    font-weight: 400;
+  }
+  .chev {
+    display: inline-flex;
+    color: var(--color-text-muted);
+    transition: transform var(--motion-duration) var(--motion-ease);
+  }
+  .chev.open {
+    transform: rotate(90deg);
+  }
+  .pile + .strip {
+    margin-top: var(--space-2);
+  }
+  .clear {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    margin: 0;
+    font-size: var(--font-size-sm);
+    color: var(--color-text-muted);
+  }
+  .ok {
+    display: inline-flex;
+    color: var(--color-domain-health);
+  }
+
+  .rows,
+  .chips,
+  .dock,
+  .timeline {
+    list-style: none;
+    margin: 0;
+    padding: 0;
   }
   .row {
     display: flex;
     align-items: center;
     gap: var(--space-3);
-    padding: var(--space-2) var(--space-3);
-    margin-bottom: var(--space-2);
-    background: var(--color-surface);
-    border-radius: var(--radius-md);
-    box-shadow: var(--shadow-card);
+    min-height: var(--tap-target);
+    padding: 0 var(--space-3);
+    border-bottom: 1px solid var(--color-border);
   }
   .row label,
   .row .link {
     flex: 1;
     text-align: left;
+    color: var(--color-text);
+    font-weight: var(--weight-medium);
   }
   .row input,
   .body input {
-    width: var(--space-6);
-    min-height: var(--space-6);
+    width: 20px;
+    min-height: 20px;
+    accent-color: var(--color-accent-fill);
   }
+  .late {
+    font-size: var(--font-size-xs);
+    color: var(--color-danger);
+    font-weight: var(--weight-semibold);
+  }
+
   .chips {
     display: flex;
     flex-wrap: wrap;
@@ -550,58 +721,87 @@
     margin-bottom: var(--space-3);
   }
   .chip {
-    min-height: var(--tap-target);
-    border-radius: var(--radius-lg);
-    border: 0;
+    --hue: var(--kind, var(--color-text-muted));
+    min-height: 40px;
     display: flex;
     gap: var(--space-2);
     align-items: center;
+    padding: 0 var(--space-3);
+    border-radius: var(--radius-pill);
+    background: color-mix(in srgb, var(--hue) var(--badge-fill), transparent);
+    border: 1px solid color-mix(in srgb, var(--hue) var(--badge-border), transparent);
+    font-size: var(--font-size-sm);
   }
-  .chip.done {
+  .chip .t {
+    color: var(--color-text);
+  }
+  .chip.done .t {
     text-decoration: line-through;
-    opacity: 0.7;
+    color: var(--color-text-muted);
   }
   .src {
-    font-size: var(--font-size-sm);
+    font-size: var(--font-size-xs);
     color: var(--color-text-muted);
   }
+
+  /* Agenda rows: [tabular time] | [3px bar] | [title + source] (spec §4.4). */
   .timeline {
-    list-style: none;
-    margin: 0;
-    padding: 0;
     display: flex;
     flex-direction: column;
-    gap: var(--space-2);
   }
-  .timeline li {
+  .item {
     display: grid;
-    grid-template-columns: 3.25rem 1fr;
-    align-items: center;
-    gap: var(--space-2);
+    grid-template-columns: 3rem 3px 1fr;
+    align-items: stretch;
+    gap: var(--space-3);
+    min-height: 56px;
   }
   .time {
-    font-variant-numeric: tabular-nums;
+    align-self: center;
     font-size: var(--font-size-sm);
     color: var(--color-text-muted);
   }
-  .item .body {
+  /* Channel 1 (spec §3.1): category colour; solid for hard commitments, dashed for FYI. */
+  .bar {
+    border-radius: 2px;
+    margin: var(--space-2) 0;
+    background: var(--cat, var(--color-cat-you));
+  }
+  .item.fyi .bar {
+    width: 2px;
+    background: repeating-linear-gradient(to bottom, var(--cat) 0 4px, transparent 4px 7px);
+  }
+  .item.fyi .t {
+    color: color-mix(in srgb, var(--color-text) 75%, var(--color-bg));
+  }
+  .cat-you {
+    --cat: var(--color-cat-you);
+  }
+  .cat-partner {
+    --cat: var(--color-cat-partner);
+  }
+  .cat-kid1 {
+    --cat: var(--color-cat-kid1);
+  }
+  .cat-kid2 {
+    --cat: var(--color-cat-kid2);
+  }
+  .cat-family {
+    --cat: var(--color-cat-family);
+  }
+  .cat-fyi {
+    --cat: var(--color-cat-fyi);
+  }
+  .body {
     display: flex;
     align-items: center;
     gap: var(--space-2);
-    padding: var(--space-2) var(--space-3);
-    background: var(--color-surface);
-    border-radius: var(--radius-md);
-    border-left: 4px solid var(--kind, var(--color-border));
-    box-shadow: var(--shadow-card);
+    border-bottom: 1px solid var(--color-border);
   }
-  .item.done .t {
-    text-decoration: line-through;
-    color: var(--color-text-muted);
-  }
-  .title {
+  .ititle {
     flex: 1;
     min-height: var(--tap-target);
-    padding: 0;
+    padding: var(--space-2) 0;
     border: 0;
     background: none;
     display: flex;
@@ -609,31 +809,56 @@
     align-items: flex-start;
     justify-content: center;
     text-align: left;
+    border-radius: 0;
   }
-  .t {
-    font-weight: 600;
+  .ititle .t {
+    font-weight: var(--weight-medium);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
   }
-  .meta {
-    font-size: var(--font-size-sm);
+  .item.done .t {
+    text-decoration: line-through;
     color: var(--color-text-muted);
   }
-  .freebox {
-    padding: var(--space-2) var(--space-3);
-    border: 1px dashed var(--color-accent);
-    border-radius: var(--radius-md);
-    color: var(--color-accent);
-    background: var(--color-accent-soft);
-    font-size: var(--font-size-sm);
-    font-weight: 600;
+  .meta {
+    font-size: var(--font-size-xs);
+    color: var(--color-text-muted);
   }
-  .nowline span {
-    grid-column: 1 / -1;
+  .free {
+    padding: var(--space-1) 0 var(--space-1) calc(3rem + 3px + 2 * var(--space-3));
+  }
+  .free.open {
+    padding-left: 0;
+  }
+  .freebar {
     display: block;
-    border-top: 2px solid var(--color-now);
-    color: var(--color-now);
+    padding: var(--space-2) var(--space-3);
+    border-radius: var(--radius-md);
+    border: 1px dashed color-mix(in srgb, var(--color-domain-health) 45%, transparent);
+    background: color-mix(in srgb, var(--color-domain-health) 8%, transparent);
+    color: var(--color-domain-health);
     font-size: var(--font-size-sm);
-    font-weight: 700;
-    padding-top: 2px;
+    font-weight: var(--weight-semibold);
+  }
+  .nowline {
+    display: grid;
+    grid-template-columns: 3rem 1fr;
+    align-items: center;
+    gap: var(--space-3);
+    min-height: 24px;
+  }
+  .nowline time {
+    font-size: var(--font-size-xs);
+    font-weight: var(--weight-bold);
+    color: var(--color-now);
+  }
+  .needle {
+    height: 2px;
+    border-radius: 1px;
+    background: var(--color-now);
   }
   .kind-event {
     --kind: var(--color-kind-event);
@@ -650,100 +875,83 @@
   .kind-reminder {
     --kind: var(--color-kind-reminder);
   }
-  .chip.kind-event {
-    background: var(--color-kind-event-soft);
+
+  /* Live dock: [glyph well + name] → [one live metric] (spec Seiketsu). */
+  .dock {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-2);
   }
-  .chip.kind-task {
-    background: var(--color-kind-task-soft);
-  }
-  .chip.kind-date {
-    background: var(--color-kind-date-soft);
-  }
-  .chip.kind-reminder {
-    background: var(--color-kind-reminder-soft);
-  }
-  .chip.kind-focus {
-    background: var(--color-kind-focus-soft);
-  }
-  .glance {
-    min-width: 11rem;
-  }
-  .gbtn {
+  .tile {
+    --hue: var(--color-accent);
     width: 100%;
     height: 100%;
+    min-height: 96px;
     padding: var(--space-3);
-    border: 0;
-    background: none;
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: var(--space-1);
+    display: grid;
+    grid-template-columns: auto 1fr;
+    grid-template-areas: 'well name' 'metric metric' 'meter meter' 'detail detail';
+    align-content: start;
+    column-gap: var(--space-2);
+    row-gap: var(--space-1);
     text-align: left;
-  }
-  .gtitle {
-    font-size: var(--font-size-sm);
-    color: var(--color-text-muted);
-    font-weight: 600;
-  }
-  .gvalue {
-    font-size: var(--font-size-xl);
-    font-weight: 700;
-  }
-  .gvalue small {
-    font-size: var(--font-size-sm);
+    background: var(--color-surface);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-lg);
     font-weight: 400;
-    color: var(--color-text-muted);
   }
-  .bar {
-    width: 100%;
-    height: var(--space-2);
-    border-radius: var(--space-1);
+  .tile.dom-contacts {
+    --hue: var(--color-domain-contacts);
+  }
+  .tile.dom-health {
+    --hue: var(--color-domain-health);
+  }
+  .tile.dom-news {
+    --hue: var(--color-domain-news);
+  }
+  .well {
+    grid-area: well;
+    display: grid;
+    place-items: center;
+    width: 32px;
+    height: 32px;
+    border-radius: var(--radius-sm);
+    color: var(--hue);
+    background: color-mix(in srgb, var(--hue) var(--badge-fill), transparent);
+  }
+  .tname {
+    grid-area: name;
+    align-self: center;
+    font-size: var(--font-size-sm);
+    font-weight: var(--weight-semibold);
+    white-space: nowrap;
+    overflow: hidden;
+  }
+  .tmetric {
+    grid-area: metric;
+    margin-top: var(--space-2);
+    font-size: var(--font-size-lg);
+    font-weight: var(--weight-semibold);
+    color: var(--color-text);
+  }
+  .tmetric.alert {
+    color: var(--hue);
+  }
+  .meter {
+    grid-area: meter;
+    height: 4px;
+    border-radius: 2px;
     background: var(--color-surface-raised);
     overflow: hidden;
   }
-  .bar i {
+  .meter i {
     display: block;
     height: 100%;
-    background: var(--color-accent);
+    background: var(--hue);
   }
-  .tile {
-    width: var(--tile-size);
-    height: auto;
-    padding: var(--space-2) var(--space-1);
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: var(--space-1);
-    border: 0;
-    background: none;
-  }
-  .icon {
-    display: grid;
-    place-items: center;
-    width: var(--tap-target);
-    height: var(--tap-target);
-    border-radius: var(--radius-md);
-    background: var(--color-accent);
-    color: var(--color-accent-text);
-    font-size: var(--font-size-lg);
-    font-weight: 700;
-  }
-  .name {
-    font-size: var(--font-size-sm);
-  }
-  .tools {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--space-2);
-    padding-bottom: var(--space-6);
-  }
-  .tools button {
-    font-size: var(--font-size-sm);
-  }
-  @media (prefers-reduced-motion: no-preference) {
-    .wday,
-    .item .body {
-      transition: background var(--motion-duration);
-    }
+  .tdetail {
+    grid-area: detail;
+    font-size: var(--font-size-xs);
+    color: var(--color-text-muted);
   }
 </style>

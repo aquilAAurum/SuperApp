@@ -9,7 +9,7 @@ import type { HealthPort } from '../bridge/device-handlers.ts';
 import type { Logger } from '../core/logger.ts';
 import type { SyncEngine } from '../sync/engine.ts';
 import { writable, type Writable } from '../ui/store.ts';
-import { fmtClock, isOpen, ymd, type AgendaItem, type AgendaKind, type Glance } from './agenda.ts';
+import { fmtClock, isOpen, ymd, type AgendaCategory, type AgendaItem, type AgendaKind, type Commitment, type Glance } from './agenda.ts';
 
 export const PREF_TODAY_HEALTH = 'today.health';
 
@@ -26,6 +26,9 @@ export interface QuickAddInput {
   timeMin: number | null;
   durationMin: number;
   notes?: string;
+  /** ADR-013 #1; defaults to `you` / `hard`. */
+  category?: AgendaCategory;
+  commitment?: Commitment;
 }
 
 export interface TodayDeps {
@@ -94,8 +97,10 @@ export class TodayService {
       priority: 0,
       source_app: 'shell',
       notes: (input.notes ?? '').slice(0, 2000),
+      category: input.category ?? 'you',
+      commitment: input.commitment ?? 'hard',
     });
-    this.deps.logger.info('today.item_added', { kind: input.kind, timed });
+    this.deps.logger.info('today.item_added', { kind: input.kind, timed, category: input.category ?? 'you' });
   }
 
   /** Protect a focus window: a "Focus" block from its start to its end, today. */

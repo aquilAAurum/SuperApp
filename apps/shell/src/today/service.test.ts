@@ -46,7 +46,12 @@ describe('TodayService', () => {
     await today.reload();
     const items = today.items.get();
     expect(items.find((i) => i.title === 'Dentist')).toMatchObject({ kind: 'event', start: '2026-11-30T09:30', end: '2026-11-30T10:15', all_day: false, source_app: 'shell', status: 'open' });
-    expect(items.find((i) => i.title === 'Pay rent')).toMatchObject({ start: '2026-11-28', all_day: true, end: '' });
+    expect(items.find((i) => i.title === 'Pay rent')).toMatchObject({ start: '2026-11-28', all_day: true, end: '', category: 'you', commitment: 'hard' });
+    await today.quickAdd({ title: 'Soccer practice', kind: 'event', day: '2026-11-30', timeMin: 16 * 60 + 30, durationMin: 90, category: 'kid1' });
+    await today.quickAdd({ title: 'Town fair', kind: 'event', day: '2026-11-30', timeMin: 10 * 60, durationMin: 120, category: 'family', commitment: 'fyi' });
+    await today.reload();
+    expect(today.items.get().find((i) => i.title === 'Soccer practice')).toMatchObject({ category: 'kid1', commitment: 'hard' });
+    expect(today.items.get().find((i) => i.title === 'Town fair')).toMatchObject({ category: 'family', commitment: 'fyi' });
     await expect(today.quickAdd({ title: '  ', kind: 'task', day: '2026-11-28', timeMin: null, durationMin: 0 })).rejects.toThrow('title');
   });
 

@@ -119,7 +119,7 @@
     gap: var(--space-2);
     height: var(--header-height);
     padding: 0 var(--space-2);
-    background: var(--color-surface);
+    background: var(--color-bg);
     border-bottom: 1px solid var(--color-border);
   }
   h1 {

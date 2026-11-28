@@ -8,7 +8,8 @@ const lib = require('../../pb_hooks/lib/agenda-core.js') as {
   nextOccurrence(kd: Record<string, unknown>, today: Date): Date | null;
   keyDateItem(kd: Record<string, unknown>, person: { id: string; display_name: string } | null, today: Date): Record<string, unknown> | null;
   reachOutItem(row: Record<string, unknown> | null): Record<string, unknown> | null;
-  reachRow(person: Record<string, unknown>, lastInteraction: string, ghost: boolean): Record<string, unknown>;
+  reachRow(person: Record<string, unknown>, lastInteraction: string, ghost: boolean, neverTouchedSince?: string): Record<string, unknown>;
+  NEVER_TOUCHED_NOTE: string;
   eatwellGlance(date: string, entries: unknown[], water: unknown[], settings: unknown): Record<string, unknown>;
   projectedId(hash: (s: string) => string, owner: string, key: string): string;
 };
@@ -48,6 +49,20 @@ describe('reach-out → core_agenda', () => {
     expect(lib.reachRow({ ...p, next_touch: '2026-12-01' }, '2026-11-10', false).due_on).toBe('2026-12-01');
     expect(lib.reachRow({ ...p, cadence_days: 0 }, '', false).due_on).toBeNull();
     expect(lib.reachRow({ ...p, last_touch: '' }, '', true)).toMatchObject({ due_on: null, is_ghost: true });
+  });
+
+  it('treats a contact with no logged touch as overdue from the day it entered the queue (ADR-012 #8)', () => {
+    const fresh = { id: 'p2', display_name: 'Joey Li', next_touch: '', last_touch: '', cadence_days: 30 };
+    const row = lib.reachRow(fresh, '', false, '2026-11-28');
+    expect(row).toMatchObject({ due_on: '2026-11-28', never_touched: true });
+    expect(lib.reachOutItem(row)).toMatchObject({ start: '2026-11-28', notes: lib.NEVER_TOUCHED_NOTE });
+    // A later run passes the preserved first day, so the clock does not restart.
+    expect(lib.reachRow(fresh, '', false, '2026-11-20').due_on).toBe('2026-11-20');
+    // Any logged touch ends the never-touched state.
+    expect(lib.reachRow(fresh, '2026-11-25', false, '2026-11-20')).toMatchObject({ due_on: '2026-12-25', never_touched: false });
+    expect(lib.reachOutItem(lib.reachRow(fresh, '2026-11-25', false, '2026-11-20'))).toMatchObject({ notes: '' });
+    // Ghosts are never projected.
+    expect(lib.reachOutItem(lib.reachRow(fresh, '', true, '2026-11-28'))).toBeNull();
   });
 
   it('removes the item when there is no due date or the person is a ghost', () => {

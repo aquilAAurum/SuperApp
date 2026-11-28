@@ -6,7 +6,9 @@
 
 Each release ends with a debug APK on the Pixel, green CI (unit, E2E + axe, PocketBase integration) and an on-device check.
 
-## R1 "Clean field" (about 1–2 sprints)
+## R1 "Clean field" (about 1–2 sprints): built 2026-11-28
+
+Preview (dark Today, Stale opened, Week with filters, Quick add, light Today): [R1_Clean_Field_Preview.png](R1_Clean_Field_Preview.png).
 
 | Item | Ref |
 | :-- | :-- |
@@ -19,7 +21,7 @@ Each release ends with a debug APK on the Pixel, green CI (unit, E2E + axe, Pock
 | Hello removed from launcher/dock/published set; kept as test fixture | ADR-012 #6 |
 | Category + commitment fields; quick-add tags; filter chips on Week | ADR-013 #1 |
 | Viewport containment, 48 dp targets, 130% font scale, Reduce motion | Spec §7.1, §9 |
-| Cold-start measurement on device (baseline for R3) | I-9 |
+| Cold-start measurement on device (baseline for R3) | I-9 (not done: needs the Pixel; runs with the R1 APK check) |
 
 **Exit:** a time-to-exit walkthrough on the Pixel (unlock → clear one exception → lock) under 15 s, and no horizontal overflow at 360 px.
 
@@ -45,6 +47,14 @@ Each release ends with a debug APK on the Pixel, green CI (unit, E2E + axe, Pock
 ## Later (separate ADRs)
 
 Two-way calendar publishing (ADR-013 #3), travel/traffic and Navigate, home/lock-screen widgets, status-bar chip, on-device LLM parsing, FCM push.
+
+## Build notes (R1)
+
+- **Tokens v2.0.0:** dark-first. "System" still follows the phone's setting, and the light theme uses the same roles. Light-theme contacts amber was darkened to `#92400e` after the axe check failed on `#b45309` badges.
+- **Hello:** deprecated subapps are hidden from Today and Apps (`src/host/deprecated.ts`) and opened from Settings → Diagnostics → Bridge test apps. The bridge E2E tests use that path.
+- **Andon:** the sync indicator on Today renders only for Offline and Error. Synced and Pending stay hidden, and Sync centre is reached from Settings → System.
+- **Live tiles:** EatWell shows "N kcal left" from its glance, Contacts shows "N due" from the reach piles, and any server glance from an app not installed here (Weather, News) gets its own tile.
+- **Not in R1:** the swipe gestures and the Hello banner (R2 / deprecated), and the 2-line clamp on chips (titles are short).
 
 ## Retrospective
 

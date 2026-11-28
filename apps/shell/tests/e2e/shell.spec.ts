@@ -1,16 +1,17 @@
 import AxeBuilder from '@axe-core/playwright';
 import type { Page } from '@playwright/test';
-import { SERVER, expect, signIn, test } from './fixtures.ts';
+import { SERVER, expect, launchHello, signIn, test } from './fixtures.ts';
 
 const helloFrame = (page: Page) => page.frameLocator('iframe[data-app-id="hello"]');
 
 async function openHello(page: Page) {
-  await page.getByTestId('tile-hello').click();
+  await launchHello(page);
   await expect(helloFrame(page).locator('#status[data-connected="true"]')).toBeVisible();
 }
 
 async function openDiagnostics(page: Page) {
   await page.getByRole('button', { name: 'Back to launcher' }).click();
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
   await page.getByRole('button', { name: 'Diagnostics' }).click();
 }
 
@@ -114,7 +115,7 @@ test.describe('M2 acceptance', () => {
   test('app.close destroys the iframe and returns to the launcher', async ({ page }) => {
     await openHello(page);
     await helloFrame(page).getByRole('button', { name: 'Close app' }).click();
-    await expect(page.getByTestId('tile-hello')).toBeVisible();
+    await expect(page.getByTestId('tile-contacts')).toBeVisible();
     await expect(page.locator('iframe[data-app-id]')).toHaveCount(0);
   });
 
@@ -122,19 +123,21 @@ test.describe('M2 acceptance', () => {
     await page.getByRole('button', { name: 'Settings' }).click();
     await page.getByLabel(/safe mode/i).check();
     await page.getByRole('button', { name: 'Back to launcher' }).click();
-    await expect(page.getByTestId('tile-hello')).toBeDisabled();
+    await expect(page.getByTestId('tile-contacts')).toBeDisabled();
     await page.getByRole('button', { name: 'Settings' }).click();
     await page.getByLabel(/safe mode/i).uncheck();
     await page.getByRole('button', { name: 'Back to launcher' }).click();
-    await expect(page.getByTestId('tile-hello')).toBeEnabled();
+    await expect(page.getByTestId('tile-contacts')).toBeEnabled();
   });
 
   test('shell screens meet WCAG 2.1 AA (axe-core)', async ({ page }) => {
     await expectNoAxeViolations(page);
+    await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    await expectNoAxeViolations(page);
     await page.getByRole('button', { name: 'Diagnostics' }).click();
     await expectNoAxeViolations(page);
     await page.getByRole('button', { name: 'Back to launcher' }).click();
-    await page.getByRole('button', { name: 'Settings' }).click();
+    await page.getByRole('button', { name: 'Apps', exact: true }).click();
     await expectNoAxeViolations(page);
   });
 });
