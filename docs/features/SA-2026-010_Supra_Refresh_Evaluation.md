@@ -1,7 +1,7 @@
 # Feature Name: Supra refresh (evaluation of the UI & Architecture Redesign Specification)
 
 - **Feature ID:** SA-2026-010
-- **Version:** 0.2   · **Status:** Approved   · **Date:** 2026-11-28
+- **Version:** 0.3   · **Status:** Approved   · **Date:** 2026-11-28
 - **Owner(s):** Qz (product), Jane (design), Russ (shell/server), Priya (security)   · **T-Shirt Size:** XL (whole spec) / M (Option A)
 - **Source:** *Supra Super App: UI & Architecture Redesign Specification* (11 pages, Nick, 2026-11-28)
 - **Sequencing:** starts after the current Contacts, Weather and EatWell work is completed
@@ -163,7 +163,7 @@ Contrast was computed for the proposed palette (WCAG 2.1, normal text needs 4.5:
 | 5 | Conflicts with accepted ADRs (I-10, I-13, I-4) | **No change to accepted decisions.** Keep ADR-004 conflict handling (no blanket LWW) and drop phone-to-phone DB transfer. The one change is the narrow shell "log touch" capability, recorded as an ADR-011 amendment in ADR-012. |
 | 6 | Contrast fixes (I-17) | **Approved.** Filled controls use `#2563EB` with white text, and violet text uses about `#A78BFA`. Tokens v2.0.0 replace the green `#1f7a43`. |
 | 7 | Option | **Option B**, in three releases (plan: `docs/sprints/refresh/Refresh_Plan.md`). |
-| – | Contacts with no logged touch (I-7) | Still open: overdue or "not yet scheduled". It is needed before R1's People to reach header. |
+| 8 | Contacts with no logged touch (I-7) | **Overdue.** They start in an **Aging** pile. Anything overdue for more than 7 days moves to a **Stale** pile. Rule in ADR-012 #8. |
 
 ## 7. Sequencing
 
@@ -175,4 +175,5 @@ R3 overlaps M4 (permissions and notifications) and should be planned together wi
 
 ## Appendix: Change Log
 - 0.1 (2026-11-28): first evaluation of the redesign spec against `main` at db8030e.
+- 0.3 (2026-11-28): never-touched contacts are overdue; Aging and Stale piles (ADR-012 #8).
 - 0.2 (2026-11-28): Nick's decisions recorded; Option B approved; Hello deprecated; ADR-012 and ADR-013 drafted.

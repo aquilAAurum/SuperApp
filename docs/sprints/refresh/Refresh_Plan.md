@@ -14,7 +14,7 @@ Each release ends with a debug APK on the Pixel, green CI (unit, E2E + axe, Pock
 | Compact header; sync indicator only on fault; slim week strip | ADR-012 #1 |
 | Four zones; Sync centre + Diagnostics moved to Settings | ADR-012 #1 |
 | Open hours collapsed to one bar (`08:45–21:00 · 12 h 15 min open`); "Block 2h focus" split chip | Spec §4.2, §4.4 |
-| People to reach: one header, "First L." names, oldest first, collapse state | ADR-012 #1, I-7 |
+| People to reach: Aging pile (≤ 7 days overdue, incl. never-touched) and collapsed Stale pile (> 7 days); "First L." names, oldest first, collapse state | ADR-012 #1, #8 |
 | Live tiles from glances (EatWell, Contacts N due) | ADR-012 #7 |
 | Hello removed from launcher/dock/published set; kept as test fixture | ADR-012 #6 |
 | Category + commitment fields; quick-add tags; filter chips on Week | ADR-013 #1 |
