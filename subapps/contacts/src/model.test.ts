@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { addDays, alumniOf, buildModel, cardView, consolidatedLinks, sharedWork, dueList, emptyRaw, graphData, healthOf, linkGroups, nextScheduled, search, sharedContext, touchWrites, upcomingDates, validatePersonEdit, type Raw } from './model.ts';
+import { addDays, alumniOf, buildModel, cadenceLabel, cardView, consolidatedLinks, sharedWork, dueList, emptyRaw, graphData, healthOf, linkGroups, nextScheduled, search, sharedContext, touchWrites, upcomingDates, validatePersonEdit, type Raw } from './model.ts';
 
 // Fictional people and organisations only (Supra---Contacts AGENTS.md rule 5).
 const id = (s: string) => s.padEnd(15, '0').slice(0, 15);
@@ -240,5 +240,11 @@ describe('cards v0.2', () => {
     const m = buildModel(v2(), TODAY);
     const pia = sharedWork(m, PLANT);
     expect(pia.map((s) => [s.entity.title, s.via])).toEqual([['Ava Torres', ['Bimbo Bakeries']]]); // not via Lakeside, not via the role
+  });
+});
+
+describe('cadence presets', () => {
+  it('labels presets and custom values', () => {
+    expect([cadenceLabel(0), cadenceLabel(null), cadenceLabel(14), cadenceLabel(90), cadenceLabel(365), cadenceLabel(45)]).toEqual(['Off', 'Off', '2 weeks', 'Quarterly', 'Yearly', 'Every 45 days']);
   });
 });

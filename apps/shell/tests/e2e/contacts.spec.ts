@@ -186,4 +186,25 @@ test.describe('Contacts subapp', () => {
     await expect(f.getByTestId('card-timeline')).toContainText('Met at the plant');
     await expect.poll(() => server.ops.liveRecords('contacts_interactions').map((r) => r.entity), { timeout: 15_000 }).toEqual([id('ghost')]);
   });
+
+  test('cadence is one tap on the card, for contacts and for linked names without a record', async ({ page, server }) => {
+    server.ops.records.set(`contacts_entities/${id('gwen')}`, { id: id('gwen'), owner: 'user00000000001', deleted: false, version: 1, updated: new Date(1_690_000_301_000).toISOString(), kind: 'person', title: 'Gwen Linked', is_ghost: true } as never);
+    await page.getByTestId('tile-contacts').click();
+    const f = contacts(page);
+    await expect(f.locator('#main[data-loaded="true"][data-entities="4"]')).toBeAttached({ timeout: 10_000 });
+    await f.getByRole('button', { name: 'People' }).click();
+    await f.getByTestId('search-results').getByRole('button', { name: /Ben Okafor/ }).click();
+    const cadence = f.getByTestId('cadence');
+    await expect(cadence.getByRole('button', { name: 'Quarterly' })).toHaveAttribute('aria-pressed', 'true'); // seeded at 90 days
+    await cadence.getByRole('button', { name: 'Monthly' }).click();
+    await expect(f.getByTestId('card-details')).toContainText('Monthly (every 30 days)');
+    await expect(cadence.getByRole('button', { name: 'Monthly' })).toHaveAttribute('aria-pressed', 'true');
+    await expect.poll(() => server.ops.liveRecords('contacts_people').find((p) => p.id === id('pben'))?.cadence_days, { timeout: 15_000 }).toBe(30);
+
+    await f.getByRole('button', { name: '← Back' }).click();
+    await f.getByTestId('search-results').getByRole('button', { name: /Gwen Linked/ }).click();
+    await f.getByTestId('cadence').getByRole('button', { name: 'Quarterly' }).click();
+    await expect(f.getByTestId('card-health')).toBeVisible(); // now on a schedule
+    await expect.poll(() => server.ops.liveRecords('contacts_people').find((p) => p.entity === id('gwen'))?.cadence_days, { timeout: 15_000 }).toBe(90);
+  });
 });

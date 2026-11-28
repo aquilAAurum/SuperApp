@@ -761,3 +761,20 @@ export function sharedWork(m: Model, personId: string, limit = 20): { entity: En
   };
   return sharedContext(m, personId, limit, skip);
 }
+
+// ------------------------------------------------------------------ cadence presets (0.2.1)
+/** One-tap reach-out cadences on the card; anything else is "Custom" (days in the edit form). */
+export const CADENCE_PRESETS: readonly [days: number, label: string][] = [
+  [0, 'Off'],
+  [14, '2 weeks'],
+  [30, 'Monthly'],
+  [90, 'Quarterly'],
+  [180, '6 months'],
+  [365, 'Yearly'],
+];
+
+export function cadenceLabel(days: number | null | undefined): string {
+  if (!days) return 'Off';
+  const preset = CADENCE_PRESETS.find(([d]) => d === days);
+  return preset ? preset[1] : `Every ${days} days`;
+}

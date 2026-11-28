@@ -11,6 +11,8 @@ import {
   dueList,
   graphData,
   cardView,
+  CADENCE_PRESETS,
+  cadenceLabel,
   localToday,
   nextScheduled,
   search,
@@ -254,6 +256,7 @@ function renderCard(m: Model, id: string, mode?: 'edit' | 'log'): Node[] {
       ),
     );
   }
+  if (isPerson && !mode) out.push(cadenceControl(m, id));
   if (isPerson && mode === 'log') out.push(logForm(m, id));
   if (p && mode === 'edit') out.push(editForm(m, id));
 
@@ -278,7 +281,7 @@ function renderCard(m: Model, id: string, mode?: 'edit' | 'log'): Node[] {
           ['Department', p.department],
           ['Location', p.location],
           ['Preferred channel', p.preferred_channel],
-          ['Cadence', p.cadence_days ? `every ${p.cadence_days} days` : null],
+          ['Cadence', p.cadence_days ? `${cadenceLabel(p.cadence_days)} (every ${p.cadence_days} days)` : null],
           ['Next touch', p.next_touch],
           ['Met', [p.met_on, p.how_met].filter(Boolean).join(' · ')],
           ['Seniority', e.seniority],
@@ -537,11 +540,55 @@ function relationshipSections(m: Model, id: string, isPerson: boolean): Node[] {
   return out;
 }
 
+/** One-tap reach-out cadence (0.2.1). A linked name without a contact record gets one on first use. */
+function cadenceControl(m: Model, id: string): HTMLElement {
+  const p = m.personByEntity.get(id);
+  const current = p?.cadence_days ?? 0;
+  const isPreset = CADENCE_PRESETS.some(([d]) => d === current);
+  const group = h('div', { class: 'c-chips', role: 'group', 'aria-label': 'Reach out', 'data-testid': 'cadence' });
+  let busy = false;
+  const choose = async (days: number, label: string, force = false) => {
+    if (busy || (days === current && !force)) return;
+    busy = true;
+    group.querySelectorAll('button').forEach((b) => (b.disabled = true));
+    try {
+      if (p) {
+        await sa.data.update(COLLECTIONS.people, p.id, { cadence_days: days });
+        applyLocal({ person: { id: p.id, patch: { cadence_days: days } } });
+      } else {
+        const title = m.entities.get(id)?.title ?? 'Unknown';
+        const res = await sa.data.create<Record<string, unknown>>(COLLECTIONS.people, { entity: id, display_name: title.slice(0, 200), cadence_days: days });
+        applyLocal({ newPerson: res.record });
+      }
+      toast(days ? `Reach out: ${label}.` : 'No reach-out schedule.');
+      render(false);
+    } catch (err) {
+      const code = err instanceof BridgeError ? err.code : 'UNKNOWN';
+      toast(`Couldn't save (${code}). ${(err as Error).message}`, 'error');
+      busy = false;
+      group.querySelectorAll('button').forEach((b) => (b.disabled = false));
+    }
+  };
+  for (const [days, label] of CADENCE_PRESETS) {
+    group.append(h('button', { type: 'button', class: 'c-chip', 'aria-pressed': String(days === current), onclick: () => void choose(days, label) }, label));
+  }
+  group.append(
+    h(
+      'button',
+      // Custom: the days field in Edit. A linked name gets its contact record (no schedule yet) first.
+      { type: 'button', class: 'c-chip', 'aria-pressed': String(!isPreset), onclick: () => (p ? go({ name: 'card', id, mode: 'edit' }, false) : void choose(0, 'Off', true).then(() => model?.personByEntity.has(id) && go({ name: 'card', id, mode: 'edit' }, false))) },
+      isPreset ? 'Custom…' : `Every ${current} days`,
+    ),
+  );
+  return h('div', { class: 'c-cadence' }, h('p', { class: 'c-label', id: `cad-${id}`, text: 'Reach out' }), group);
+}
+
 /** Apply a confirmed local write to the in-memory records now, instead of waiting for the next mirror reload. */
-function applyLocal(change: { interaction?: Record<string, unknown>; person?: { id: string; patch: Record<string, unknown> } }): void {
+function applyLocal(change: { interaction?: Record<string, unknown>; person?: { id: string; patch: Record<string, unknown> }; newPerson?: Record<string, unknown> }): void {
   if (!lastRaw) return;
   const raw: Raw = { ...lastRaw };
   if (change.interaction) raw.interactions = [...raw.interactions, change.interaction as unknown as Raw['interactions'][number]];
+  if (change.newPerson) raw.people = [...raw.people, change.newPerson as unknown as Raw['people'][number]];
   if (change.person) raw.people = raw.people.map((x) => (x.id === change.person!.id ? { ...x, ...change.person!.patch } : x));
   lastRaw = raw;
   model = buildModel(raw, localToday());
