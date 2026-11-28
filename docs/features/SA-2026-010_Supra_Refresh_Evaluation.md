@@ -6,7 +6,7 @@
 - **Source:** *Supra Super App: UI & Architecture Redesign Specification* (11 pages, Nick, 2026-11-28)
 - **Sequencing:** starts after the current Contacts, Weather and EatWell work is completed
 
-This document checks the spec against how Supra is built today (`main` at db8030e), lists the issues that would come up, and offers three ways to implement it. **Nick's decisions (2026-11-28) are in §6.** Option B is approved. Build starts after the current Contacts, Weather and EatWell work, once ADR-012 and ADR-013 are accepted.
+This document checks the spec against how Supra is built today (`main` at db8030e), lists the issues that would come up, and offers three ways to implement it. **Nick's decisions (2026-11-28) are in §6.** Option B is approved. ADR-012 and ADR-013 were accepted by Nick on 2026-11-28. Build starts after the current Contacts, Weather and EatWell work.
 
 ## 1. Executive Summary
 

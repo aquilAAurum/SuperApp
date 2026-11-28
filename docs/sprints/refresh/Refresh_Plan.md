@@ -2,7 +2,7 @@
 
 - **Approved:** Nick, 2026-11-28 (Option B)
 - **Starts after:** the current Contacts, Weather and EatWell work is completed
-- **Gate:** ADR-012 and ADR-013 accepted before R1 build; ADR-014 before R2; ADR-015 before R3
+- **Gate:** ADR-012 and ADR-013 accepted (Nick, 2026-11-28); ADR-014 before R2; ADR-015 before R3
 
 Each release ends with a debug APK on the Pixel, green CI (unit, E2E + axe, PocketBase integration) and an on-device check.
 

@@ -1,7 +1,7 @@
 ---
 id: ADR-013
 title: Agenda categories (self-tagged now), external calendars read-only next, two-way calendar later
-status: Proposed
+status: Accepted
 date: 2026-11-28
 decided_by: nick
 supersedes: []

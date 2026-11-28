@@ -1,7 +1,7 @@
 ---
 id: ADR-012
 title: Today v2 refresh (zones, tokens v2, shell log-touch capability, local suggestions, Hello deprecated)
-status: Proposed
+status: Accepted
 date: 2026-11-28
 decided_by: nick
 supersedes: []
