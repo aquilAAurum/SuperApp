@@ -137,4 +137,53 @@ test.describe('Contacts subapp', () => {
     await f.getByTestId('search-results').getByRole('button', { name: /Ava Torres/ }).click();
     await scan();
   });
+
+  test('cards v0.2: one row per person per company with title and roles; department edit groups people; in-app back goes back one card', async ({ page, server }) => {
+    // Ben is also Northwind's primary contact and mentioned in its note: still one row.
+    let clock = 100;
+    const put = (collection: string, rec: Record<string, unknown>) =>
+      server.ops.records.set(`${collection}/${rec.id}`, { owner: 'user00000000001', deleted: false, version: 1, updated: new Date(1_690_000_000_000 + ++clock * 1000).toISOString(), ...rec } as never);
+    put('contacts_edges', { id: id('g3'), source: id('northwind'), target: id('ben'), relation: 'primary_contact', origin: 'frontmatter' });
+    put('contacts_edges', { id: id('g4'), source: id('northwind'), target: id('ben'), relation: 'mentions', origin: 'body' });
+    await openContacts(page);
+    const f = contacts(page);
+    await f.getByRole('button', { name: 'People' }).click();
+    await f.getByTestId('search-results').getByRole('button', { name: /Ava Torres/ }).click();
+    await f.getByRole('button', { name: /^Northwind Foods/ }).click();
+    await expect(f.getByRole('heading', { level: 2, name: 'Northwind Foods' })).toBeVisible();
+    await expect(f.locator('button.c-row', { hasText: 'Ben Okafor' })).toHaveCount(1);
+    await expect(f.locator('button.c-row', { hasText: 'Ben Okafor' })).toContainText('former · primary contact');
+    await expect(f.locator('button.c-row', { hasText: 'Ava Torres' })).toContainText('Director of Ops · current');
+
+    // Set Ava's department; the company card then groups its current people by department.
+    await f.locator('button.c-row', { hasText: 'Ava Torres' }).click();
+    await f.getByRole('button', { name: 'Edit' }).click();
+    await f.getByLabel('Department (large organizations)').fill('Operations');
+    await f.getByRole('button', { name: 'Save' }).click();
+    await expect(f.getByTestId('card-details')).toContainText('Operations'); // instantly, before any reload
+    await expect.poll(() => server.ops.liveRecords('contacts_people').find((p) => p.id === id('pava'))?.department, { timeout: 15_000 }).toBe('Operations');
+
+    // Back goes one card at a time: Ava → Northwind → Ava (search) → People.
+    await f.getByRole('button', { name: '← Back' }).click();
+    await expect(f.getByRole('heading', { level: 2, name: 'Northwind Foods' })).toBeVisible();
+    await expect(f.locator('h4.c-group', { hasText: 'Operations' })).toBeVisible();
+    await f.getByRole('button', { name: '← Back' }).click();
+    await expect(f.getByRole('heading', { level: 2, name: 'Ava Torres' })).toBeVisible();
+    await f.getByRole('button', { name: '← Back' }).click();
+    await expect(f.getByRole('heading', { level: 2, name: 'People' })).toBeVisible();
+  });
+
+  test('a linked name without a contact record can still be logged, and the card updates at once', async ({ page, server }) => {
+    server.ops.records.set(`contacts_entities/${id('ghost')}`, { id: id('ghost'), owner: 'user00000000001', deleted: false, version: 1, updated: new Date(1_690_000_201_000).toISOString(), kind: 'person', title: 'Gus Ghost', is_ghost: true } as never);
+    await page.getByTestId('tile-contacts').click();
+    const f = contacts(page);
+    await expect(f.locator('#main[data-loaded="true"][data-entities="4"]')).toBeAttached({ timeout: 10_000 });
+    await f.getByRole('button', { name: 'People' }).click();
+    await f.getByTestId('search-results').getByRole('button', { name: /Gus Ghost/ }).click();
+    await f.getByRole('button', { name: 'Log a touch' }).click();
+    await f.getByLabel('Note (optional)').fill('Met at the plant');
+    await f.getByRole('button', { name: 'Save' }).click();
+    await expect(f.getByTestId('card-timeline')).toContainText('Met at the plant');
+    await expect.poll(() => server.ops.liveRecords('contacts_interactions').map((r) => r.entity), { timeout: 15_000 }).toEqual([id('ghost')]);
+  });
 });

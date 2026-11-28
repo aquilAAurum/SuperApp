@@ -39,6 +39,8 @@ export interface Person extends Base {
   first_name?: string;
   last_name?: string;
   job_title?: string;
+  /** Department inside a large organization (migration 1764806400); edited in the app only. */
+  department?: string;
   current_org?: string;
   alma_mater?: string;
   location?: string;
@@ -388,7 +390,7 @@ export function linkGroups(m: Model, entityId: string): LinkGroup[] {
 }
 
 /** People who share an organisation, role, project, event or group with this person (warm intros). */
-export function sharedContext(m: Model, personId: string, limit = 20): { entity: Entity; via: string[] }[] {
+export function sharedContext(m: Model, personId: string, limit = 20, skipVia: (viaId: string) => boolean = () => false): { entity: Entity; via: string[] }[] {
   const viaOf = (id: string): Set<string> => {
     const s = new Set<string>();
     for (const e of [...(m.out.get(id) ?? []), ...(m.in.get(id) ?? [])]) {
@@ -398,6 +400,7 @@ export function sharedContext(m: Model, personId: string, limit = 20): { entity:
       if (e.context_note) s.add(e.context_note);
     }
     s.delete(id);
+    for (const v of [...s]) if (skipVia(v)) s.delete(v);
     return s;
   };
   const mine = viaOf(personId);
@@ -542,6 +545,7 @@ export function graphData(m: Model, opts: { contactInfo?: boolean } = {}): Graph
 // ------------------------------------------------------------------ edits (validated before they reach data.*)
 export interface PersonEdit {
   job_title: string;
+  department: string;
   location: string;
   preferred_channel: string;
   cadence_days: string;
@@ -552,12 +556,13 @@ export interface PersonEdit {
 export function validatePersonEdit(input: PersonEdit): { ok: true; patch: Record<string, unknown> } | { ok: false; errors: Partial<Record<keyof PersonEdit, string>> } {
   const errors: Partial<Record<keyof PersonEdit, string>> = {};
   const patch: Record<string, unknown> = {};
-  const text = (k: 'job_title' | 'location' | 'preferred_channel' | 'how_met', max: number) => {
+  const text = (k: 'job_title' | 'department' | 'location' | 'preferred_channel' | 'how_met', max: number) => {
     const v = input[k].trim();
     if (v.length > max) errors[k] = `At most ${max} characters.`;
     patch[k] = v;
   };
   text('job_title', 200);
+  text('department', 200);
   text('location', 200);
   text('preferred_channel', 50);
   text('how_met', 1000);
@@ -574,11 +579,185 @@ export function validatePersonEdit(input: PersonEdit): { ok: true; patch: Record
 export const TOUCH_KINDS = ['Call', 'Message', 'Email', 'Meeting', 'Note'] as const;
 
 /** Records for "log a touch": an interaction plus the person's last_touch (and a next_touch that has passed is cleared so the cadence takes over). */
-export function touchWrites(person: Person, today: string, kind: string, summary: string): { interaction: Record<string, unknown>; personPatch: Record<string, unknown> } {
-  const personPatch: Record<string, unknown> = { last_touch: today };
-  if (isDate(person.next_touch) && person.next_touch <= today) personPatch.next_touch = '';
+export function touchWrites(entityId: string, person: Person | undefined, today: string, kind: string, summary: string): { interaction: Record<string, unknown>; personPatch: Record<string, unknown> | null } {
+  let personPatch: Record<string, unknown> | null = null;
+  if (person) {
+    personPatch = { last_touch: today };
+    if (isDate(person.next_touch) && person.next_touch <= today) personPatch.next_touch = '';
+  }
   return {
-    interaction: { entity: person.entity, occurred_on: today, kind, summary: summary.trim().slice(0, 5000), source: 'contacts-app' },
+    interaction: { entity: entityId, occurred_on: today, kind, summary: summary.trim().slice(0, 5000), source: 'contacts-app' },
     personPatch,
   };
+}
+
+// ------------------------------------------------------------------ card sections (v0.2)
+// One row per linked entity, whatever mix of relations connects them ("current · primary contact"
+// instead of three rows for one person), grouped by what the other side is. Roles (Nick's own past
+// jobs, used as hub notes in Obsidian) become a "Known from" note instead of a relationship list.
+
+/** Neutral labels: they read the same from either side ("B37 — current", "Santiago — current"). */
+const LINK_LABEL: Record<string, string> = {
+  works_at: 'current',
+  worked_at: 'former',
+  primary_contact: 'primary contact',
+  key_contact: 'key contact',
+  member_of: 'member',
+  alumnus_of: 'alumni',
+  involved_in: 'involved',
+  listed_under: 'listed',
+  knows: 'knows',
+  related_to: 'related',
+  mentions: 'mentioned',
+};
+const LABEL_ORDER = ['current', 'former', 'primary contact', 'key contact', 'reports to', 'direct report', 'member', 'part of', 'unit', 'alumni', 'involved', 'knows', 'related', 'listed', 'mentioned'];
+
+function linkLabel(e: Edge, fromSelf: boolean): string {
+  if (e.relation === 'reports_to') return fromSelf ? 'reports to' : 'direct report';
+  if (e.relation === 'subsidiary_of') return fromSelf ? 'part of' : 'unit';
+  return LINK_LABEL[e.relation] ?? e.relation.replace(/_/g, ' ');
+}
+
+export interface LinkRow {
+  entity: Entity;
+  labels: string[];
+  /** Heading the link was written under in the vault (e.g. "Vendors"), when there is one. */
+  sections: string[];
+}
+
+/** Every entity linked to `id`, one row each, relations merged; "mentioned"/"listed" drop out next to stronger links. */
+export function consolidatedLinks(m: Model, id: string): LinkRow[] {
+  const rows = new Map<string, { labels: Set<string>; sections: Set<string> }>();
+  const add = (other: string, label: string, section?: string) => {
+    if (other === id || !m.entities.has(other)) return;
+    let r = rows.get(other);
+    if (!r) rows.set(other, (r = { labels: new Set(), sections: new Set() }));
+    r.labels.add(label);
+    if (section) r.sections.add(section.split(' > ').at(-1)!);
+  };
+  for (const e of m.out.get(id) ?? []) add(e.target, linkLabel(e, true), e.section);
+  for (const e of m.in.get(id) ?? []) add(e.source, linkLabel(e, false), e.section);
+  const p = m.personByEntity.get(id);
+  if (p?.current_org) add(p.current_org, 'current');
+  if (p?.alma_mater) add(p.alma_mater, 'alumni');
+  const out: LinkRow[] = [];
+  for (const [other, r] of rows) {
+    const strong = [...r.labels].filter((l) => l !== 'mentioned' && l !== 'listed');
+    const labels = (strong.length ? (r.labels.has('listed') && !strong.some((l) => l === 'current' || l === 'former') ? [...strong, 'listed'] : strong) : [...r.labels]).sort((a, b) => LABEL_ORDER.indexOf(a) - LABEL_ORDER.indexOf(b));
+    out.push({ entity: m.entities.get(other)!, labels, sections: [...r.sections] });
+  }
+  return out.sort((a, b) => a.entity.title.localeCompare(b.entity.title));
+}
+
+export interface SectionItem {
+  entity: Entity;
+  sub: string;
+  /** Sub-heading inside the section (department on a company card). */
+  group?: string;
+}
+export interface CardSection {
+  key: string;
+  label: string;
+  items: SectionItem[];
+}
+export interface AlmaMater {
+  school: Entity;
+  fellows: Entity[];
+}
+export interface CardView {
+  /** Nick's own roles this card is linked to: an FYI with dates, not a relationship. */
+  knownFrom: { entity: Entity; when: string | null }[];
+  almaMater: AlmaMater[];
+  sections: CardSection[];
+}
+
+function nodeWhen(m: Model, id: string): string | null {
+  const n = m.nodeByEntity.get(id);
+  if (!n) return null;
+  const y = (d?: string) => (d ? d.slice(0, 4) : '');
+  if (n.start_date || n.end_date) return `${y(n.start_date) || '…'}–${y(n.end_date) || 'now'}`;
+  return n.occurred_on ? y(n.occurred_on) : null;
+}
+
+const isSchoolLink = (r: LinkRow) => r.labels.length === 1 && r.labels[0] === 'alumni';
+const joinSub = (...parts: (string | null | undefined | false)[]) => parts.filter(Boolean).join(' · ');
+
+/** People who went to `school`: alumnus_of edges or the alma_mater field. */
+export function alumniOf(m: Model, school: string): Entity[] {
+  const ids = new Set<string>();
+  for (const e of m.in.get(school) ?? []) if (e.relation === 'alumnus_of' && m.entities.get(e.source)?.kind === 'person') ids.add(e.source);
+  for (const p of m.personByEntity.values()) if (p.alma_mater === school) ids.add(p.entity);
+  return [...ids].map((i) => m.entities.get(i)!).filter(Boolean).sort((a, b) => a.title.localeCompare(b.title));
+}
+
+export function cardView(m: Model, id: string): CardView {
+  const self = m.entities.get(id);
+  const links = consolidatedLinks(m, id);
+  const kindOf = (r: LinkRow) => r.entity.kind;
+  const view: CardView = { knownFrom: [], almaMater: [], sections: [] };
+  const push = (key: string, label: string, items: SectionItem[]) => {
+    if (items.length) view.sections.push({ key, label, items });
+  };
+  const personSub = (r: LinkRow) => {
+    const p = m.personByEntity.get(r.entity.id);
+    return joinSub(p?.job_title, r.labels.join(' · '), !p?.job_title && r.sections.length ? r.sections.join(', ') : null);
+  };
+  const plainSub = (r: LinkRow) => joinSub(r.labels.join(' · '), nodeWhen(m, r.entity.id));
+
+  for (const r of links) if (kindOf(r) === 'role') view.knownFrom.push({ entity: r.entity, when: nodeWhen(m, r.entity.id) });
+
+  if (self?.kind === 'person') {
+    const orgs = links.filter((r) => kindOf(r) === 'organization' && !isSchoolLink(r));
+    const rank = (r: LinkRow) => (r.labels.includes('current') ? 0 : r.labels.some((l) => l.includes('contact') || l === 'member') ? 1 : r.labels.includes('former') ? 2 : 3);
+    orgs.sort((a, b) => rank(a) - rank(b) || a.entity.title.localeCompare(b.entity.title));
+    const p = m.personByEntity.get(id);
+    push('orgs', 'Organizations', orgs.map((r) => ({ entity: r.entity, sub: joinSub(r.labels.join(' · '), r.labels.includes('current') ? p?.department : null) })));
+    for (const r of links.filter((x) => kindOf(x) === 'organization' && x.labels.includes('alumni'))) {
+      view.almaMater.push({ school: r.entity, fellows: alumniOf(m, r.entity.id).filter((e) => e.id !== id) });
+    }
+    push('projects', 'Projects', links.filter((r) => kindOf(r) === 'project').map((r) => ({ entity: r.entity, sub: plainSub(r) })));
+    push('events', 'Events & groups', links.filter((r) => ['event', 'group'].includes(kindOf(r))).map((r) => ({ entity: r.entity, sub: plainSub(r) })));
+    push('people', 'People', links.filter((r) => kindOf(r) === 'person').map((r) => ({ entity: r.entity, sub: personSub(r) })));
+    push('notes', 'Notes', links.filter((r) => kindOf(r) === 'note').map((r) => ({ entity: r.entity, sub: r.labels.join(' · ') })));
+    return view;
+  }
+
+  // Organizations, projects, events, groups, roles, notes: people first.
+  const people = links.filter((r) => kindOf(r) === 'person');
+  const status = (r: LinkRow) => (r.labels.includes('current') || r.labels.some((l) => l.includes('contact') || l === 'member' || l === 'direct report') ? 0 : r.labels.includes('former') ? 2 : r.labels.includes('alumni') ? 3 : 1);
+  const hasDepartments = people.some((r) => m.personByEntity.get(r.entity.id)?.department);
+  const groupOf = (r: LinkRow) => {
+    const s = status(r);
+    if (s === 2) return 'Former';
+    if (s === 3) return 'Alumni';
+    if (!hasDepartments) return undefined;
+    return m.personByEntity.get(r.entity.id)?.department || 'Other departments';
+  };
+  const personItems = people
+    .map((r) => ({ r, s: status(r), g: groupOf(r) }))
+    .sort((a, b) => a.s - b.s || (a.g ?? '').localeCompare(b.g ?? '') || a.r.entity.title.localeCompare(b.r.entity.title))
+    .map(({ r, g }) => ({ entity: r.entity, sub: personSub(r), ...(g ? { group: g } : {}) }));
+  push('people', 'People', personItems);
+  // Projects at an organization: linked projects plus project nodes whose organization is this one.
+  const projects = new Map(links.filter((r) => kindOf(r) === 'project').map((r) => [r.entity.id, { entity: r.entity, sub: plainSub(r) }]));
+  for (const [eid, n] of m.nodeByEntity) if (n.org === id && n.node_type === 'project' && m.entities.has(eid) && !projects.has(eid)) projects.set(eid, { entity: m.entities.get(eid)!, sub: joinSub(nodeWhen(m, eid)) });
+  push('projects', 'Projects', [...projects.values()].sort((a, b) => a.entity.title.localeCompare(b.entity.title)));
+  push('orgs', 'Organizations', links.filter((r) => kindOf(r) === 'organization').map((r) => ({ entity: r.entity, sub: r.labels.join(' · ') })));
+  push('events', 'Events & groups', links.filter((r) => ['event', 'group'].includes(kindOf(r))).map((r) => ({ entity: r.entity, sub: plainSub(r) })));
+  push('notes', 'Notes', links.filter((r) => kindOf(r) === 'note').map((r) => ({ entity: r.entity, sub: r.labels.join(' · ') })));
+  return view;
+}
+
+/**
+ * Shared background for work: organizations (where someone worked or works), projects, events,
+ * groups. Schools have their own Alma mater section; Nick's past roles are "Known from" notes.
+ */
+export function sharedWork(m: Model, personId: string, limit = 20): { entity: Entity; via: string[] }[] {
+  const workedAt = (id: string) => (m.in.get(id) ?? []).some((x) => x.relation === 'works_at' || x.relation === 'worked_at') || [...m.personByEntity.values()].some((p) => p.current_org === id);
+  const skip = (viaId: string) => {
+    const e = m.entities.get(viaId);
+    if (!e || e.kind === 'role') return true;
+    return e.kind === 'organization' && alumniOf(m, viaId).length > 0 && !workedAt(viaId);
+  };
+  return sharedContext(m, personId, limit, skip);
 }

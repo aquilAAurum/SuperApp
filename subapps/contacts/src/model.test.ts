@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { addDays, buildModel, dueList, emptyRaw, graphData, healthOf, linkGroups, nextScheduled, search, sharedContext, touchWrites, upcomingDates, validatePersonEdit, type Raw } from './model.ts';
+import { addDays, alumniOf, buildModel, cardView, consolidatedLinks, sharedWork, dueList, emptyRaw, graphData, healthOf, linkGroups, nextScheduled, search, sharedContext, touchWrites, upcomingDates, validatePersonEdit, type Raw } from './model.ts';
 
 // Fictional people and organisations only (Supra---Contacts AGENTS.md rule 5).
 const id = (s: string) => s.padEnd(15, '0').slice(0, 15);
@@ -153,18 +153,92 @@ describe('graph data', () => {
 
 describe('edits', () => {
   it('validates the edit form and builds a patch', () => {
-    const ok = validatePersonEdit({ job_title: ' VP ', location: '', preferred_channel: 'email', cadence_days: '30', next_touch: '2026-12-01', how_met: '' });
-    expect(ok).toEqual({ ok: true, patch: { job_title: 'VP', location: '', preferred_channel: 'email', cadence_days: 30, next_touch: '2026-12-01', how_met: '' } });
-    const bad = validatePersonEdit({ job_title: '', location: '', preferred_channel: '', cadence_days: 'monthly', next_touch: '12/01/2026', how_met: '' });
+    const ok = validatePersonEdit({ job_title: ' VP ', department: ' Plant 3 ', location: '', preferred_channel: 'email', cadence_days: '30', next_touch: '2026-12-01', how_met: '' });
+    expect(ok).toEqual({ ok: true, patch: { job_title: 'VP', department: 'Plant 3', location: '', preferred_channel: 'email', cadence_days: 30, next_touch: '2026-12-01', how_met: '' } });
+    const bad = validatePersonEdit({ job_title: '', department: '', location: '', preferred_channel: '', cadence_days: 'monthly', next_touch: '12/01/2026', how_met: '' });
     expect(bad.ok).toBe(false);
     if (!bad.ok) expect(Object.keys(bad.errors).sort()).toEqual(['cadence_days', 'next_touch']);
-    expect(validatePersonEdit({ job_title: '', location: '', preferred_channel: '', cadence_days: '', next_touch: '2026-02-30', how_met: '' }).ok).toBe(false);
+    expect(validatePersonEdit({ job_title: '', department: '', location: '', preferred_channel: '', cadence_days: '', next_touch: '2026-02-30', how_met: '' }).ok).toBe(false);
   });
   it('logging a touch sets last_touch and clears a next_touch that has passed', () => {
     const p = fixture().people[1]!; // Ben, next_touch today
-    const w = touchWrites(p, TODAY, 'Call', '  Talked about Q1  ');
+    const w = touchWrites(p.entity, p, TODAY, 'Call', '  Talked about Q1  ');
     expect(w.interaction).toEqual({ entity: E.ben, occurred_on: TODAY, kind: 'Call', summary: 'Talked about Q1', source: 'contacts-app' });
     expect(w.personPatch).toEqual({ last_touch: TODAY, next_touch: '' });
-    expect(touchWrites(fixture().people[0]!, TODAY, 'Email', '').personPatch).toEqual({ last_touch: TODAY });
+    expect(touchWrites(E.ava, fixture().people[0]!, TODAY, 'Email', '').personPatch).toEqual({ last_touch: TODAY });
+    // A linked name with no contact record can still be logged (interaction only).
+    expect(touchWrites(E.ghost, undefined, TODAY, 'Call', '')).toEqual({ interaction: { entity: E.ghost, occurred_on: TODAY, kind: 'Call', summary: '', source: 'contacts-app' }, personPatch: null });
+  });
+});
+
+describe('cards v0.2', () => {
+  // Santiago-style case: works at B37, is its primary contact and is mentioned in its note.
+  function v2(): Raw {
+    const raw = fixture();
+    const S = id('santiago'), B = id('b37'), ROLE = id('dirstrat'), BBU = id('bbu'), PLANT = id('plantlead');
+    raw.entities.push(
+      { id: S, kind: 'person', title: 'Santiago Sanchez Badia' },
+      { id: B, kind: 'organization', title: 'B37' },
+      { id: ROLE, kind: 'role', title: 'Director of Strategy (BBU)' },
+      { id: BBU, kind: 'organization', title: 'Bimbo Bakeries' },
+      { id: PLANT, kind: 'person', title: 'Pia Plant' },
+    );
+    raw.people.push(
+      { id: id('psant'), entity: S, display_name: 'Santiago Sanchez Badia', job_title: 'CEO', current_org: B },
+      { id: id('ppia'), entity: PLANT, display_name: 'Pia Plant', job_title: 'Plant Manager', department: 'Manufacturing', current_org: BBU, alma_mater: E.uni },
+    );
+    raw.people[0] = { ...raw.people[0]!, department: 'Operations' };
+    raw.nodes.push({ id: id('nrole'), entity: ROLE, node_type: 'role', org: BBU, start_date: '2015-01-01', end_date: '2018-06-30' });
+    raw.edges.push(
+      { id: id('s1'), source: S, target: B, relation: 'works_at', origin: 'frontmatter' },
+      { id: id('s2'), source: B, target: S, relation: 'primary_contact', origin: 'frontmatter' },
+      { id: id('s3'), source: B, target: S, relation: 'mentions', origin: 'body' },
+      { id: id('s4'), source: S, target: ROLE, relation: 'listed_under', origin: 'outline' },
+      { id: id('s5'), source: PLANT, target: BBU, relation: 'works_at', origin: 'frontmatter' },
+      { id: id('s6'), source: E.ava, target: BBU, relation: 'worked_at', origin: 'frontmatter' },
+      { id: id('s7'), source: PLANT, target: ROLE, relation: 'listed_under', origin: 'outline' },
+    );
+    return raw;
+  }
+  const S = id('santiago'), B = id('b37'), BBU = id('bbu'), PLANT = id('plantlead');
+
+  it('one row per person per organization, relations merged, "mentioned" dropped next to stronger links', () => {
+    const m = buildModel(v2(), TODAY);
+    const rows = consolidatedLinks(m, B);
+    expect(rows.map((r) => [r.entity.title, r.labels])).toEqual([['Santiago Sanchez Badia', ['current', 'primary contact']]]);
+    const card = cardView(m, B);
+    expect(card.sections.find((x) => x.key === 'people')?.items).toEqual([{ entity: m.entities.get(S), sub: 'CEO · current · primary contact' }]);
+  });
+
+  it('company cards show titles and group people by department when any have one; former people last', () => {
+    const m = buildModel(v2(), TODAY);
+    const people = cardView(m, BBU).sections.find((x) => x.key === 'people')!.items;
+    expect(people.map((i) => [i.entity.title, i.sub, i.group])).toEqual([
+      ['Pia Plant', 'Plant Manager · current', 'Manufacturing'],
+      ['Ava Torres', 'Director of Ops · former', 'Former'],
+    ]);
+  });
+
+  it('roles are a "Known from" note with dates, not a relationship section', () => {
+    const m = buildModel(v2(), TODAY);
+    const card = cardView(m, S);
+    expect(card.knownFrom.map((k) => [k.entity.title, k.when])).toEqual([['Director of Strategy (BBU)', '2015–2018']]);
+    expect(card.sections.flatMap((x) => x.items.map((i) => i.entity.kind))).not.toContain('role');
+  });
+
+  it('person cards: organizations, alma mater with fellow alumni, projects in their own section', () => {
+    const m = buildModel(v2(), TODAY);
+    const ava = cardView(m, E.ava);
+    expect(ava.sections.map((x) => x.key)).toEqual(['orgs', 'projects']);
+    expect(ava.sections[0]!.items.map((i) => [i.entity.title, i.sub])).toEqual([['Northwind Foods', 'current · Operations'], ['Bimbo Bakeries', 'former']]);
+    expect(ava.sections[1]!.items.map((i) => i.entity.title)).toEqual(['Project MARS']);
+    expect(ava.almaMater.map((a) => [a.school.title, a.fellows.map((f) => f.title)])).toEqual([['Lakeside University', ['Pia Plant']]]);
+    expect(alumniOf(m, E.uni).map((e) => e.title)).toEqual(['Ava Torres', 'Pia Plant']);
+  });
+
+  it('shared background covers work, not schools or roles', () => {
+    const m = buildModel(v2(), TODAY);
+    const pia = sharedWork(m, PLANT);
+    expect(pia.map((s) => [s.entity.title, s.via])).toEqual([['Ava Torres', ['Bimbo Bakeries']]]); // not via Lakeside, not via the role
   });
 });

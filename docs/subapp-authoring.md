@@ -32,6 +32,10 @@ node tools/pack.mjs subapps/<app>    # validates app.json, writes release/<id>-<
 
 Upload to the server `subapps` collection arrives with the App manager (M5). Until then, reference apps are built into the shell with `--builtin apps/shell/public`.
 
+## Android Back (bridge API 1.2)
+
+An app with its own screens calls `sa.app.handleBack(true)` while it has somewhere to go back to and `sa.app.handleBack(false)` at its first screen; `sa.app.onBack(fn)` receives each press meanwhile. Without it, Back closes the app (SA-U4). Shells before 1.2 reject the call, so catch it. `subapps/contacts` shows the pattern.
+
 ## Publish an update (no APK, ADR-009)
 
 1. Bump `version` in `app.json` and `package.json` (published versions are immutable and must increase).

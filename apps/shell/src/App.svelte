@@ -85,6 +85,7 @@
       .onBackButton(() => {
         if (shell.consent.get()) shell.decideConsent('dismiss');
         else if (adding) adding = false;
+        else if (view === 'app' && activeApp && shell.backToApp(activeApp)) return; // the app goes back one of its own screens
         else if (view !== 'home') goHome();
       })
       .then((f) => (offBack = f));

@@ -97,6 +97,12 @@ New surface: `device.health.*` bridge methods, the in-repo Kotlin Health Connect
 | T-42 | Info disclosure | Health readings on Today leak into storage, logs or sync | L | H | Medium | Opt-in, off by default; aggregate read on demand; never written to mirror/server/logs (only a count is logged) | unit `service.test.ts` "never stores it" |
 | T-43 | Tampering | Malformed or hostile agenda text breaks the shell UI | M | M | Medium | Server field patterns/limits; Svelte text interpolation only (no `{@html}`, lint-enforced); deep links parsed to an installed app id only | lint; unit `agenda.test.ts` appOfLink |
 
+### C.4 Android Back for apps with their own screens (bridge API 1.2)
+
+| ID | STRIDE | Threat | L | I | Risk | Mitigation | Verified by |
+| :-- | :-- | :-- | :-- | :-- | :-- | :-- | :-- |
+| T-33 | DoS (UX) | **Back trap**: a subapp calls `app.handleBack(true)` and never gives it back, so Android Back no longer leaves it | L | L | Low | Only the app in front receives `app.back`, only while active; the request is cleared when the app stops; the shell header's *Back to launcher* button and the Android home gesture always leave the app; consent sheets and shell overlays still take Back first | unit `host/back.test.ts`; e2e Contacts back-one-card |
+
 ## D. Data Inventory Delta (Priya)
 
 See [`project-profile.md` §5](project-profile.md). New with SA-2026-007 (R0): third-party contact data in `contacts_*` and `core_people` (owner-only; soft deletes purged after 14 days, ADR-005), the importer's local SQLite file on the machine that runs the migration (git-ignored; delete after cutover), and identities (the owner's own addresses and numbers, R1). No message content is stored; interactions hold date, channel, outcome and a short note. New in M3: encrypted local mirror and outbox of synced records (Android), IndexedDB copy in browser builds. New in M1–M2: server token and device id (Keystore), `core_devices` row, in-memory diagnostics buffers, `processed_ops` ledger (30-day retention, no payload beyond the op result).
