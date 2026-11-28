@@ -1,12 +1,12 @@
 # Feature Name: Supra refresh (evaluation of the UI & Architecture Redesign Specification)
 
 - **Feature ID:** SA-2026-010
-- **Version:** 0.1   · **Status:** Proposal   · **Date:** 2026-11-28
+- **Version:** 0.2   · **Status:** Approved   · **Date:** 2026-11-28
 - **Owner(s):** Qz (product), Jane (design), Russ (shell/server), Priya (security)   · **T-Shirt Size:** XL (whole spec) / M (Option A)
 - **Source:** *Supra Super App: UI & Architecture Redesign Specification* (11 pages, Nick, 2026-11-28)
 - **Sequencing:** starts after the current Contacts, Weather and EatWell work is completed
 
-This document checks the spec against how Supra is built today (`main` at db8030e), lists the issues that would come up, and offers three ways to implement it. Nothing here is decided. Nick picks an option, and the ADRs listed in §6 are then written and accepted before build starts.
+This document checks the spec against how Supra is built today (`main` at db8030e), lists the issues that would come up, and offers three ways to implement it. **Nick's decisions (2026-11-28) are in §6.** Option B is approved. Build starts after the current Contacts, Weather and EatWell work, once ADR-012 and ADR-013 are accepted.
 
 ## 1. Executive Summary
 
@@ -152,14 +152,18 @@ Contrast was computed for the proposed palette (WCAG 2.1, normal text needs 4.5:
 | Accepted ADRs touched | None | ADR-011 (amend), ADR-004 (amend) | + owner-only security model |
 | Reversible | Fully | Per release | Hard (sharing, paid API) |
 
-## 6. Decisions needed from Nick
+## 6. Decisions (Nick, 2026-11-28)
 
-1. Option A, B or C (recommend **B**).
-2. Hello: drop it from Today, hand off to the preferred channel (recommend), or build messaging.
-3. Weather: is it being built elsewhere? If so, agree that it publishes a `core_glances` card. News sources: which feeds?
-4. Family: are single-owner category tags enough for now?
-5. Accent colour: Electric Cobalt replaces the green `#1f7a43` from tokens v1.1.0, using `#2563EB` for filled controls.
-6. Contacts with no logged touch: overdue or "not yet scheduled" (I-7).
+| # | Question | Decision |
+| :-- | :-- | :-- |
+| 1 | Hello (I-2) | **Deprecate Hello.** It is removed from the launcher, the dock and Today. The bundle stays only as the bridge test fixture used by E2E handshake tests and is never published to phones. "Message" on a contact hands off to the contact's preferred channel (ADR-007). Recorded in ADR-012. |
+| 2 | Weather and News (I-3) | **Confirmed.** Weather is built separately and publishes a `core_glances` card (`app_id: weather`). News is fetched on the mini PC and published the same way. Sources are chosen in ADR-014 (written for R2). |
+| 3 | Family (I-5) | **Self-tagged categories first** (single owner tags each item), then **publish to a two-way calendar later**. Recorded in ADR-013. |
+| 4 | Native-only items (I-8, I-9) | **OK.** Map them to WebView equivalents or plugins as in §3. Start-up is measured first, then a cached Today paints immediately. |
+| 5 | Conflicts with accepted ADRs (I-10, I-13, I-4) | **No change to accepted decisions.** Keep ADR-004 conflict handling (no blanket LWW) and drop phone-to-phone DB transfer. The one change is the narrow shell "log touch" capability, recorded as an ADR-011 amendment in ADR-012. |
+| 6 | Contrast fixes (I-17) | **Approved.** Filled controls use `#2563EB` with white text, and violet text uses about `#A78BFA`. Tokens v2.0.0 replace the green `#1f7a43`. |
+| 7 | Option | **Option B**, in three releases (plan: `docs/sprints/refresh/Refresh_Plan.md`). |
+| – | Contacts with no logged touch (I-7) | Still open: overdue or "not yet scheduled". It is needed before R1's People to reach header. |
 
 ## 7. Sequencing
 
@@ -171,3 +175,4 @@ R3 overlaps M4 (permissions and notifications) and should be planned together wi
 
 ## Appendix: Change Log
 - 0.1 (2026-11-28): first evaluation of the redesign spec against `main` at db8030e.
+- 0.2 (2026-11-28): Nick's decisions recorded; Option B approved; Hello deprecated; ADR-012 and ADR-013 drafted.

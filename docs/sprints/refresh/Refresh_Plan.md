@@ -1,0 +1,51 @@
+# Supra refresh: release plan (SA-2026-010, Option B)
+
+- **Approved:** Nick, 2026-11-28 (Option B)
+- **Starts after:** the current Contacts, Weather and EatWell work is completed
+- **Gate:** ADR-012 and ADR-013 accepted before R1 build; ADR-014 before R2; ADR-015 before R3
+
+Each release ends with a debug APK on the Pixel, green CI (unit, E2E + axe, PocketBase integration) and an on-device check.
+
+## R1 "Clean field" (about 1–2 sprints)
+
+| Item | Ref |
+| :-- | :-- |
+| Tokens v2.0.0 (dark-first, cobalt, contrast fixes) | ADR-012 #2 |
+| Compact header; sync indicator only on fault; slim week strip | ADR-012 #1 |
+| Four zones; Sync centre + Diagnostics moved to Settings | ADR-012 #1 |
+| Open hours collapsed to one bar (`08:45–21:00 · 12 h 15 min open`); "Block 2h focus" split chip | Spec §4.2, §4.4 |
+| People to reach: one header, "First L." names, oldest first, collapse state | ADR-012 #1, I-7 |
+| Live tiles from glances (EatWell, Contacts N due) | ADR-012 #7 |
+| Hello removed from launcher/dock/published set; kept as test fixture | ADR-012 #6 |
+| Category + commitment fields; quick-add tags; filter chips on Week | ADR-013 #1 |
+| Viewport containment, 48 dp targets, 130% font scale, Reduce motion | Spec §7.1, §9 |
+| Cold-start measurement on device (baseline for R3) | I-9 |
+
+**Exit:** a time-to-exit walkthrough on the Pixel (unlock → clear one exception → lock) under 15 s, and no horizontal overflow at 360 px.
+
+## R2 "One-tap resolution" (about 2 sprints)
+
+| Item | Ref |
+| :-- | :-- |
+| Contact bottom sheet: Log touch (server route) and Message hand-off | ADR-012 #3, #4 |
+| Swipe-to-resolve with haptic tick and a button alternative | Spec §6.2 |
+| Local suggested blocks: Accept / Dismiss | ADR-012 #5 |
+| Quick-add grammar (times, durations, `+Nm drive/prep`, calories, "call <name>") + context chips | I-14 |
+| Weather glance (from the Weather app) + News digest (mini PC cron, max 2 headlines) | ADR-014 (to write) |
+
+## R3 "Zero-open" (about 2–3 sprints, planned with M4)
+
+| Item | Ref |
+| :-- | :-- |
+| Read-only device calendars (CalendarProvider plugin, consent, per-calendar category) | ADR-013 #2 |
+| Notifications: channels, quiet hours, private lock-screen versions, actionable EatWell/Contacts nudges | ADR-015 (to write), M4 |
+| WorkManager unmetered background sync and subapp update checks | I-8, I-11 |
+| Cached Today snapshot painted on cold start | I-9 |
+
+## Later (separate ADRs)
+
+Two-way calendar publishing (ADR-013 #3), travel/traffic and Navigate, home/lock-screen widgets, status-bar chip, on-device LLM parsing, FCM push.
+
+## Retrospective
+
+A retro note is added here at the end of each release (what moved time-to-exit, what didn't).
