@@ -16,6 +16,8 @@ export interface MockServer {
   files: Map<string, Buffer>;
   /** core_files records created by /api/sa/files. */
   fileRecords: Map<string, Record<string, unknown>>;
+  /** Bodies received by POST /api/sa/contacts/touch (ADR-012 #3). */
+  touches: Record<string, unknown>[];
 }
 
 /** Just enough multipart/form-data parsing for the upload route. */
@@ -43,7 +45,7 @@ function parseMultipart(body: Buffer, contentType: string): { name: string; file
 
 /** Mocks the PocketBase routes the shell uses in M2. Nothing leaves the machine. */
 export async function mockPocketBase(page: Page): Promise<MockServer> {
-  const state: MockServer = { devicesCreated: [], requests: [], ops: new FakeOpsServer(), offline: false, opsDelayMs: 0, files: new Map(), fileRecords: new Map() };
+  const state: MockServer = { devicesCreated: [], requests: [], ops: new FakeOpsServer(), offline: false, opsDelayMs: 0, files: new Map(), fileRecords: new Map(), touches: [] };
   const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' };
   await page.route(`${SERVER}/**`, async (route) => {
     const req = route.request();
@@ -107,6 +109,22 @@ export async function mockPocketBase(page: Page): Promise<MockServer> {
     if (fileRec && req.method() === 'GET') {
       const r = state.fileRecords.get(fileRec[1]!);
       return r ? json(200, r) : json(404, { status: 404, message: 'Not found (mock)', data: {} });
+    }
+    // Today's contact sheet (ADR-012 #3, #4): the core_people twin, and the log-touch route. Like
+    // touch.pb.js, a repeated opId is a duplicate; the projection hook clears the person's reach-out.
+    const corePerson = /^\/api\/collections\/core_people\/records\/([a-z0-9]{15})$/.exec(url.pathname);
+    if (corePerson && req.method() === 'GET') {
+      const r = state.ops.records.get(`core_people/${corePerson[1]}`);
+      return r ? json(200, r) : json(404, { status: 404, message: 'Not found (mock)', data: {} });
+    }
+    if (url.pathname === '/api/sa/contacts/touch' && req.method() === 'POST') {
+      const body = JSON.parse(req.postData() ?? '{}') as Record<string, unknown>;
+      const dup = state.touches.some((t) => t.opId === body.opId);
+      if (!dup) {
+        state.touches.push(body);
+        for (const r of state.ops.liveRecords('core_agenda')) if (r.person === body.person && r.source_app === 'contacts' && String(r.title).startsWith('Reach out')) state.ops.editOnServer('core_agenda', r.id, { deleted: true });
+      }
+      return json(200, { id: `touch${String(state.touches.length).padStart(10, '0')}`, duplicate: dup });
     }
     // ADR-015 server push routes (notify.pb.js).
     if (url.pathname === '/api/sa/notify/subscription') return json(200, { topic: 'supra-e2etopic0000000000000000'.slice(0, 30), url: 'https://pc.tailnet.ts.net:8443/supra-e2etopic00000000000000', configured: true });

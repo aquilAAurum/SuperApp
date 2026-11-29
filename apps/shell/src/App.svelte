@@ -12,6 +12,7 @@
   import SyncCentre from './ui/SyncCentre.svelte';
   import Permissions from './ui/Permissions.svelte';
   import ShareTarget from './ui/ShareTarget.svelte';
+  import ContactSheet from './ui/today/ContactSheet.svelte';
   import Toasts from './ui/Toasts.svelte';
   import ConsentSheet from './ui/ConsentSheet.svelte';
   import { showToast } from './ui/store.ts';
@@ -40,6 +41,8 @@
   const titles = shell.titles;
   // svelte-ignore state_referenced_locally
   const pendingShare = shell.pendingShare;
+  // svelte-ignore state_referenced_locally
+  const contactSheet = shell.contactSheet;
 
   $effect(() => {
     const t = $shellState.theme;
@@ -90,6 +93,7 @@
       .onBackButton(() => {
         if (shell.consent.get()) shell.decideConsent('dismiss');
         else if (shell.pendingShare.get()) shell.dismissShare();
+        else if (shell.contactSheet.get()) shell.contactSheet.set(null);
         else if (adding) adding = false;
         else if (view === 'app' && activeApp && shell.backToApp(activeApp)) return; // the app goes back one of its own screens
         else if (view !== 'home') goHome();
@@ -154,6 +158,18 @@
   {/if}
   {#if adding}
     <QuickAdd {shell} day={selectedDay} onClose={() => (adding = false)} />
+  {/if}
+  {#if $contactSheet}
+    {#key $contactSheet.personId}
+      <ContactSheet
+        {shell}
+        sheet={$contactSheet}
+        onOpenContacts={(id) => {
+          shell.contactSheet.set(null);
+          void open('contacts', `/person/${id}`);
+        }}
+      />
+    {/key}
   {/if}
   {#if $pendingShare}
     <ShareTarget {shell} item={$pendingShare} onOpen={(appId) => void open(appId)} />

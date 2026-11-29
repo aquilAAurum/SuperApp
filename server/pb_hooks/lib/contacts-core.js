@@ -7,9 +7,11 @@
 var PHONE_CHANNELS = { phone: "phone", google_voice: "gvoice", whatsapp: "whatsapp" };
 
 /**
- * person: { id, display_name, deleted }
+ * person: { id, display_name, deleted, preferred_channel? }
  * points: [{ channel, value_norm, label, is_primary, is_valid, deleted }]
- * → the core_people fields: { displayName, phones, emails, sourceIds, deleted }
+ * → the core_people fields: { displayName, phones, emails, sourceIds, preferredChannel, deleted }
+ * preferredChannel is the owner's free-text note ("text", "WhatsApp", "email"...); Today's Message
+ * hand-off reads it (ADR-012 #4).
  */
 function project(person, points) {
   var phones = [];
@@ -35,6 +37,7 @@ function project(person, points) {
     phones: phones,
     emails: emails,
     sourceIds: { contacts: person.id },
+    preferredChannel: String(person.preferred_channel || "").trim().slice(0, 50),
     deleted: !!person.deleted,
   };
 }
@@ -47,7 +50,8 @@ function same(core, want) {
     !!core.deleted === want.deleted &&
     JSON.stringify(core.phones || []) === JSON.stringify(want.phones) &&
     JSON.stringify(core.emails || []) === JSON.stringify(want.emails) &&
-    JSON.stringify(core.sourceIds || {}) === JSON.stringify(want.sourceIds)
+    JSON.stringify(core.sourceIds || {}) === JSON.stringify(want.sourceIds) &&
+    String(core.preferredChannel || "") === want.preferredChannel
   );
 }
 
@@ -62,7 +66,7 @@ function syncCorePerson(app, id) {
   const points = app
     .findRecordsByFilter("contacts_contact_points", "entity = {:e}", "", 500, 0, { e: person.getString("entity") })
     .map((r) => JSON.parse(JSON.stringify(r.publicExport())));
-  const want = project({ id: id, display_name: person.getString("display_name"), deleted: person.getBool("deleted") }, points);
+  const want = project({ id: id, display_name: person.getString("display_name"), deleted: person.getBool("deleted"), preferred_channel: person.getString("preferred_channel") }, points);
 
   let core;
   try {
@@ -82,6 +86,7 @@ function syncCorePerson(app, id) {
     core.set("phones", want.phones);
     core.set("emails", want.emails);
     core.set("sourceIds", want.sourceIds);
+    core.set("preferredChannel", want.preferredChannel);
     core.set("deleted", want.deleted);
     app.save(core);
   }

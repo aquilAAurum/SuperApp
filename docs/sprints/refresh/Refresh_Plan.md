@@ -2,7 +2,7 @@
 
 - **Approved:** Nick, 2026-11-28 (Option B)
 - **Starts after:** the current Contacts, Weather and EatWell work is completed
-- **Gate:** ADR-012 and ADR-013 accepted (Nick, 2026-11-28); ADR-014 before R2; ADR-015 before R3
+- **Gate:** ADR-012 and ADR-013 accepted (Nick, 2026-11-28); ADR-014 before R2 S3; ADR-015 accepted (2026-11-29)
 
 Each release ends with a debug APK on the Pixel, green CI (unit, E2E + axe, PocketBase integration) and an on-device check.
 
@@ -25,22 +25,29 @@ Preview (dark Today, Stale opened, Week with filters, Quick add, light Today): [
 
 **Exit:** a time-to-exit walkthrough on the Pixel (unlock → clear one exception → lock) under 15 s, and no horizontal overflow at 360 px.
 
-## R2 "One-tap resolution" (about 2 sprints)
+## R2 "One-tap resolution" (about 2 sprints): started 2026-11-29
 
-| Item | Ref |
-| :-- | :-- |
-| Contact bottom sheet: Log touch (server route) and Message hand-off | ADR-012 #3, #4 |
-| Swipe-to-resolve with haptic tick and a button alternative | Spec §6.2 |
-| Local suggested blocks: Accept / Dismiss | ADR-012 #5 |
-| Quick-add grammar (times, durations, `+Nm drive/prep`, calories, "call <name>") + context chips | I-14 |
-| Weather glance (from the Weather app) + News digest (mini PC cron, max 2 headlines) | ADR-014 (to write) |
+Three slices, each a PR with an APK:
+
+| Slice | Items | Ref | State |
+| :-- | :-- | :-- | :-- |
+| **S1** | Contact sheet from People to reach: **Message** hand-off on the preferred channel (Text, Call, WhatsApp, Signal, Email) and **Log touch** through the server route; swipe-to-resolve on your own tasks with a haptic tick, Undo, and the checkbox as the button alternative | ADR-012 #3, #4; spec §6.2; I-19 | Built 2026-11-29 |
+| **S2** | Local suggested blocks (Accept / Dismiss); quick-add grammar (times, durations, `+Nm drive/prep`, calories, "call <name>") + context chips | ADR-012 #5; I-14 | Next |
+| **S3** | Digest: News headlines (mini PC cron, max 2) and the Weather glance (published by Weather R1; Today already shows a tile for any server glance) | ADR-014 (Proposed, needs Nick) | Waits on ADR-014 |
+
+### Build notes (S1)
+
+- **Contact sheet:** tapping a person in Aging or Stale opens a bottom sheet instead of Contacts. It reads the contact's `core_people` twin (phones, emails and the new `preferredChannel`, copied from Contacts by the projection). Hand-off buttons put the preferred channel first and open the phone's own app through the `launcher.open` allowlist (`sms:`, `tel:`, `mailto:`, `https://wa.me`, `https://signal.me`). The touch kind follows the hand-off (Call, Email, Message). "Open in Contacts" still opens the card.
+- **Log touch:** `POST /api/sa/contacts/touch` (owner only, idempotent per opId, 60/hour) writes one interaction (`source: supra-today`) and `last_touch`; the existing projection then clears the reach-out, and Today refreshes. It needs the server; offline, the sheet says so and stays open. T-50.
+- **Google Voice:** a "Google Voice" preference texts the Voice number with `sms:`. The ADR-007 targeted intent is not used because `launcher.open` allows no package-targeted intents; Android opens Voice when it is the default SMS app.
+- **Swipe-to-resolve:** a right swipe past ~30% of the row (72–120 px) marks your own task or reminder done, with a haptic tick at the threshold and an Undo toast. Vertical drags scroll; drags from the 24 px screen edges are left to Android's back gesture; Reduce motion keeps the row still. Other apps' items do not swipe (the shell only completes its own items). Swipes on the horizontal people strip were left out because they fight its scrolling; the sheet is one tap.
 
 ## R3 "Zero-open" (about 2–3 sprints, planned with M4)
 
 | Item | Ref |
 | :-- | :-- |
-| Read-only device calendars (CalendarProvider plugin, consent, per-calendar category) | ADR-013 #2 |
-| Notifications: channels, quiet hours, private lock-screen versions, actionable EatWell/Contacts nudges | ADR-015 (to write), M4 |
+| Read-only device calendars (CalendarProvider plugin, consent, per-calendar category; declined hidden, tentative as FYI; Outlook arrives through Google Calendar) | ADR-013 #2, §2.1 |
+| Actionable EatWell/Contacts nudges (channels, quiet hours and lock-screen redaction were built in M4 S3) | ADR-015, M4 |
 | WorkManager unmetered background sync and subapp update checks | I-8, I-11 |
 | Cached Today snapshot painted on cold start | I-9 |
 

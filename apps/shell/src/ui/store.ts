@@ -30,14 +30,20 @@ export interface Toast {
   id: number;
   text: string;
   kind: 'info' | 'error';
+  /** One optional action, e.g. Undo after swipe-to-resolve. */
+  action?: { label: string; run: () => void };
 }
 
 let nextToast = 1;
 export const toasts = writable<Toast[]>([]);
 
 /** Non-blocking feedback (CORE-24). Never use alert/confirm/prompt. */
-export function showToast(text: string, kind: Toast['kind'] = 'info', ms = 4000): void {
-  const t = { id: nextToast++, text, kind };
+export function showToast(text: string, kind: Toast['kind'] = 'info', ms = 4000, action?: Toast['action']): void {
+  const t: Toast = { id: nextToast++, text, kind, ...(action ? { action } : {}) };
   toasts.update((all) => [...all, t]);
-  setTimeout(() => toasts.update((all) => all.filter((x) => x.id !== t.id)), ms);
+  setTimeout(() => dismissToast(t.id), ms);
+}
+
+export function dismissToast(id: number): void {
+  toasts.update((all) => all.filter((x) => x.id !== id));
 }

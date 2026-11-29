@@ -33,6 +33,8 @@
     type Glance,
     type ReachEntry,
   } from '../../today/agenda.ts';
+  import { personIdOf } from '../../today/people.ts';
+  import { swipeResolve } from '../swipe.ts';
   import { showToast } from '../store.ts';
   import Glyph from '../Glyph.svelte';
 
@@ -139,6 +141,15 @@
   // Glances from apps that are not installed here (e.g. Weather, News published by the server) still get a tile.
   const orphanGlances = $derived($glances.filter((g) => !apps.some((a) => a.status.appId === g.app_id)));
 
+  /** A reach-out opens the contact sheet (log touch, message) instead of the Contacts app (ADR-012 #3). */
+  function reach(e: ReachEntry) {
+    const personId = personIdOf(e.item);
+    if (!personId) return activate(e.item);
+    const name = e.item.title.replace(/^Reach out to /, '');
+    const status = e.neverTouched ? 'No touch logged yet' : e.daysOverdue === 0 ? 'Due today' : `${e.daysOverdue} day${e.daysOverdue === 1 ? '' : 's'} overdue`;
+    shell.contactSheet.set({ personId, name, status });
+  }
+
   function activate(i: AgendaItem) {
     const app = appOfLink(i.deep_link) ?? (i.source_app !== 'shell' ? i.source_app : null);
     if (app && shell.bundles.has(app)) onOpen(app, routeOfLink(i.deep_link));
@@ -148,6 +159,14 @@
   async function toggle(i: AgendaItem) {
     await shell.today.toggleDone(i);
   }
+
+  /** Swipe right on an open task or reminder of your own: done, with Undo (spec §6.2). */
+  async function resolveBySwipe(i: AgendaItem) {
+    if (!checkable(i) || !isOpen(i)) return;
+    await shell.today.toggleDone(i);
+    showToast(`Done: ${i.title}`, 'info', 6000, { label: 'Undo', run: () => void shell.today.toggleDone({ ...i, status: 'done' }) });
+  }
+  const swipeOpts = (i: AgendaItem) => ({ enabled: checkable(i) && isOpen(i), onResolve: () => void resolveBySwipe(i), onArm: () => shell.tick() });
 
   async function focus(lengthMin?: number) {
     if (!nn.focusWindow) return;
@@ -249,7 +268,7 @@
           <ul class="strip" aria-label="Aging" data-testid="reach-aging">
             {#each piles.aging.slice(0, PILE_CAP) as e (e.item.id)}
               <li>
-                <button type="button" class="person" class:fresh={e.neverTouched} onclick={() => activate(e.item)}>
+                <button type="button" class="person" class:fresh={e.neverTouched} onclick={() => reach(e)}>
                   <span class="avatar" aria-hidden="true">{initialsOf(e.item.title)}</span>
                   <span class="pname">{shortName(e.item.title)}</span><span class="visually-hidden">: {personLabel(e)}</span>
                 </button>
@@ -274,7 +293,7 @@
           <ul id="reach-stale" class="strip" aria-label="Stale" hidden={!showStale} data-testid="reach-stale">
             {#each piles.stale.slice(0, PILE_CAP) as e (e.item.id)}
               <li>
-                <button type="button" class="person stale" onclick={() => activate(e.item)}>
+                <button type="button" class="person stale" onclick={() => reach(e)}>
                   <span class="avatar" aria-hidden="true">{initialsOf(e.item.title)}</span>
                   <span class="pname">{shortName(e.item.title)}</span><span class="visually-hidden">: {personLabel(e)}</span>
                 </button>
@@ -301,7 +320,7 @@
         <div class="zhead"><h2 id="att-h">Still open</h2><span class="badge warn"><span class="num">{attention.length}</span></span></div>
         <ul class="rows">
           {#each attention as i (i.id)}
-            <li class="row">
+            <li class="row" class:swipeable={checkable(i)} use:swipeResolve={swipeOpts(i)} data-testid={`open-${i.id}`}>
               {#if i.source_app === 'shell'}
                 <input type="checkbox" id={`done-${i.id}`} checked={!isOpen(i)} onchange={() => toggle(i)} />
                 <label for={`done-${i.id}`}>{i.title}</label>
@@ -341,7 +360,7 @@
           {:else if e.type === 'free'}
             <li class="free"><span class="freebar num">Free · {fmtDuration(e.endMin - e.startMin)}</span></li>
           {:else}
-            <li class="item cat-{categoryOf(e.item)}" class:fyi={isFyi(e.item)} class:done={!isOpen(e.item)} data-testid={`agenda-${e.item.id}`}>
+            <li class="item cat-{categoryOf(e.item)}" class:fyi={isFyi(e.item)} class:done={!isOpen(e.item)} class:swipeable={checkable(e.item)} use:swipeResolve={swipeOpts(e.item)} data-testid={`agenda-${e.item.id}`}>
               <time class="time num">{fmtClock(e.startMin)}</time>
               <span class="bar" aria-hidden="true"></span>
               <div class="body">
@@ -811,6 +830,18 @@
   .timeline {
     display: flex;
     flex-direction: column;
+  }
+  /* Swipe-to-resolve (spec §6.2): vertical scrolling stays with the browser, sideways drags come to the row. */
+  .swipeable {
+    touch-action: pan-y;
+    position: relative;
+  }
+  .swipeable:global(.swiping) {
+    background: color-mix(in srgb, var(--color-success) 8%, transparent);
+  }
+  .swipeable:global(.armed) {
+    background: color-mix(in srgb, var(--color-success) 18%, transparent);
+    box-shadow: inset 3px 0 0 var(--color-success);
   }
   .item {
     display: grid;

@@ -44,11 +44,16 @@ test.describe('Contacts subapp', () => {
     await expect(page.getByTestId('tile-contacts')).toContainText('Contacts');
   });
 
-  test('a person on Today opens their card in Contacts, cold and while Contacts is running', async ({ page }) => {
-    await page.getByTestId('reach-aging').getByRole('button', { name: /Reach out to Ava Torres/ }).click();
+  test('a person on Today opens their card in Contacts from the contact sheet, cold and while Contacts is running', async ({ page }) => {
+    const viaSheet = async (name: RegExp) => {
+      await page.getByTestId('reach-aging').getByRole('button', { name }).click();
+      await page.getByTestId('contact-sheet').getByRole('button', { name: 'Open in Contacts' }).click();
+      await expect(page.getByTestId('contact-sheet')).toBeHidden();
+    };
+    await viaSheet(/Reach out to Ava Torres/);
     await expect(contacts(page).getByRole('heading', { level: 2, name: 'Ava Torres' })).toBeVisible({ timeout: 10_000 });
     await page.getByRole('button', { name: 'Back to launcher' }).click();
-    await page.getByTestId('reach-aging').getByRole('button', { name: /Reach out to Ben Okafor/ }).click();
+    await viaSheet(/Reach out to Ben Okafor/);
     await expect(contacts(page).getByRole('heading', { level: 2, name: 'Ben Okafor' })).toBeVisible();
   });
 

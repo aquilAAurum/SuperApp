@@ -36,6 +36,7 @@ describe('contacts → core_people projection (SA-2026-007 §4.4.0)', () => {
         { address: 'ava@work.example', label: null, primary: false },
       ],
       sourceIds: { contacts: 'abcdefghij12345' },
+      preferredChannel: '',
       deleted: false,
     });
   });
@@ -46,6 +47,9 @@ describe('contacts → core_people projection (SA-2026-007 §4.4.0)', () => {
     expect(same({ ...want }, want)).toBe(true);
     expect(same({ ...want, displayName: 'Ava T.' }, want)).toBe(false);
     expect(same({ ...want, emails: [] }, want)).toBe(false);
+    const pref = project({ ...person, preferred_channel: ' WhatsApp ' }, []);
+    expect(pref.preferredChannel).toBe('WhatsApp');
+    expect(same({ ...pref, preferredChannel: '' }, pref)).toBe(false);
     expect(project({ ...person, deleted: true }, []).deleted).toBe(true);
   });
 });

@@ -223,6 +223,11 @@ export class ServerClient {
     return this.client().send(`/api/sa/notify/subscription?device=${encodeURIComponent(deviceId)}`, { method: 'GET' });
   }
 
+  /** ADR-012 #3: Today's "Log touch". Idempotent per opId, so a retry never logs twice. */
+  async logTouch(t: { opId: string; person: string; kind: string; note: string; day: string }): Promise<{ id: string; duplicate: boolean }> {
+    return this.client().send('/api/sa/contacts/touch', { method: 'POST', body: t });
+  }
+
   /** Asks the server to push a test notification to every device of this user. */
   async sendTestPush(): Promise<{ devices: number; sent: number; error?: string; limited?: boolean }> {
     return this.client().send('/api/sa/notify/test', { method: 'POST' });
