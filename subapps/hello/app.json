@@ -15,7 +15,8 @@
       "data.own"
     ],
     "optional": [
-      "apps.launch"
+      "apps.launch",
+      "device.location"
     ]
   },
   "collections": [

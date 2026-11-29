@@ -69,6 +69,11 @@
     <!-- v1 permissions only (spec rule). Later ones (location, contacts, notifications) arrive with M4. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- M4 S2 (SA-2026-004): asked in context, after Supra's consent sheet; never at start-up. -->
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-feature android:name="android.hardware.location.gps" android:required="false" />
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
 
     <!-- Health Connect, with its feature (ADR-010). Must match HEALTH_*_PERMISSION in
          packages/contracts/src/health.ts and the allow-list in tools/validate.mjs. -->

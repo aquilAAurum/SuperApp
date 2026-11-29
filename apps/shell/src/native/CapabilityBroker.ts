@@ -9,6 +9,8 @@ import { Capacitor, registerPlugin } from '@capacitor/core';
 import { App } from '@capacitor/app';
 import { AppLauncher } from '@capacitor/app-launcher';
 import { Device } from '@capacitor/device';
+import { Geolocation } from '@capacitor/geolocation';
+import { Contacts } from '@capacitor-community/contacts';
 import { Haptics, ImpactStyle } from '@capacitor/haptics';
 import { Network } from '@capacitor/network';
 import { Preferences } from '@capacitor/preferences';
@@ -18,6 +20,7 @@ import type { Capabilities, FormFactor, HealthBucket, HealthReadMetric, HealthUn
 import type { SqlDatabase } from '../sync/sqlite-kv.ts';
 import type { DevicePort, HealthPort } from '../bridge/device-handlers.ts';
 import type { LaunchTarget } from '../launcher/external.ts';
+import { DevicePermissionError, type RawContact, type RawPosition } from '../device/sensors.ts';
 
 /**
  * In-repo Kotlin plugin (apps/shell/android/app/src/main/java/dev/superapp/shell/HealthConnectPlugin.kt,
@@ -109,7 +112,7 @@ export class CapabilityBroker {
     const native = this.isNative;
     return {
       health: native && this.healthAvailable,
-      location: native,
+      location: native || (typeof navigator !== 'undefined' && 'geolocation' in navigator),
       contacts: native,
       haptics: native,
       battery: true,
@@ -230,6 +233,42 @@ export class CapabilityBroker {
     return (await AppLauncher.openUrl({ url: t.kind === 'package' ? t.package : t.url })).completed;
   }
 
+  /**
+   * One location fix (SA-2026-004 S2). The Android permission is asked here, at the moment of use,
+   * after the Supra consent sheet; coarse-only permission is accepted. Precision is decided by the
+   * handler (shapeLocation), never here.
+   */
+  async location(highAccuracy: boolean): Promise<RawPosition> {
+    if (this.isNative) {
+      let p = await Geolocation.checkPermissions();
+      if (p.location !== 'granted' && p.coarseLocation !== 'granted') p = await Geolocation.requestPermissions({ permissions: highAccuracy ? ['location', 'coarseLocation'] : ['coarseLocation'] });
+      if (p.location !== 'granted' && p.coarseLocation !== 'granted') throw new DevicePermissionError('location');
+    }
+    try {
+      const pos = await Geolocation.getCurrentPosition({ enableHighAccuracy: highAccuracy, timeout: 15_000, maximumAge: 60_000 });
+      return { lat: pos.coords.latitude, lon: pos.coords.longitude, accuracy: pos.coords.accuracy, timestamp: pos.timestamp };
+    } catch (err) {
+      // The browser reports a denied prompt as an error with code 1 (PERMISSION_DENIED).
+      if ((err as { code?: unknown }).code === 1 || /denied/i.test((err as Error).message)) throw new DevicePermissionError('location');
+      throw err;
+    }
+  }
+
+  /** The address book, read-only (names, phones, emails). Not available in the browser build. */
+  async contacts(): Promise<RawContact[] | null> {
+    if (!this.isNative) return null;
+    let p = await Contacts.checkPermissions();
+    if (p.contacts !== 'granted' && p.contacts !== 'limited') p = await Contacts.requestPermissions();
+    if (p.contacts !== 'granted' && p.contacts !== 'limited') throw new DevicePermissionError('contacts');
+    const r = await Contacts.getContacts({ projection: { name: true, phones: true, emails: true } });
+    return r.contacts.map((c) => ({
+      id: c.contactId,
+      name: c.name?.display ?? ([c.name?.given, c.name?.family].filter(Boolean).join(' ') || null),
+      phones: (c.phones ?? []).map((x) => x.number),
+      emails: (c.emails ?? []).map((x) => x.address),
+    }));
+  }
+
   /** The subset of the broker the device.* bridge handlers use. */
   devicePort(): DevicePort {
     return {
@@ -240,6 +279,8 @@ export class CapabilityBroker {
       network: () => this.network(),
       canLaunch: (t) => this.canLaunch(t),
       launch: (t) => this.launch(t),
+      location: (high) => this.location(high),
+      contacts: () => this.contacts(),
     };
   }
 }
