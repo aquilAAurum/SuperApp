@@ -52,6 +52,57 @@
   }
 
   // svelte-ignore state_referenced_locally
+  const quiet = shell.quietHours;
+  let subscription = $state<{ url: string | null; configured: boolean } | null>(null);
+  let pushBusy = $state(false);
+
+  async function changeQuiet(which: 'start' | 'end', e: Event) {
+    const v = (e.currentTarget as HTMLInputElement).value;
+    if (!/^\d{2}:\d{2}$/.test(v)) return;
+    await shell.setQuietHours({ ...$quiet, [which]: v });
+    showToast(`Quiet hours ${which === 'start' ? 'start' : 'end'} at ${v}.`);
+  }
+
+  async function testLocal() {
+    try {
+      if (!(await shell.testLocalNotification())) showToast('Notifications are off for Supra in Android Settings.', 'error');
+    } catch (err) {
+      showToast(`Couldn't show a notification: ${(err as Error).message}`, 'error');
+    }
+  }
+
+  async function showSubscription() {
+    try {
+      subscription = await shell.notifySubscription();
+      if (!subscription) showToast('Sign in first.', 'error');
+    } catch (err) {
+      showToast(`Couldn't reach the server: ${(err as Error).message}`, 'error');
+    }
+  }
+
+  async function copySubscription() {
+    if (!subscription?.url) return;
+    try {
+      await navigator.clipboard.writeText(subscription.url);
+      showToast('Copied. Paste it into the ntfy app.');
+    } catch {
+      showToast('Copy failed. Select the address and copy it by hand.', 'error');
+    }
+  }
+
+  async function testPush() {
+    pushBusy = true;
+    try {
+      const r = await shell.sendTestPush();
+      showToast(r.limited ? 'Too many pushes just now. Try again later.' : r.sent > 0 ? `Test push sent to ${r.sent} of ${r.devices} device(s).` : `No push sent (${r.error ?? 'ntfy is not set up on the server'}).`, r.sent > 0 ? 'info' : 'error');
+    } catch (err) {
+      showToast(`Couldn't reach the server: ${(err as Error).message}`, 'error');
+    } finally {
+      pushBusy = false;
+    }
+  }
+
+  // svelte-ignore state_referenced_locally
   let grantCount = $state(shell.grants.entries().length);
   $effect(() => shell.grants.onChange(() => (grantCount = shell.grants.entries().length)));
 
@@ -89,6 +140,40 @@
   <p data-testid="settings-server">{$shellState.serverUrl ?? 'Not configured'}</p>
   <p class="muted">Signed in as {$shellState.user?.email ?? '—'}</p>
   <button type="button" onclick={signOut}>Sign out</button>
+</section>
+
+<section class="section" aria-labelledby="notify-h" data-testid="settings-notifications">
+  <h2 id="notify-h">Notifications</h2>
+  <p class="muted">During quiet hours only urgent alerts come through; nudges and briefs wait until the end.</p>
+  <div class="two">
+    <div>
+      <label for="quiet-start">Quiet from</label>
+      <input id="quiet-start" type="time" value={$quiet.start} onchange={(e) => changeQuiet('start', e)} />
+    </div>
+    <div>
+      <label for="quiet-end">Until</label>
+      <input id="quiet-end" type="time" value={$quiet.end} onchange={(e) => changeQuiet('end', e)} />
+    </div>
+  </div>
+  <div class="buttons">
+    <button type="button" onclick={testLocal}>Send a test notification</button>
+  </div>
+  <h3>Push from your server</h3>
+  <p class="muted">Alerts from the mini PC (weather warnings, the evening brief) arrive through the ntfy app, even when Supra is closed. Install ntfy from the Play Store, then subscribe to this device's address.</p>
+  {#if subscription}
+    {#if subscription.url}
+      <p class="sub"><code data-testid="ntfy-subscription">{subscription.url}</code></p>
+      <div class="buttons">
+        <button type="button" onclick={copySubscription}>Copy address</button>
+        <button type="button" onclick={testPush} disabled={pushBusy}>{pushBusy ? 'Sending…' : 'Send a test push'}</button>
+      </div>
+      <p class="muted small">In ntfy: + → Subscribe to topic → paste the address (it includes your server). Keep it private: anyone with it could read these pushes.</p>
+    {:else}
+      <p class="muted" data-testid="ntfy-not-configured">Push isn't set up on the server yet. Re-run tools\install-windows.ps1 on the mini PC (it installs ntfy), then come back here.</p>
+    {/if}
+  {:else}
+    <button type="button" onclick={showSubscription}>Set up push</button>
+  {/if}
 </section>
 
 <section class="section">
@@ -154,6 +239,35 @@
     background: none;
     min-width: var(--tap-target);
     padding: 0;
+  }
+  .two {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: var(--space-3);
+    margin-bottom: var(--space-3);
+  }
+  .buttons {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+  }
+  h3 {
+    margin: var(--space-4) 0 var(--space-1);
+    font-size: var(--font-size-sm);
+    font-weight: var(--weight-semibold);
+  }
+  .sub code {
+    display: block;
+    padding: var(--space-2) var(--space-3);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-md);
+    background: var(--color-surface);
+    font-family: var(--font-mono);
+    font-size: var(--font-size-xs);
+    word-break: break-all;
+  }
+  .small {
+    font-size: var(--font-size-xs);
   }
   .nav {
     list-style: none;

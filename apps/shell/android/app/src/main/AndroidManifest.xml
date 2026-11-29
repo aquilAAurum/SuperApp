@@ -74,6 +74,8 @@
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-feature android:name="android.hardware.location.gps" android:required="false" />
     <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <!-- M4 S3 (ADR-015): asked the first time an app posts after consent, never at start-up. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <!-- Health Connect, with its feature (ADR-010). Must match HEALTH_*_PERMISSION in
          packages/contracts/src/health.ts and the allow-list in tools/validate.mjs. -->

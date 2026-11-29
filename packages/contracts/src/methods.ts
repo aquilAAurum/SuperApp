@@ -151,7 +151,28 @@ export const METHODS = {
   'files.getUrl': { params: obj({ id: RECORD_ID }, ['id']), scopes: fixed('files.read'), since: 'M4' },
 
   // notify (M4)
-  'notify.post': { params: obj({ title: str(120), body: str(1000), deepLink: str(512, { pattern: '^superapp://' }) }, ['title']), scopes: fixed('notify.post'), since: 'M4' },
+  // API 1.3 (ADR-015): channel, id (a repost with the same id replaces), up to 2 actions, scheduled `at`.
+  // The `alerts` channel also needs the `notify.alerts` scope (its own consent).
+  'notify.post': {
+    params: obj(
+      {
+        title: str(120),
+        body: str(1000),
+        deepLink: str(512, { pattern: '^superapp://' }),
+        channel: { enum: ['alerts', 'nudges', 'briefs', 'status'] },
+        id: str(64, { pattern: '^[A-Za-z0-9_-]{1,64}$' }),
+        at: str(40, { pattern: '^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}' }),
+        actions: {
+          type: 'array',
+          maxItems: 2,
+          items: obj({ id: str(32, { pattern: '^[a-z][a-z0-9_]{0,31}$' }), label: str(24) }, ['id', 'label']),
+        },
+      },
+      ['title'],
+    ),
+    scopes: (p: Record<string, unknown>) => (p.channel === 'alerts' ? ['notify.post', 'notify.alerts'] : ['notify.post']),
+    since: 'M4',
+  },
   'notify.cancel': { params: obj({ id: str(64) }, ['id']), scopes: fixed('notify.post'), since: 'M4' },
   'notify.badge': { params: obj({ count: { type: 'integer', minimum: 0, maximum: 9999 } }, ['count']), scopes: fixed('notify.post'), since: 'M4' },
 

@@ -36,6 +36,25 @@ Upload to the server `subapps` collection arrives with the App manager (M5). Unt
 
 An app with its own screens calls `sa.app.handleBack(true)` while it has somewhere to go back to and `sa.app.handleBack(false)` at its first screen; `sa.app.onBack(fn)` receives each press meanwhile. Without it, Back closes the app (SA-U4). Shells before 1.2 reject the call, so catch it. `subapps/contacts` shows the pattern.
 
+## Notifications (bridge API 1.3, ADR-015)
+
+Declare `notify.post` in `app.json` (and `notify.alerts` too, if you need the urgent channel). Then:
+
+```ts
+await sa.notify.post({ title: 'Log lunch', body: 'You usually eat around now.', id: 'lunch', deepLink: 'superapp://eatwell/log', actions: [{ id: 'log', label: 'Log it' }] });
+sa.notify.onAction(({ id, action }) => { /* the owner tapped an action while the app was running */ });
+```
+
+How the shell treats every notification:
+- **Title:** the shell adds your app's name.
+- **Channels:** `nudges` is the default. `briefs` and `status` are quieter. `alerts` needs the `notify.alerts` consent.
+- **Quiet hours:** nudges and briefs are held until quiet hours end, and the result says `held: true`.
+- **Rate limit:** at most one new nudge per 3 hours. Reusing the same `id` updates the notification instead, which is not limited.
+- **Lock screen:** the text is hidden until the phone is unlocked.
+- **Deep links:** `deepLink` must point at your own app.
+- **Timing:** `at` (local `YYYY-MM-DDTHH:MM`) schedules it for later.
+- **Older shells:** before 1.3 these calls are rejected, so catch them.
+
 ## Publish an update (no APK, ADR-009)
 
 1. Bump `version` in `app.json` and `package.json` (published versions are immutable and must increase).

@@ -10,6 +10,7 @@ import { App } from '@capacitor/app';
 import { AppLauncher } from '@capacitor/app-launcher';
 import { Device } from '@capacitor/device';
 import { Geolocation } from '@capacitor/geolocation';
+import { LocalNotifications } from '@capacitor/local-notifications';
 import { Contacts } from '@capacitor-community/contacts';
 import { Haptics, ImpactStyle } from '@capacitor/haptics';
 import { Network } from '@capacitor/network';
@@ -21,6 +22,8 @@ import type { SqlDatabase } from '../sync/sqlite-kv.ts';
 import type { DevicePort, HealthPort } from '../bridge/device-handlers.ts';
 import type { LaunchTarget } from '../launcher/external.ts';
 import { DevicePermissionError, type RawContact, type RawPosition } from '../device/sensors.ts';
+import { CHANNELS } from '../notify/policy.ts';
+import type { NativeNotification, NotifyPort } from '../notify/handlers.ts';
 
 /**
  * In-repo Kotlin plugin (apps/shell/android/app/src/main/java/dev/superapp/shell/HealthConnectPlugin.kt,
@@ -267,6 +270,74 @@ export class CapabilityBroker {
       phones: (c.phones ?? []).map((x) => x.number),
       emails: (c.emails ?? []).map((x) => x.address),
     }));
+  }
+
+  // --- notifications (ADR-015) ---
+
+  private channelsReady: Promise<void> | null = null;
+  private registeredActionTypes = new Set<string>();
+  /** Browser build: notifications are shown as toasts by the shell (set by Shell). */
+  webNotify: (n: NativeNotification) => void = () => undefined;
+
+  /** Shell-owned Android channels; lock-screen visibility private on all of them (ADR-015 #2, #5). */
+  private ensureChannels(): Promise<void> {
+    if (!this.isNative) return Promise.resolve();
+    this.channelsReady ??= (async () => {
+      for (const c of CHANNELS) await LocalNotifications.createChannel({ id: c.id, name: c.name, description: c.description, importance: c.importance, visibility: 0, vibration: c.importance >= 3 });
+    })();
+    return this.channelsReady;
+  }
+
+  readonly notify: NotifyPort = {
+    ensurePermission: async () => {
+      if (!this.isNative) return true;
+      await this.ensureChannels();
+      let p = await LocalNotifications.checkPermissions();
+      if (p.display === 'prompt' || p.display === 'prompt-with-rationale') p = await LocalNotifications.requestPermissions();
+      return p.display === 'granted';
+    },
+    schedule: async (n) => {
+      if (!this.isNative) {
+        const delay = Math.max(0, n.at.getTime() - Date.now());
+        setTimeout(() => this.webNotify(n), Math.min(delay, 2 ** 31 - 1));
+        return;
+      }
+      await this.ensureChannels();
+      let actionTypeId: string | undefined;
+      if (n.actions.length) {
+        actionTypeId = `${n.appId}.${n.actions.map((a) => a.id).join('.')}`;
+        if (!this.registeredActionTypes.has(actionTypeId)) {
+          await LocalNotifications.registerActionTypes({ types: [{ id: actionTypeId, actions: n.actions.map((a) => ({ id: a.id, title: a.label })) }] });
+          this.registeredActionTypes.add(actionTypeId);
+        }
+      }
+      await LocalNotifications.schedule({
+        notifications: [
+          {
+            id: n.nid,
+            title: n.title,
+            body: n.body,
+            channelId: n.channel,
+            schedule: n.at.getTime() > Date.now() + 1000 ? { at: n.at, allowWhileIdle: true } : undefined,
+            actionTypeId,
+            extra: { appId: n.appId, id: n.id, deepLink: n.deepLink },
+          },
+        ],
+      });
+    },
+    cancel: async (nid) => {
+      if (this.isNative) await LocalNotifications.cancel({ notifications: [{ id: nid }] });
+    },
+  };
+
+  /** A notification was tapped (`action` = 'tap') or one of its actions chosen. */
+  async onNotificationAction(fn: (e: { appId: string; id: string; action: string; deepLink: string | null }) => void): Promise<() => void> {
+    if (!this.isNative) return () => undefined;
+    const h = await LocalNotifications.addListener('localNotificationActionPerformed', (a) => {
+      const x = (a.notification.extra ?? {}) as { appId?: string; id?: string; deepLink?: string | null };
+      if (typeof x.appId === 'string' && typeof x.id === 'string') fn({ appId: x.appId, id: x.id, action: a.actionId, deepLink: x.deepLink ?? null });
+    });
+    return () => void h.remove();
   }
 
   /** The subset of the broker the device.* bridge handlers use. */

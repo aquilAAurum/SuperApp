@@ -67,6 +67,9 @@ export async function mockPocketBase(page: Page): Promise<MockServer> {
       return json(200, { id: 'device000000001', ...body });
     }
     if (url.pathname.startsWith('/api/collections/core_devices/records/')) return json(200, { id: url.pathname.split('/').pop() });
+    // ADR-015 server push routes (notify.pb.js).
+    if (url.pathname === '/api/sa/notify/subscription') return json(200, { topic: 'supra-e2etopic0000000000000000'.slice(0, 30), url: 'https://pc.tailnet.ts.net:8443/supra-e2etopic00000000000000', configured: true });
+    if (url.pathname === '/api/sa/notify/test' && req.method() === 'POST') return json(200, { devices: 1, sent: 1 });
     return json(404, { status: 404, message: 'Not found (mock)', data: {} });
   });
   return state;

@@ -11,6 +11,9 @@ import { MemoryGrantStore, grantedScopes, type Decision } from './bridge/permiss
 import { coreHandlers } from './bridge/handlers.ts';
 import { deviceHandlers } from './bridge/device-handlers.ts';
 import { GrantsMirror } from './bridge/grants-mirror.ts';
+import { notifyHandlers } from './notify/handlers.ts';
+import { DEFAULT_QUIET_HOURS, validQuietHours, type QuietHours } from './notify/policy.ts';
+import { routeOfLink } from './today/agenda.ts';
 import { EXTERNAL_APPS, parseLaunchTarget, type ExternalApp } from './launcher/external.ts';
 import { SubappLifecycle, type AppStatus } from './host/lifecycle.ts';
 import { domFrameFactory } from './host/frames.ts';
@@ -41,6 +44,7 @@ export interface ConsentRequest {
 }
 
 const GRANTS_PREF = 'grants.v1';
+const QUIET_PREF = 'notify.quiet.v1';
 
 export interface ShellState {
   user: SignedInUser | null;
@@ -85,6 +89,10 @@ export class Shell {
   private consentPending = new Map<string, Promise<void>>();
   /** Set by the UI: called when an app asks to close or crashes while visible. */
   onAppClosed: (appId: string) => void = () => undefined;
+  /** A notification was tapped: open its app on the route from its deep link (set by App.svelte). */
+  onNotificationOpen: (appId: string, route: string) => void = () => undefined;
+  /** ADR-015 #3 (Settings → Notifications). */
+  readonly quietHours: Writable<QuietHours> = writable(DEFAULT_QUIET_HOURS);
 
   private readonly handlers: Partial<Record<MethodName, Handler>>;
   readonly sync: SyncEngine;
@@ -143,7 +151,14 @@ export class Shell {
       setPref: (k, v) => this.broker.setPref(k, v),
       logger: log,
     });
-    Object.assign(this.handlers, dataHandlers(this.sync), deviceHandlers(this.broker.devicePort(), log));
+    Object.assign(
+      this.handlers,
+      dataHandlers(this.sync),
+      deviceHandlers(this.broker.devicePort(), log),
+      notifyHandlers({ port: this.broker.notify, appName: (id) => this.bundles.get(id)?.manifest.name ?? id, quietHours: () => this.quietHours.get(), logger: log }),
+    );
+    // Browser builds have no Android notifications: show them as toasts so flows are testable.
+    this.broker.webNotify = (n) => showToast(n.body ? `${n.title}: ${n.body}` : n.title);
     this.router = new BridgeRouter({
       logger: log,
       grants: this.grants,
@@ -207,7 +222,12 @@ export class Shell {
   }
 
   async boot(): Promise<'setup' | 'home'> {
-    const [url, safe, theme, grants] = await Promise.all([this.broker.getPref('serverUrl'), this.broker.getPref('safeMode'), this.broker.getPref('theme'), this.broker.getPref(GRANTS_PREF)]);
+    const [url, safe, theme, grants, quiet] = await Promise.all([this.broker.getPref('serverUrl'), this.broker.getPref('safeMode'), this.broker.getPref('theme'), this.broker.getPref(GRANTS_PREF), this.broker.getPref(QUIET_PREF)]);
+    try {
+      this.quietHours.set(validQuietHours(quiet ? (JSON.parse(quiet) as Partial<QuietHours>) : null));
+    } catch {
+      this.quietHours.set(DEFAULT_QUIET_HOURS);
+    }
     try {
       if (grants) this.grants.load(JSON.parse(grants));
     } catch {
@@ -276,6 +296,15 @@ export class Shell {
       else this.sync.setOnline(false);
     }).then((off) => this.cleanups.push(off));
     void this.broker.onResume(() => void this.onResume()).then((off) => this.cleanups.push(off));
+    // ADR-015 #7: a tap opens the app on its deep link; an action goes to the app if it is running.
+    void this.broker
+      .onNotificationAction((e) => {
+        log.info('notify.opened', { appId: e.appId, action: e.action === 'tap' ? 'tap' : 'action' });
+        if (!this.bundles.has(e.appId)) return;
+        if (e.action !== 'tap' && this.router.emit(e.appId, 'notify.action', { id: e.id, action: e.action })) return;
+        this.onNotificationOpen(e.appId, routeOfLink(e.deepLink));
+      })
+      .then((off) => this.cleanups.push(off));
     const updates = setInterval(() => void this.checkForUpdates(), Shell.UPDATE_INTERVAL_MS);
     this.cleanups.push(() => clearInterval(updates));
     void this.onResume();
@@ -406,6 +435,30 @@ export class Shell {
     this.lifecycle.setSafeMode(on);
     this.state.update((s) => ({ ...s, safeMode: on }));
     log.info('shell.safe_mode', { on });
+  }
+
+  /** Settings → Notifications → "Send a test notification" (asks for the Android permission in context). */
+  async testLocalNotification(): Promise<boolean> {
+    if (!(await this.broker.notify.ensurePermission())) return false;
+    await this.broker.notify.schedule({ nid: 1, appId: 'shell', id: 'test', channel: 'status', title: 'Supra: Test notification', body: 'Notifications from Supra work.', at: new Date(), deepLink: null, actions: [] });
+    log.info('notify.test_local', {});
+    return true;
+  }
+
+  async notifySubscription(): Promise<{ topic: string; url: string | null; configured: boolean } | null> {
+    const deviceId = this.state.get().deviceId;
+    if (!deviceId) return null;
+    return this.server.notifySubscription(deviceId);
+  }
+
+  sendTestPush(): Promise<{ devices: number; sent: number; error?: string; limited?: boolean }> {
+    return this.server.sendTestPush();
+  }
+
+  async setQuietHours(q: QuietHours): Promise<void> {
+    const v = validQuietHours(q);
+    this.quietHours.set(v);
+    await this.broker.setPref(QUIET_PREF, JSON.stringify(v));
   }
 
   async setTheme(theme: ShellState['theme']): Promise<void> {

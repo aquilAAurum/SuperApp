@@ -57,6 +57,29 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8090/api/sa/agenda/rebuild 
 
 Restarting the service (`Restart-Service superapp-pocketbase`) does the same.
 
+### 1.3 Push notifications through ntfy (ADR-015)
+
+`tools/install-windows.ps1` installs ntfy 2.38.3 (checksum-verified) and sets it up as follows:
+- **Service:** `superapp-ntfy`, listening on `127.0.0.1:8091` only.
+- **Phone access:** Tailscale Serve publishes it on the tailnet at `https://<this-pc>.<tailnet>.ts.net:8443`.
+- **PocketBase:** told where ntfy is through `SUPRA_NTFY_URL` and `SUPRA_NTFY_PUBLIC_URL`.
+
+Re-running the installer as Administrator is enough to add it to an existing mini PC.
+
+**On the phone:**
+1. Install **ntfy** from the Play Store.
+2. In Supra, open **Settings → Notifications → Set up push**, then tap **Copy address**.
+3. In ntfy, tap **+ → Subscribe to topic** and paste the address.
+4. Back in Supra, tap **Send a test push**.
+
+Each device has its own secret topic. Keep the address private: anyone on your tailnet who has it can read these pushes.
+
+**Checks:**
+- `Get-Service superapp-ntfy` shows Running.
+- `tailscale serve status` lists port 8443.
+- Logs are in `C:\superapp\ntfy\logs\ntfy.log`.
+- PocketBase logs `notify.pushed` with device and sent counts, never the message text.
+
 ## 2. Phone
 
 1. Download the APK from the GitHub Release (or the CI `superapp-debug-apk` artifact) and install it (`adb install` or the Android installer).

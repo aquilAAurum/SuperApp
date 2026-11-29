@@ -175,6 +175,16 @@ export class ServerClient {
     };
   }
 
+  /** ADR-015 #8: this device's ntfy subscription address (null until the server has a public ntfy URL). */
+  async notifySubscription(deviceId: string): Promise<{ topic: string; url: string | null; configured: boolean }> {
+    return this.client().send(`/api/sa/notify/subscription?device=${encodeURIComponent(deviceId)}`, { method: 'GET' });
+  }
+
+  /** Asks the server to push a test notification to every device of this user. */
+  async sendTestPush(): Promise<{ devices: number; sent: number; error?: string; limited?: boolean }> {
+    return this.client().send('/api/sa/notify/test', { method: 'POST' });
+  }
+
   async heartbeat(deviceId: string): Promise<void> {
     try {
       await this.client().collection('core_devices').update(deviceId, { lastSeen: new Date().toISOString() });

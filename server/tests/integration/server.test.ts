@@ -271,6 +271,34 @@ describe('published subapps (ADR-009)', () => {
   });
 });
 
+describe('server push through ntfy (ADR-015, SA-2026-004 S3)', () => {
+  it('gives each device a hidden secret topic and the owner a subscription address', async () => {
+    const rec = await api(`/api/collections/core_devices/records/${deviceId}`, { token: user });
+    expect(rec.status).toBe(200);
+    expect(rec.body).not.toHaveProperty('ntfy_topic'); // hidden from the normal API
+    const sub = await api(`/api/sa/notify/subscription?device=${deviceId}`, { token: user });
+    expect(sub.status).toBe(200);
+    expect(sub.body.topic).toMatch(/^supra-[a-z0-9]{24}$/);
+    // CI sets no public ntfy URL, so there is nothing to subscribe to yet.
+    expect(sub.body).toMatchObject({ url: null, configured: false });
+    const again = await api(`/api/sa/notify/subscription?device=${deviceId}`, { token: user });
+    expect(again.body.topic).toBe(sub.body.topic);
+  });
+
+  it('refuses other people and anonymous callers', async () => {
+    expect((await api(`/api/sa/notify/subscription?device=${deviceId}`)).status).toBeGreaterThanOrEqual(401);
+    expect((await api('/api/sa/notify/subscription?device=aaaaaaaaaaaaaaa', { token: user })).status).toBe(404);
+    expect((await api('/api/sa/notify/test', { method: 'POST' })).status).toBeGreaterThanOrEqual(401);
+  });
+
+  it('a test push reports per-device results without failing when ntfy is not running', async () => {
+    const r = await api('/api/sa/notify/test', { method: 'POST', token: user });
+    expect(r.status).toBe(200);
+    expect(r.body.devices).toBeGreaterThanOrEqual(1);
+    expect(r.body.sent).toBe(0); // no ntfy server in CI
+  });
+});
+
 describe('Today projections (SA-2026-009, ADR-011)', () => {
   const op = (collection: string, recordId: string, o: string, payload?: Record<string, unknown>, baseVersion?: number) =>
     api('/api/sa/ops', { token: user, body: { opId: opId(), collection, recordId, op: o, ...(payload ? { payload } : {}), ...(baseVersion ? { baseVersion } : {}) } });
