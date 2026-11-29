@@ -15,6 +15,8 @@ import {
   reachTargets,
   launchUrl,
   identityFor,
+  openerApp,
+  fromReminder,
   TOUCH_FOR,
   type ReachTarget,
   type Identity,
@@ -808,8 +810,12 @@ function reachBar(m: Model, id: string): Node[] {
   let identity = identityFor(m, id);
   const email = targets.find((t) => t.channel === 'email');
   const emailBtn = email ? h('button', { type: 'button', class: 'c-primary', 'data-channel': 'email' }) : null;
+  const reminder = h('p', { class: 'c-fyi', 'data-testid': 'from-reminder' });
   const paintEmail = () => {
     if (emailBtn) emailBtn.textContent = identity ? `Email from ${identity.label}` : 'Email';
+    const r = fromReminder(identity);
+    reminder.textContent = r ?? '';
+    reminder.hidden = !r;
   };
   paintEmail();
   if (emailBtn && email) emailBtn.addEventListener('click', () => void launch(m, id, email, identity));
@@ -817,6 +823,7 @@ function reachBar(m: Model, id: string): Node[] {
     ...targets.filter((t) => t.channel !== 'email').map((t) => h('button', { type: 'button', 'data-channel': t.channel, onclick: () => void launch(m, id, t, null) }, t.label)),
     emailBtn);
   const out: Node[] = [bar];
+  if (email) out.push(reminder);
   if (email && m.identities.length > 1) {
     // Which account the email comes from; the choice is remembered for this person.
     const group = h('div', { class: 'c-chips', role: 'group', 'aria-label': 'Send email from', 'data-testid': 'from-account' });
@@ -841,6 +848,8 @@ function reachBar(m: Model, id: string): Node[] {
 
 async function launch(m: Model, id: string, t: ReachTarget, identity: Identity | null): Promise<void> {
   const url = launchUrl(t, identity);
+  const reminder = t.channel === 'email' ? fromReminder(identity) : null;
+  if (reminder) toast(reminder);
   try {
     await sa.call('launcher.open', { target: url }, { timeoutMs: 60_000 });
     void sa.sys.log('info', 'contacts.launch', { channel: t.channel, opener: identity?.opener ?? null }); // no numbers or addresses in logs
@@ -860,7 +869,10 @@ async function launch(m: Model, id: string, t: ReachTarget, identity: Identity |
 }
 
 // ------------------------------------------------------------------ settings: sending accounts (0.4.0)
-const OPENERS: [Identity['opener'], string][] = [['gmail_web', 'Gmail (opens that account)'], ['outlook_web', 'Outlook (web compose)'], ['mailto', 'Default mail app']];
+// Neither Gmail nor Outlook lets another app pick the sending account, so the card reminds you
+// which From to set (D10 2026-11-29). 0.4.0's web openers are read as the apps.
+const OPENERS: [Identity['opener'], string][] = [['gmail_app', 'Gmail app'], ['outlook_app', 'Outlook app'], ['mailto', 'Default mail app']];
+const openerLabel = (o: Identity['opener']) => ({ gmail: 'Gmail app', outlook: 'Outlook app', default: 'Default mail app' })[openerApp(o)];
 function renderSettings(m: Model): Node[] {
   const out: Node[] = [heading('Settings'), h('h3', { text: 'Sending accounts' }),
     h('p', { class: 'c-sub', text: 'Choose which account an email comes from on each card. Addresses stay in your Supra data, never in the app or the repo.' })];
@@ -868,7 +880,7 @@ function renderSettings(m: Model): Node[] {
     out.push(h('ul', { class: 'c-list', 'data-testid': 'identities' }, ...m.identities.map((acct) => h('li', null,
       h('div', { class: 'c-row c-static' },
         h('span', { class: 'c-row-title', text: acct.label }),
-        h('span', { class: 'c-row-sub', text: `${acct.address} · ${OPENERS.find(([o]) => o === acct.opener)?.[1] ?? acct.opener}` })),
+        h('span', { class: 'c-row-sub', text: `${acct.address} · ${openerLabel(acct.opener)}` })),
       h('button', { type: 'button', class: 'c-link', 'aria-label': `Remove ${acct.label}`, onclick: () => void sa.data.delete(COLLECTIONS.identities, acct.id).then(() => {
         applyLocal({ deleteIdentity: acct.id });
         toast(`Removed ${acct.label}.`);

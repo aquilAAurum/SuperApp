@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { addDays, alumniOf, buildModel, cadenceLabel, reachTargets, launchUrl, identityFor, departmentOf, withDepartment, sharedBackground, seniorityOf, vaultAttributes, cardView, consolidatedLinks, sharedWork, dueList, emptyRaw, graphData, healthOf, linkGroups, nextScheduled, search, sharedContext, touchWrites, upcomingDates, validatePersonEdit, type Raw } from './model.ts';
+import { addDays, alumniOf, buildModel, cadenceLabel, reachTargets, launchUrl, identityFor, fromReminder, openerApp, departmentOf, withDepartment, sharedBackground, seniorityOf, vaultAttributes, cardView, consolidatedLinks, sharedWork, dueList, emptyRaw, graphData, healthOf, linkGroups, nextScheduled, search, sharedContext, touchWrites, upcomingDates, validatePersonEdit, type Raw } from './model.ts';
 
 // Fictional people and organisations only (Supra---Contacts AGENTS.md rule 5).
 const id = (s: string) => s.padEnd(15, '0').slice(0, 15);
@@ -320,6 +320,19 @@ describe('0.4.0 reach', () => {
     expect(reachTargets(m, E.ben)).toEqual([]);
     expect(launchUrl({ channel: 'whatsapp', label: 'WhatsApp', value: '+1 (555) 010-0101' })).toBe('https://wa.me/15550100101');
     expect(launchUrl({ channel: 'email', label: 'Email', value: 'ava@northwind.example' }, null)).toBe('mailto:ava@northwind.example');
+  });
+  it('opens the Gmail or Outlook app and reminds which From to set (D10 2026-11-29)', () => {
+    const t = { channel: 'email', label: 'Email', value: 'ava@northwind.example' } as const;
+    const gmail = { id: 'i1', label: 'Baypath', kind: 'email', address: 'b@baypath.example', opener: 'gmail_app' } as const;
+    const outlook = { id: 'i2', label: 'Milford', kind: 'email', address: 'm@milford.example', opener: 'outlook_app' } as const;
+    expect(launchUrl(t, gmail)).toBe('mailto:ava@northwind.example');
+    expect(launchUrl(t, outlook)).toBe('ms-outlook://compose?to=ava%40northwind.example');
+    // 0.4.0 records still say *_web; they open the apps now.
+    expect(launchUrl(t, { ...outlook, opener: 'outlook_web' })).toBe('ms-outlook://compose?to=ava%40northwind.example');
+    expect([openerApp('gmail_web'), openerApp('outlook_web'), openerApp('mailto')]).toEqual(['gmail', 'outlook', 'default']);
+    expect(fromReminder(outlook)).toBe('Opens Outlook. Set From to m@milford.example before you send.');
+    expect(fromReminder(gmail)).toBe('Opens Gmail. Set From to b@baypath.example before you send.');
+    expect(fromReminder(null)).toBeNull();
   });
   it('preselects the account remembered for the person, else the first', () => {
     const raw = fixture();

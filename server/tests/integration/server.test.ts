@@ -165,6 +165,8 @@ describe('contacts sending accounts (contacts_identities, ADR-007)', () => {
     const acct = rid();
     expect((await op('contacts_identities', acct, 'create', { label: 'Baypath', kind: 'email', address: 'nick@baypath.example', opener: 'gmail_web' })).status).toBe(200);
     expect((await op('contacts_identities', rid(), 'create', { label: 'Bad', kind: 'email', address: 'x@y.example', opener: 'intent' })).status).toBe(400);
+    // 0.4.1 opens the apps (D10 2026-11-29); the 0.4.0 web values stay valid.
+    for (const o of ['gmail_app', 'outlook_app']) expect((await op('contacts_identities', rid(), 'create', { label: o, kind: 'email', address: `${o}@example.test`, opener: o })).status).toBe(200);
     const mine = await api(`/api/collections/contacts_identities/records/${acct}`, { token: user });
     expect(mine.body).toMatchObject({ label: 'Baypath', opener: 'gmail_web', version: 1 });
     expect((await api(`/api/collections/contacts_identities/records/${acct}`)).status).toBeGreaterThanOrEqual(400);

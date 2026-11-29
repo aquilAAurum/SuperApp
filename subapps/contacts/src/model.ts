@@ -130,8 +130,13 @@ export interface Identity extends Base {
   label: string;
   kind: 'email';
   address: string;
-  /** How a compose opens: account-addressed Gmail link, Outlook web compose, or the default mail app. */
-  opener: 'gmail_web' | 'outlook_web' | 'mailto';
+  /**
+   * Which app a compose opens in: the Gmail app, the Outlook app, or the default mail app. Neither
+   * Gmail nor Outlook lets another app pick the sending account, so the card reminds you which From
+   * to choose (D10 2026-11-29, ADR-007 rows 5-6). `gmail_web` / `outlook_web` are 0.4.0 values,
+   * read as the app openers.
+   */
+  opener: 'gmail_app' | 'outlook_app' | 'mailto' | 'gmail_web' | 'outlook_web';
   sort?: number;
 }
 export interface ImportRun extends Base {
@@ -974,10 +979,23 @@ export function launchUrl(t: ReachTarget, identity?: Identity | null): string {
     case 'linkedin':
       return t.value;
     case 'email':
-      if (identity?.opener === 'gmail_web') return `https://mail.google.com/mail/u/${enc(identity.address)}/?view=cm&fs=1&to=${enc(t.value)}`;
-      if (identity?.opener === 'outlook_web') return `https://outlook.office.com/mail/deeplink/compose?to=${enc(t.value)}`;
+      if (identity && openerApp(identity.opener) === 'outlook') return `ms-outlook://compose?to=${enc(t.value)}`;
+      // Gmail: mailto opens the Gmail app when it is the phone's default mail app.
       return `mailto:${enc(t.value).replace(/%40/g, '@')}`;
   }
+}
+
+/** Which app an identity's compose opens in (0.4.0's web openers read as the apps). */
+export function openerApp(o: Identity['opener'] | undefined): 'gmail' | 'outlook' | 'default' {
+  return o === 'gmail_app' || o === 'gmail_web' ? 'gmail' : o === 'outlook_app' || o === 'outlook_web' ? 'outlook' : 'default';
+}
+
+/** The reminder shown before an email opens: the app cannot be told which account to send from. */
+export function fromReminder(identity: Identity | null | undefined): string | null {
+  if (!identity) return null;
+  const app = openerApp(identity.opener);
+  const where = app === 'gmail' ? 'Gmail' : app === 'outlook' ? 'Outlook' : 'your mail app';
+  return `Opens ${where}. Set From to ${identity.address} before you send.`;
 }
 
 /** The touch kind to preselect after a launch. */

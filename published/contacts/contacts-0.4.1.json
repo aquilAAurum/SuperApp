@@ -1,7 +1,7 @@
 {
   "id": "contacts",
   "name": "Contacts",
-  "version": "0.3.0",
+  "version": "0.4.1",
   "sdk": ">=1.0 <2.0",
   "entry": "index.html",
   "formFactors": [
@@ -13,7 +13,9 @@
       "data.own",
       "core.people.read"
     ],
-    "optional": []
+    "optional": [
+      "apps.launch"
+    ]
   },
   "collections": [
     "contacts_entities",
@@ -26,7 +28,8 @@
     "contacts_edges",
     "contacts_mentions",
     "contacts_enrichment",
-    "contacts_imports"
+    "contacts_imports",
+    "contacts_identities"
   ],
   "events": {
     "emits": [],
