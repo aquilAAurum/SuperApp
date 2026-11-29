@@ -1,13 +1,15 @@
 ---
 id: ADR-015
 title: One notification policy for Supra (local notifications, ntfy push, channels, quiet hours, privacy)
-status: Proposed
+status: Accepted
 date: 2026-11-28
 decided_by: nick
 supersedes: []
 ---
 
 # ADR-015: Notification policy
+
+Accepted by Nick on 2026-11-29, with D1 decided at the same time: ntfy is the single push path for every app and device, because it scales across platforms with no per-platform keys and is UnifiedPush-compatible.
 
 Sources:
 - SA-2026-004 (M4, slice S3);

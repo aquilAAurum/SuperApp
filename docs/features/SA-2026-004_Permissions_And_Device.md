@@ -1,7 +1,7 @@
 # Feature Name: Permissions and device (M4)
 
 - **Feature ID:** SA-2026-004
-- **Version:** 0.1   · **Status:** Proposal   · **Date:** 2026-11-28
+- **Version:** 0.2   · **Status:** Approved   · **Date:** 2026-11-28 (decisions 2026-11-29)
 - **Owner(s):** Qz   · **T-Shirt Size:** L (four slices)
 - **RICE:** R:1 | I:3 | C:80% | E:1.5 = 1.6
 - **Unblocks:** Weather & Sky R1 (SA-2026-011: `device.location`, `notify.post`, ntfy), Supra refresh R3 (notifications, device calendars), ADR-012 #4 Message hand-off (external app launch)
@@ -108,10 +108,10 @@ Every refusal is logged with app id, method and code (existing router). Logged e
 ## 7. RAID Log
 | Type | Item | Owner |
 | :-- | :-- | :-- |
-| Decision (Nick) | D1: ntfy on the mini PC for server push, not Firebase (Weather O-6 already says yes); the ntfy Android app is subscribed to a secret topic over Tailscale | Theo |
-| Decision (Nick) | D2: the external app allowlist in §4.3 (add or remove apps; each needs an APK rebuild) | Qz |
-| Decision (Nick) | D3: contacts plugin `@capacitor-community/contacts` (community-maintained; read-only use) | Mara |
-| Decision (Nick) | D4: `core_files` limit 25 MB per file, owner-only | Priya |
+| **Decided (Nick, 2026-11-29)** | D1: **ntfy is the single push path for everything** server → device. Nick asked for one option that scales across everything, and ntfy wins over Firebase on that:<br>• the same self-hosted service reaches Android, desktop and web (and iOS through the ntfy app), with no per-platform keys or Google project;<br>• it is UnifiedPush-compatible, so Supra can later receive pushes itself through a UnifiedPush connector with no server change;<br>• every app and every alert type uses the same `notify` hook library (ADR-015 #8). | Theo |
+| **Decided (Nick, 2026-11-29)** | D2: the §4.3 allowlist is approved. It is only for outside phone apps (Netflix etc.). Supra subapps are not on it and keep opening inside Supra as now. Subapps may still call `launcher.open` with consent, limited to this list and the safe URL schemes | Qz |
+| **Decided (Nick, 2026-11-29)** | D3: contacts plugin `@capacitor-community/contacts`, read-only use | Mara |
+| **Decided (Nick, 2026-11-29)** | D4: `core_files` limit 25 MB per file, owner-only | Priya |
 | Risk | Community contacts plugin lags Capacitor majors | Jules |
 | Risk | ntfy delivery depends on the ntfy app staying allowed in the background (battery optimisation) | Theo |
 
@@ -128,3 +128,4 @@ Each slice ships a debug APK and a D10 device check:
 
 ## Appendix: Change Log
 - 0.1 (2026-11-28): initial; slices S1–S4; decisions D1–D4 for Nick.
+- 0.2 (2026-11-29): D1–D4 decided by Nick (ntfy as the single push path; allowlist for outside apps only; contacts plugin; 25 MB); ADR-015 accepted.
