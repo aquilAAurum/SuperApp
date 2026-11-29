@@ -67,6 +67,15 @@ All are synced collections (version, soft delete, owner-only rules, writes only 
 | EW-5 | Health reads/writes only after Supra consent + Health Connect grant; values never logged | Unit `device-handlers.test.ts`, `router.test.ts` (consent); **manual on phone after the new APK** |
 | EW-6 | Server accepts valid diary records only through ops, owner-only | Integration "eatwell subapp collections" |
 
-## 7. Migration from the old EatWell
+## 7. The standalone EatWell apps (deprecated 2026-11-29)
 
-The old app keeps data on the device (`nutrisnap_*` localStorage keys; Room on Android) and has a JSON export. R2 adds an importer for that export. Until then the old app can keep running side by side. The old repo's client-side Gemini key and direct OpenFoodFacts calls are not carried over.
+Nick decided the Supra subapp is the only EatWell. The three standalone apps in `aquilAAurum/EatWell` are deprecated: the root React web app, the `android/` NutriSnap native app, and `eatwell-app/`, the combined Capacitor app merged as EatWell #33. Each carries a notice in its README, and their APK workflow is manual-only. EatWell #31 was closed as superseded. The code stays as a reference for porting.
+
+**Data.** `eatwell-app` writes `eatwell-backup-YYYY-MM-DD.json` to `Documents/EatWell/` daily, and those files survive uninstalling (in the app: Me → Back up now). The older apps keep `nutrisnap_*` localStorage and Room data on the device. R2 adds a subapp importer for the `eatwell-app` backup format. Its client-side Gemini key and direct third-party calls are not carried over; lookups go through the server.
+
+**Features to port from `eatwell-app` into R2:**
+- barcode and packaged-food lookup (Open Food Facts, USDA branded), through a server proxy;
+- USDA SR28 household portions ("1 cup, chopped = 160 g");
+- ingredient-level trigger and symptom tracking (gut-health mode, which supersedes the simple "gentle" flag);
+- "same as yesterday" for a meal;
+- .ics export of the meal plan.
