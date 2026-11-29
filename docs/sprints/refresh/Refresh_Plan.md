@@ -2,7 +2,7 @@
 
 - **Approved:** Nick, 2026-11-28 (Option B)
 - **Starts after:** the current Contacts, Weather and EatWell work is completed
-- **Gate:** ADR-012 and ADR-013 accepted (Nick, 2026-11-28); ADR-014 before R2 S3; ADR-015 accepted (2026-11-29)
+- **Gate:** ADR-012 and ADR-013 accepted (Nick, 2026-11-28); ADR-014 and ADR-015 accepted (2026-11-29)
 
 Each release ends with a debug APK on the Pixel, green CI (unit, E2E + axe, PocketBase integration) and an on-device check.
 
@@ -33,7 +33,7 @@ Three slices, each a PR with an APK:
 | :-- | :-- | :-- | :-- |
 | **S1** | Contact sheet from People to reach: **Message** hand-off on the preferred channel (Text, Call, WhatsApp, Signal, Email) and **Log touch** through the server route; swipe-to-resolve on your own tasks with a haptic tick, Undo, and the checkbox as the button alternative | ADR-012 #3, #4; spec §6.2; I-19 | Built 2026-11-29 |
 | **S2** | Local suggested blocks (Accept / Dismiss); quick-add grammar (times, durations, `+Nm drive/prep`, calories, "call <name>") + context chips | ADR-012 #5; I-14 | Next |
-| **S3** | Digest: News headlines (mini PC cron, max 2) and the Weather glance (published by Weather R1; Today already shows a tile for any server glance) | ADR-014 (Proposed, needs Nick) | Waits on ADR-014 |
+| **S3** | Digest: News headlines (mini PC cron, max 2) and the Weather glance (published by Weather R1; Today already shows a tile for any server glance) | ADR-014 (Accepted 2026-11-29: owner-listed RSS, four Milford sources) | After S2 |
 
 ### Build notes (S1)
 
