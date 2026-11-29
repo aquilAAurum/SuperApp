@@ -89,4 +89,11 @@ describe('projected ids', () => {
     expect(lib.projectedId(md5, 'user1', 'contacts:key_date:kd1')).toBe(a);
     expect(lib.projectedId(md5, 'user2', 'contacts:key_date:kd1')).not.toBe(a);
   });
+
+  it('reach-out dates are not projected as dated items; "Off" takes a contact out of the queue', () => {
+    const today = new Date(2026, 10, 29);
+    for (const kind of ['next_touch', 'last_touch', 'created']) expect(lib.keyDateItem({ id: 'x', kind, year: 2026, month: 12, day: 2, recurring: false }, { id: 'p1', display_name: 'Ada' }, today)).toBeNull();
+    expect(lib.reachRow({ id: 'p1', display_name: 'Ada', next_touch: '2026-12-02', last_touch: '', cadence_days: 30, no_reach_out: true }, '', false, '2026-11-20')).toMatchObject({ due_on: null, never_touched: false });
+    expect(lib.reachRow({ id: 'p1', display_name: 'Ada', next_touch: '', last_touch: '', cadence_days: 0 }, '', false, '2026-11-20')).toMatchObject({ due_on: '2026-11-20', never_touched: true }); // ADR-012 #8 unchanged
+  });
 });
