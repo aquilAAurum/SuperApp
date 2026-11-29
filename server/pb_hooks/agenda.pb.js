@@ -27,13 +27,22 @@ onRecordAfterUpdateSuccess((e) => {
   lib.guarded("syncReachOut", () => lib.syncReachOut(e.app, (s) => $security.md5(s), e.record.id));
 }, "contacts_people");
 
-// A logged touch moves the reach-out due date.
+// A logged touch moves the reach-out due date. A touch logged now (not history pushed from the
+// vault) also fulfils a pending next_touch, which would otherwise keep the old due date ("reach
+// out in 3 days" stayed after logging). Clearing it saves the person, which re-syncs the item.
 onRecordAfterCreateSuccess((e) => {
   e.next();
   const lib = require(`${__hooks}/lib/agenda-core.js`);
   lib.guarded("syncReachOut", () => {
     const people = e.app.findRecordsByFilter("contacts_people", "entity = {:e}", "", 1, 0, { e: e.record.getString("entity") });
-    if (people.length) lib.syncReachOut(e.app, (s) => $security.md5(s), people[0].id);
+    if (!people.length) return;
+    const p = people[0];
+    if (!e.record.getString("source").startsWith("vault:") && p.getString("next_touch") !== "") {
+      p.set("next_touch", "");
+      e.app.save(p);
+      return;
+    }
+    lib.syncReachOut(e.app, (s) => $security.md5(s), p.id);
   });
 }, "contacts_interactions");
 
