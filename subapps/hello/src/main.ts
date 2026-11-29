@@ -122,6 +122,16 @@ $('btn-launch').addEventListener('click', async () => {
   }
 });
 
+// M4 S2: location (coarse unless high accuracy is asked for).
+$('btn-location').addEventListener('click', async () => {
+  try {
+    const r = await sa.call<{ lat: number; lon: number; precision: string }>('device.location', {});
+    result(`Location: ${r.lat}, ${r.lon} (${r.precision})`, true, 'result-location');
+  } catch (err) {
+    result(`Location rejected: ${err instanceof BridgeError ? err.code : 'UNKNOWN'}`, false, 'result-location');
+  }
+});
+
 $('btn-close').addEventListener('click', () => void sa.app.close());
 
 main().catch((err: Error) => {

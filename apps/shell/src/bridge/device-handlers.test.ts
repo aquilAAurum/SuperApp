@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { HealthBucket, HealthReadMetric, HealthWriteRecord } from '@superapp/contracts';
 import { deviceHandlers, type DevicePort } from './device-handlers.ts';
 import { ShellError } from './types.ts';
+import { DevicePermissionError } from '../device/sensors.ts';
 import { manifest, quietLogger } from '../test-helpers.ts';
 
 function fakePort(granted: string[] = [], available = true) {
@@ -17,6 +18,11 @@ function fakePort(granted: string[] = [], available = true) {
       calls.launched.push(t.kind === 'package' ? t.package : t.url);
       return true;
     },
+    location: async () => ({ lat: 42.139871, lon: -71.516234, accuracy: 8, timestamp: Date.UTC(2026, 10, 29) }),
+    contacts: async () => [
+      { id: '1', name: 'Ava Torres', phones: ['+1 508 555 0100'], emails: ['ava@northwind.example'] },
+      { id: '2', name: 'Ben Okafor', phones: [], emails: [] },
+    ],
     health: {
       status: async () => (available ? { available, granted } : { available, reason: 'not_installed', granted: [] }),
       requestPermissions: async (perms) => {
@@ -134,5 +140,48 @@ describe('device info, battery, network and launcher.open (SA-2026-004 S1)', () 
     await expect(h['launcher.open']!(app, { target: 'spotify' })).rejects.toMatchObject({ code: 'UNAVAILABLE', message: 'Spotify is not installed on this device.' });
     await expect(h['launcher.open']!(app, { target: 'netflix', device: 'tv000000000001' })).rejects.toBeInstanceOf(ShellError);
     expect(calls.launched).toEqual([]);
+  });
+});
+
+describe('device.location and device.contacts.list (SA-2026-004 S2)', () => {
+  const app = { appId: 'weather', manifest: manifest({ id: 'weather', scopes: { required: [], optional: ['device.location', 'device.contacts.read'] } }) };
+
+  it('returns a coarse fix unless high accuracy is asked for, and never logs coordinates', async () => {
+    const { port } = fakePort();
+    const { logger, lines } = quietLogger();
+    const h = deviceHandlers(port, logger);
+    expect(await h['device.location']!(app, {})).toMatchObject({ lat: 42.14, lon: -71.52, accuracy: 1000, precision: 'coarse' });
+    expect(await h['device.location']!(app, { highAccuracy: true })).toMatchObject({ lat: 42.139871, precision: 'fine' });
+    expect(JSON.stringify(lines)).not.toMatch(/42\.1|71\.5/);
+  });
+
+  it('explains how to turn the Android permission back on when it is off', async () => {
+    const { port } = fakePort();
+    port.location = async () => {
+      throw new DevicePermissionError('location');
+    };
+    port.contacts = async () => {
+      throw new DevicePermissionError('contacts');
+    };
+    const h = deviceHandlers(port, quietLogger().logger);
+    await expect(h['device.location']!(app, {})).rejects.toMatchObject({ code: 'UNAVAILABLE', message: expect.stringContaining('Android Settings') });
+    await expect(h['device.contacts.list']!(app, {})).rejects.toMatchObject({ code: 'UNAVAILABLE', message: expect.stringContaining('Contacts') });
+  });
+
+  it('searches contacts and logs counts only', async () => {
+    const { port } = fakePort();
+    const { logger, lines } = quietLogger();
+    const h = deviceHandlers(port, logger);
+    expect(await h['device.contacts.list']!(app, { query: 'ava' })).toEqual({ contacts: [{ id: '1', name: 'Ava Torres', phones: ['+1 508 555 0100'], emails: ['ava@northwind.example'] }], total: 1, truncated: false });
+    const logged = JSON.stringify(lines);
+    expect(logged).toContain('"returned":1');
+    expect(logged).not.toContain('Ava');
+    expect(logged).not.toContain('555');
+  });
+
+  it('a device without an address book says so', async () => {
+    const { port } = fakePort();
+    port.contacts = async () => null;
+    await expect(deviceHandlers(port, quietLogger().logger)['device.contacts.list']!(app, {})).rejects.toMatchObject({ code: 'UNAVAILABLE' });
   });
 });

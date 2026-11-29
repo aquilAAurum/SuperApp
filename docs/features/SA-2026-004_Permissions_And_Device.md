@@ -42,7 +42,7 @@ One consent sheet and one Permissions centre make the owner comfortable granting
 | Slice | Scope | Needs |
 | :-- | :-- | :-- |
 | **S1 Launch and control** | `launcher.open` + **Phone apps** on the Apps tab (Netflix, and the apps Message hand-off needs); `device.info`, `device.battery`, `device.network`; **Permissions centre** (per app, per scope, revoke, "Allow once" shown as session-only); grants mirrored to the server `grants` collection; `sys.capabilities` reports what this device can do | `@capacitor/app-launcher`; `<queries>` entries |
-| **S2 Location and contacts** | `device.location` (consent + `ACCESS_FINE/COARSE_LOCATION` asked in context; denied permanently → deep link to Android settings); `device.contacts.list` (read only, consent + `READ_CONTACTS`) | `@capacitor/geolocation`, `@capacitor-community/contacts` |
+| **S2 Location and contacts** (built 2026-11-29) | `device.location` (consent + `ACCESS_FINE/COARSE_LOCATION` asked in context; denied permanently → deep link to Android settings); `device.contacts.list` (read only, consent + `READ_CONTACTS`) | `@capacitor/geolocation`, `@capacitor-community/contacts` |
 | **S3 Notifications** (ADR-015) | `notify.post` / `cancel` / `badge` via local notifications, with channels and quiet hours; `POST_NOTIFICATIONS` asked when the first notification-backed feature is turned on, never at cold start; lock-screen versions are redacted; **ntfy** on the mini PC for server-originated push (Weather warnings, 7 pm brief) | `@capacitor/local-notifications`; ntfy in `tools/install-windows.ps1` |
 | **S4 Share and files** | `nav.share` (share out); share **in** (`SEND` intent → choose an app whose manifest declares the intent); `files.pick` (Android photo picker / SAF), `files.upload` to a new `core_files` collection, `files.getUrl` (short-lived file token) | `@capacitor/share`, `@capacitor/camera`; migration `core_files` |
 
@@ -128,4 +128,5 @@ Each slice ships a debug APK and a D10 device check:
 
 ## Appendix: Change Log
 - 0.1 (2026-11-28): initial; slices S1–S4; decisions D1–D4 for Nick.
+- 0.3 (2026-11-29): S2 built: `device.location` (coarse 0.01° / ≥ 1 km unless `highAccuracy`; Android permission asked at use; Settings help text when off) and `device.contacts.list` (read-only; search by name, email or phone digits; query required above 500 contacts; ≤ 200 per call; counts-only logs).
 - 0.2 (2026-11-29): D1–D4 decided by Nick (ntfy as the single push path; allowlist for outside apps only; contacts plugin; 25 MB); ADR-015 accepted.

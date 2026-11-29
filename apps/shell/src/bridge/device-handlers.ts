@@ -22,6 +22,7 @@ import {
 import type { Logger } from '../core/logger.ts';
 import { ShellError, type Handler } from './types.ts';
 import { parseLaunchTarget, type LaunchTarget } from '../launcher/external.ts';
+import { ContactsQueryError, DevicePermissionError, selectContacts, shapeLocation, type RawContact, type RawPosition } from '../device/sensors.ts';
 
 /** Native side, in Health Connect terms (permission names without the `android.permission.health.` prefix). */
 export interface HealthPort {
@@ -40,7 +41,16 @@ export interface DevicePort {
   network(): Promise<{ connected: boolean; type: string }>;
   canLaunch(t: LaunchTarget): Promise<boolean>;
   launch(t: LaunchTarget): Promise<boolean>;
+  /** Throws DevicePermissionError when the Android permission is off. */
+  location(highAccuracy: boolean): Promise<RawPosition>;
+  /** null when this device has no address book (browser build). */
+  contacts(): Promise<RawContact[] | null>;
 }
+
+const PERMISSION_HELP: Record<DevicePermissionError['permission'], string> = {
+  location: 'Location is off for Supra in Android. Turn it on in Android Settings → Apps → Supra → Permissions → Location.',
+  contacts: 'Contacts access is off for Supra in Android. Turn it on in Android Settings → Apps → Supra → Permissions → Contacts.',
+};
 
 export function toStatus(s: { available: boolean; reason?: HealthUnavailableReason; granted: string[] }): HealthStatus {
   const g = new Set(s.granted);
@@ -79,6 +89,39 @@ export function deviceHandlers(port: DevicePort, logger: Logger): Partial<Record
       const launched = await port.launch(target);
       logger.info('launcher.opened', { appId, kind: target.kind, target: target.kind === 'package' ? target.app.id : target.scheme, launched });
       return { launched };
+    },
+
+    // S2, T-46: coarse unless the app asks for high accuracy; coordinates are never logged.
+    'device.location': async ({ appId }, p) => {
+      const high = p.highAccuracy === true;
+      try {
+        const loc = shapeLocation(await port.location(high), high);
+        logger.info('location.read', { appId, precision: loc.precision });
+        return loc;
+      } catch (err) {
+        if (err instanceof DevicePermissionError) throw new ShellError('UNAVAILABLE', PERMISSION_HELP.location);
+        throw new ShellError('UNAVAILABLE', `No location fix: ${(err as Error).message.slice(0, 120)}`);
+      }
+    },
+
+    // S2, T-47: read-only, searched and capped; only counts are logged, never names or numbers.
+    'device.contacts.list': async ({ appId }, p) => {
+      let raw: RawContact[] | null;
+      try {
+        raw = await port.contacts();
+      } catch (err) {
+        if (err instanceof DevicePermissionError) throw new ShellError('UNAVAILABLE', PERMISSION_HELP.contacts);
+        throw err;
+      }
+      if (!raw) throw new ShellError('UNAVAILABLE', 'This device has no address book.');
+      try {
+        const r = selectContacts(raw, p.query as string | undefined);
+        logger.info('contacts.read', { appId, returned: r.contacts.length, total: r.total, query: Boolean(p.query) });
+        return r;
+      } catch (err) {
+        if (err instanceof ContactsQueryError) throw new ShellError('INVALID_PARAMS', err.message);
+        throw err;
+      }
     },
 
     'device.haptics': async (_ctx, p) => {

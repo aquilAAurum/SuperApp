@@ -182,6 +182,30 @@ test.describe('M4 acceptance (SA-2026-004 S1)', () => {
     await expect(page.getByRole('dialog')).toContainText('open other apps');
   });
 
+  test('location asks first and is coarse by default (S2, T-46)', async ({ page }) => {
+    await page.context().grantPermissions(['geolocation']);
+    await page.context().setGeolocation({ latitude: 42.139871, longitude: -71.516234, accuracy: 10 });
+    await openHello(page);
+    await helloFrame(page).getByRole('button', { name: 'Where am I?' }).click();
+    const sheet = page.getByRole('dialog');
+    await expect(sheet).toContainText('use your location');
+    await sheet.getByRole('button', { name: 'Allow once' }).click();
+    await expect(helloFrame(page).getByTestId('result-location')).toHaveText('Location: 42.14, -71.52 (coarse)');
+    // Allow once is not remembered: the Permissions centre shows it as this session only.
+    await page.getByRole('button', { name: 'Back to launcher' }).click();
+    await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    await page.getByRole('button', { name: /^Permissions/ }).click();
+    await expect(page.getByTestId('perm-hello')).toContainText('This session only');
+  });
+
+  test('when the browser refuses location, the app gets UNAVAILABLE, not a hang', async ({ page }) => {
+    await page.context().clearPermissions();
+    await openHello(page);
+    await helloFrame(page).getByRole('button', { name: 'Where am I?' }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Allow', exact: true }).click();
+    await expect(helloFrame(page).getByTestId('result-location')).toHaveText('Location rejected: UNAVAILABLE', { timeout: 20_000 });
+  });
+
   test('sys.capabilities lists the M4 methods now implemented', async ({ page }) => {
     await openHello(page);
     await helloFrame(page).getByRole('button', { name: 'Show capabilities' }).click();
@@ -189,6 +213,8 @@ test.describe('M4 acceptance (SA-2026-004 S1)', () => {
     await expect(caps).toContainText('launcher.open');
     await expect(caps).toContainText('device.info');
     await expect(caps).toContainText('device.battery');
+    await expect(caps).toContainText('device.location');
+    await expect(caps).toContainText('device.contacts.list');
   });
 });
 
