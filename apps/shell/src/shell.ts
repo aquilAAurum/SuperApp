@@ -16,7 +16,7 @@ import { filesHandlers, type FileRecord } from './files/handlers.ts';
 import { fileToBase64, pickWithInput } from './files/picker.ts';
 import { cleanShare, shareTargets, type SharedItem } from './files/rules.ts';
 import { isLauncherApp } from './host/deprecated.ts';
-import { DEFAULT_QUIET_HOURS, validQuietHours, type QuietHours } from './notify/policy.ts';
+import { DEFAULT_QUIET_HOURS, deliveryTime, validQuietHours, type QuietHours } from './notify/policy.ts';
 import { routeOfLink, ymd } from './today/agenda.ts';
 import type { CorePerson, TouchKind } from './today/people.ts';
 
@@ -475,11 +475,17 @@ export class Shell {
   }
 
   /** Settings → Notifications → "Send a test notification" (asks for the Android permission in context). */
-  async testLocalNotification(): Promise<boolean> {
-    if (!(await this.broker.notify.ensurePermission())) return false;
-    await this.broker.notify.schedule({ nid: 1, appId: 'shell', id: 'test', channel: 'status', title: 'Supra: Test notification', body: 'Notifications from Supra work.', at: new Date(), deepLink: null, actions: [] });
-    log.info('notify.test_local', {});
-    return true;
+  /**
+   * Settings → Send a test notification. Sent as a nudge through the same quiet-hours rule apps get
+   * (ADR-015 #3), so it is audible and also tests quiet hours: inside them it is held until they end.
+   * (It used the silent `status` channel before, which showed quietly and ignored quiet hours.)
+   */
+  async testLocalNotification(now: Date = new Date()): Promise<{ shown: boolean; heldUntil: Date | null }> {
+    if (!(await this.broker.notify.ensurePermission())) return { shown: false, heldUntil: null };
+    const { at, held } = deliveryTime('nudges', now, this.quietHours.get());
+    await this.broker.notify.schedule({ nid: 1, appId: 'shell', id: 'test', channel: 'nudges', title: 'Supra: Test notification', body: 'Notifications from Supra work.', at, deepLink: null, actions: [] });
+    log.info('notify.test_local', { held });
+    return { shown: true, heldUntil: held ? at : null };
   }
 
   async notifySubscription(): Promise<{ topic: string; url: string | null; configured: boolean } | null> {
@@ -652,9 +658,12 @@ export class Shell {
     return ok;
   }
 
-  /** A light tick (swipe-to-resolve threshold); silent in the browser and when haptics fail. */
+  /**
+   * The swipe-to-resolve tick; silent in the browser and when haptics fail. Medium, not light: the
+   * plugin's light impact is a 50 ms pulse at low amplitude, which the Pixel did not render (D10).
+   */
   tick(): void {
-    void this.broker.haptics('light').catch(() => undefined);
+    void this.broker.haptics('medium').catch(() => undefined);
   }
 
   /** Permissions centre → Reset all for this app: forget every decision and end its session. */

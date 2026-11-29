@@ -65,7 +65,9 @@
 
   async function testLocal() {
     try {
-      if (!(await shell.testLocalNotification())) showToast('Notifications are off for Supra in Android Settings.', 'error');
+      const r = await shell.testLocalNotification();
+      if (!r.shown) showToast('Notifications are off for Supra in Android Settings.', 'error');
+      else if (r.heldUntil) showToast(`Quiet hours: the test notification will arrive at ${r.heldUntil.toTimeString().slice(0, 5)}.`);
     } catch (err) {
       showToast(`Couldn't show a notification: ${(err as Error).message}`, 'error');
     }

@@ -26,6 +26,13 @@ The Contacts launcher must open the right channel from the right identity: six e
 
 Every launch records `{channel, identity, mechanism}` so K3 (wrong-identity sends = 0) can be measured.
 
+### 2.1 Device result for rows 5-6 (D10 2026-11-29, Nick approved)
+
+The account-addressed Gmail link opened the **web** version from the **default** account, and Outlook's web compose asked to sign in. Neither app lets another app choose the sending account. Contacts 0.4.1 therefore takes the fallback for both rows:
+- **Google identities** open the Gmail app through `mailto:` (Gmail should be the phone's default mail app).
+- **Outlook identities** open the Outlook app through `ms-outlook://compose?to=…`, now on the `launcher.open` allowlist for composes only (T-44).
+- The card names the account on the button ("Email from Milford") and reminds you before opening: "Opens Outlook. Set From to … before you send."
+
 ## 3. Consequences
 
 - R2 builds the Kotlin launch plugin from the mechanisms accepted here; `<queries>` gets exactly the packages named in the accepted rows (SA-C8, Step 0 allow-list).

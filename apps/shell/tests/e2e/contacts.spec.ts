@@ -253,11 +253,11 @@ test.describe('Contacts subapp', () => {
     await expect.poll(() => server.ops.liveRecords('contacts_people').find((p) => p.id === id('pava'))?.no_reach_out, { timeout: 15_000 }).toBe(true);
   });
 
-  test('0.4.0: sending accounts in Settings; Email opens from the chosen account and the choice is remembered', async ({ page, context, server }) => {
+  test('0.4.1: sending accounts in Settings; Email opens the chosen app with a From reminder, and the choice is remembered', async ({ page, server }) => {
     await openContacts(page);
     const f = contacts(page);
     await f.getByRole('button', { name: 'Settings' }).click();
-    for (const [label, address, opener] of [['Baypath', 'nick@baypath.example', 'gmail_web'], ['Milford', 'nick@milford.example', 'outlook_web']] as const) {
+    for (const [label, address, opener] of [['Baypath', 'nick@baypath.example', 'gmail_app'], ['Milford', 'nick@milford.example', 'outlook_app']] as const) {
       await f.getByLabel('Name').fill(label);
       await f.getByLabel('Email address').fill(address);
       await f.getByLabel('Opens with').selectOption(opener);
@@ -271,15 +271,18 @@ test.describe('Contacts subapp', () => {
     await expect(f.getByTestId('reach-bar').getByRole('button', { name: 'Email from Baypath' })).toBeVisible();
     await f.getByTestId('from-account').getByRole('button', { name: 'Milford' }).click();
     await expect(f.getByTestId('reach-bar').getByRole('button', { name: 'Email from Milford' })).toBeVisible();
+    await expect(f.getByTestId('from-reminder')).toHaveText('Opens Outlook. Set From to nick@milford.example before you send.');
     await expect.poll(() => server.ops.liveRecords('contacts_people').find((p) => p.id === id('pava'))?.preferred_identity, { timeout: 15_000 }).toBeTruthy();
 
-    await context.route('https://outlook.office.com/**', (r) => r.fulfill({ status: 200, contentType: 'text/html', body: '<p>compose</p>' })); // no internet in tests
-    const popup = context.waitForEvent('page');
+    // The browser build hands off with window.open; record the link instead of opening it.
+    await page.evaluate(() => {
+      (window as unknown as { opened: string[] }).opened = [];
+      window.open = ((u: string) => void (window as unknown as { opened: string[] }).opened.push(u)) as unknown as typeof window.open;
+    });
     await f.getByTestId('reach-bar').getByRole('button', { name: 'Email from Milford' }).click();
     // apps.launch is a consent scope and each test starts without grants: the sheet always asks first.
     await page.getByRole('button', { name: 'Allow', exact: true }).click();
-    const opened = await popup;
-    expect(opened.url()).toContain('outlook.office.com/mail/deeplink/compose?to=ava%40northwind.example');
+    await expect.poll(() => page.evaluate(() => (window as unknown as { opened: string[] }).opened)).toEqual(['ms-outlook://compose?to=ava%40northwind.example']);
     await expect(f.getByTestId('log-form')).toBeVisible(); // quick-log for when you come back
     await expect(f.getByRole('button', { name: 'Email', exact: true })).toHaveAttribute('aria-pressed', 'true');
   });

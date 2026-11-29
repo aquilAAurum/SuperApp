@@ -22,7 +22,11 @@ export const EXTERNAL_APPS: readonly ExternalApp[] = [
 ];
 
 /** URL schemes `launcher.open` accepts (opened by Android's default handler). */
-export const LAUNCH_SCHEMES = ['https', 'tel', 'sms', 'mailto', 'geo'] as const;
+/**
+ * `ms-outlook` opens a compose in the Outlook app (Contacts, ADR-007 row 6, D10 2026-11-29: the web
+ * compose asked to sign in). Only `ms-outlook://compose?…` is accepted (T-44).
+ */
+export const LAUNCH_SCHEMES = ['https', 'tel', 'sms', 'mailto', 'geo', 'ms-outlook'] as const;
 export type LaunchScheme = (typeof LAUNCH_SCHEMES)[number];
 
 export type LaunchTarget = { kind: 'package'; package: string; app: ExternalApp } | { kind: 'url'; scheme: LaunchScheme; url: string };
@@ -36,10 +40,11 @@ export function parseLaunchTarget(target: string): LaunchTarget | null {
   const t = target.trim();
   const app = EXTERNAL_APPS.find((a) => a.id === t || a.package === t);
   if (app) return { kind: 'package', package: app.package, app };
-  const m = /^([a-z]+):/i.exec(t);
+  const m = /^([a-z][a-z-]*):/i.exec(t);
   if (!m) return null;
   const scheme = m[1]!.toLowerCase();
   if (!(LAUNCH_SCHEMES as readonly string[]).includes(scheme)) return null;
+  if (scheme === 'ms-outlook' && !/^ms-outlook:\/\/compose\?/i.test(t)) return null;
   if (scheme === 'https') {
     try {
       const u = new URL(t);

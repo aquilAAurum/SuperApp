@@ -231,6 +231,8 @@ test.describe('M4 acceptance (SA-2026-004 S1)', () => {
   });
 
   test('Settings → Notifications: quiet hours, a local test, and the push subscription', async ({ page }) => {
+    // The test notification follows quiet hours (D10 2026-11-29), so pin the clock to midday.
+    await page.clock.setFixedTime(new Date(2026, 10, 29, 12, 0));
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
     const n = page.getByTestId('settings-notifications');
     await expect(n.getByLabel('Quiet from')).toHaveValue('22:00');
@@ -238,6 +240,10 @@ test.describe('M4 acceptance (SA-2026-004 S1)', () => {
     await expect(page.getByText('Quiet hours start at 21:30.')).toBeVisible();
     await n.getByRole('button', { name: 'Send a test notification' }).click();
     await expect(page.getByText('Supra: Test notification: Notifications from Supra work.')).toBeVisible();
+    // Inside quiet hours it is held, like any nudge, and Settings says when it will arrive.
+    await page.clock.setFixedTime(new Date(2026, 10, 29, 23, 15));
+    await n.getByRole('button', { name: 'Send a test notification' }).click();
+    await expect(page.getByText('Quiet hours: the test notification will arrive at 07:00.')).toBeVisible();
     await n.getByRole('button', { name: 'Set up push' }).click();
     await expect(n.getByTestId('ntfy-subscription')).toHaveText('https://pc.tailnet.ts.net:8443/supra-e2etopic00000000000000');
     await n.getByRole('button', { name: 'Send a test push' }).click();
