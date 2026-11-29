@@ -247,4 +247,35 @@ test.describe('Contacts subapp', () => {
     await expect(f.getByTestId('today-summary')).toHaveText('0 due this week (0 overdue)');
     await expect.poll(() => server.ops.liveRecords('contacts_people').find((p) => p.id === id('pava'))?.no_reach_out, { timeout: 15_000 }).toBe(true);
   });
+
+  test('0.4.0: sending accounts in Settings; Email opens from the chosen account and the choice is remembered', async ({ page, context, server }) => {
+    await openContacts(page);
+    const f = contacts(page);
+    await f.getByRole('button', { name: 'Settings' }).click();
+    for (const [label, address, opener] of [['Baypath', 'nick@baypath.example', 'gmail_web'], ['Milford', 'nick@milford.example', 'outlook_web']] as const) {
+      await f.getByLabel('Name').fill(label);
+      await f.getByLabel('Email address').fill(address);
+      await f.getByLabel('Opens with').selectOption(opener);
+      await f.getByRole('button', { name: 'Add account' }).click();
+      await expect(f.getByTestId('identities')).toContainText(label);
+    }
+    await expect.poll(() => server.ops.liveRecords('contacts_identities').length, { timeout: 15_000 }).toBe(2);
+
+    await f.getByRole('button', { name: 'People', exact: true }).click();
+    await f.getByTestId('search-results').getByRole('button', { name: /Ava Torres/ }).click();
+    await expect(f.getByTestId('reach-bar').getByRole('button', { name: 'Email from Baypath' })).toBeVisible();
+    await f.getByTestId('from-account').getByRole('button', { name: 'Milford' }).click();
+    await expect(f.getByTestId('reach-bar').getByRole('button', { name: 'Email from Milford' })).toBeVisible();
+    await expect.poll(() => server.ops.liveRecords('contacts_people').find((p) => p.id === id('pava'))?.preferred_identity, { timeout: 15_000 }).toBeTruthy();
+
+    await context.route('https://outlook.office.com/**', (r) => r.fulfill({ status: 200, contentType: 'text/html', body: '<p>compose</p>' })); // no internet in tests
+    const popup = context.waitForEvent('page');
+    await f.getByTestId('reach-bar').getByRole('button', { name: 'Email from Milford' }).click();
+    const allow = page.getByRole('button', { name: 'Allow', exact: true });
+    if (await allow.isVisible({ timeout: 3000 }).catch(() => false)) await allow.click(); // apps.launch consent, first use
+    const opened = await popup;
+    expect(opened.url()).toContain('outlook.office.com/mail/deeplink/compose?to=ava%40northwind.example');
+    await expect(f.getByTestId('log-form')).toBeVisible(); // quick-log for when you come back
+    await expect(f.getByRole('button', { name: 'Email', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  });
 });

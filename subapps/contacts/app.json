@@ -1,13 +1,21 @@
 {
   "id": "contacts",
   "name": "Contacts",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "sdk": ">=1.0 <2.0",
   "entry": "index.html",
-  "formFactors": ["phone", "tablet"],
+  "formFactors": [
+    "phone",
+    "tablet"
+  ],
   "scopes": {
-    "required": ["data.own", "core.people.read"],
-    "optional": []
+    "required": [
+      "data.own",
+      "core.people.read"
+    ],
+    "optional": [
+      "apps.launch"
+    ]
   },
   "collections": [
     "contacts_entities",
@@ -20,11 +28,17 @@
     "contacts_edges",
     "contacts_mentions",
     "contacts_enrichment",
-    "contacts_imports"
+    "contacts_imports",
+    "contacts_identities"
   ],
-  "events": { "emits": [], "listens": [] },
+  "events": {
+    "emits": [],
+    "listens": []
+  },
   "deepLinks": [],
   "intents": [],
   "car": null,
-  "background": { "tasks": [] }
+  "background": {
+    "tasks": []
+  }
 }

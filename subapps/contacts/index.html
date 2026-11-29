@@ -32,6 +32,9 @@
       .c-summary, .c-sub, .c-empty { color: var(--muted); margin: 4px 0 12px; }
       .c-banner { background: var(--surface); border-left: 4px solid var(--warning); padding: 8px 12px; border-radius: 6px; font-size: .9rem; }
       .c-chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+      .c-from { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: -4px 0 8px; }
+      .c-from .c-chips { margin: 0; }
+      .c-static { cursor: default; }
       .c-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
       .c-people-top { position: sticky; top: 0; z-index: 2; background: var(--bg); padding: 4px 0 8px; display: grid; gap: 8px; }
       .c-seg { display: grid; grid-template-columns: repeat(4, 1fr); border: 1px solid var(--border); border-radius: var(--r); overflow: hidden; }
@@ -65,7 +68,7 @@
       .c-group { font-size: .85rem; font-weight: 600; margin: 12px 0 4px; color: var(--text); }
       .c-indent { margin-left: 16px; }
       .c-notes { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--surface); padding: 10px 12px; border-radius: var(--r); font-size: .95rem; }
-      #tabs { position: fixed; bottom: 0; left: 0; right: 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; padding: 6px 8px calc(6px + env(safe-area-inset-bottom)); background: var(--bg); border-top: 1px solid var(--border); }
+      #tabs { position: fixed; bottom: 0; left: 0; right: 0; display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; padding: 6px 8px calc(6px + env(safe-area-inset-bottom)); background: var(--bg); border-top: 1px solid var(--border); }
       #tabs button[aria-current='page'] { border-color: var(--accent); color: var(--accent); font-weight: 600; }
       #toast { position: fixed; left: 16px; right: 16px; bottom: 76px; margin: 0 auto; max-width: 520px; padding: 12px 14px; border-radius: var(--r); background: var(--text); color: var(--bg); }
       #toast[data-kind='error'] { background: var(--danger); color: var(--bg); }
@@ -79,6 +82,7 @@
         <button type="button" data-view="today">Today</button>
         <button type="button" data-view="people">People</button>
         <button type="button" data-view="graph">Graph</button>
+        <button type="button" data-view="settings">Settings</button>
       </nav>
       <p id="toast" role="status" aria-live="polite" hidden></p>
     </div>

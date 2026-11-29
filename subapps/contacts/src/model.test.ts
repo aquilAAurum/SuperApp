@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { addDays, alumniOf, buildModel, cadenceLabel, departmentOf, withDepartment, sharedBackground, seniorityOf, vaultAttributes, cardView, consolidatedLinks, sharedWork, dueList, emptyRaw, graphData, healthOf, linkGroups, nextScheduled, search, sharedContext, touchWrites, upcomingDates, validatePersonEdit, type Raw } from './model.ts';
+import { addDays, alumniOf, buildModel, cadenceLabel, reachTargets, launchUrl, identityFor, departmentOf, withDepartment, sharedBackground, seniorityOf, vaultAttributes, cardView, consolidatedLinks, sharedWork, dueList, emptyRaw, graphData, healthOf, linkGroups, nextScheduled, search, sharedContext, touchWrites, upcomingDates, validatePersonEdit, type Raw } from './model.ts';
 
 // Fictional people and organisations only (Supra---Contacts AGENTS.md rule 5).
 const id = (s: string) => s.padEnd(15, '0').slice(0, 15);
@@ -305,5 +305,31 @@ describe('0.3.0', () => {
     expect(seniorityOf({ id: 'x', kind: 'person', title: 'A', seniority: 'manager' })).toBe('Manager');
     expect(seniorityOf({ id: 'x', kind: 'person', title: 'A', tier_raw: 'Mamager' })).toBe('Mamager');
     expect(vaultAttributes({ id: 'x', kind: 'person', title: 'A', attributes: [{ key: 'pets', ordinal: 1, value: 'Biscuit (dog)' }, { key: 'pets', ordinal: 0, value: '[[Milo]]' }, { key: 'favorite_food', ordinal: 0, value: 'Tacos' }] })).toEqual([['Pets', 'Milo, Biscuit (dog)'], ['Favorite food', 'Tacos']]);
+  });
+});
+
+describe('0.4.0 reach', () => {
+  it('offers call/text/WhatsApp from a valid E.164 phone, LinkedIn from a linkedin.com URL, email from a valid address', () => {
+    const raw = fixture();
+    raw.points.push(
+      { id: id('cp3'), entity: E.ava, channel: 'linkedin', value: 'https://www.linkedin.com/in/ava', value_norm: 'https://www.linkedin.com/in/ava', is_valid: true },
+      { id: id('cp4'), entity: E.ben, channel: 'phone', value: '555', value_norm: '555', is_valid: true }, // not E.164: nothing offered
+    );
+    const m = buildModel(raw, TODAY);
+    expect(reachTargets(m, E.ava).map((t) => t.channel)).toEqual(['call', 'text', 'whatsapp', 'linkedin', 'email']);
+    expect(reachTargets(m, E.ben)).toEqual([]);
+    expect(launchUrl({ channel: 'whatsapp', label: 'WhatsApp', value: '+1 (555) 010-0101' })).toBe('https://wa.me/15550100101');
+    expect(launchUrl({ channel: 'email', label: 'Email', value: 'ava@northwind.example' }, null)).toBe('mailto:ava@northwind.example');
+  });
+  it('preselects the account remembered for the person, else the first', () => {
+    const raw = fixture();
+    raw.identities = [
+      { id: 'i2', label: 'Milford', kind: 'email', address: 'm@milford.example', opener: 'outlook_web', sort: 1 },
+      { id: 'i1', label: 'Baypath', kind: 'email', address: 'b@baypath.example', opener: 'gmail_web', sort: 0 },
+    ];
+    raw.people[1] = { ...raw.people[1]!, preferred_identity: 'i2' };
+    const m = buildModel(raw, TODAY);
+    expect(identityFor(m, E.ava)?.label).toBe('Baypath');
+    expect(identityFor(m, E.ben)?.label).toBe('Milford');
   });
 });

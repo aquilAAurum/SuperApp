@@ -158,6 +158,23 @@ describe('contacts subapp collections (SA-2026-007)', () => {
   });
 });
 
+describe('contacts sending accounts (contacts_identities, ADR-007)', () => {
+  it('sync through the ops route, owner-only, no direct writes; people remember a preferred account', async () => {
+    const op = (collection: string, recordId: string, o: string, payload?: Record<string, unknown>) =>
+      api('/api/sa/ops', { token: user, body: { opId: opId(), collection, recordId, op: o, ...(payload ? { payload } : {}) } });
+    const acct = rid();
+    expect((await op('contacts_identities', acct, 'create', { label: 'Baypath', kind: 'email', address: 'nick@baypath.example', opener: 'gmail_web' })).status).toBe(200);
+    expect((await op('contacts_identities', rid(), 'create', { label: 'Bad', kind: 'email', address: 'x@y.example', opener: 'intent' })).status).toBe(400);
+    const mine = await api(`/api/collections/contacts_identities/records/${acct}`, { token: user });
+    expect(mine.body).toMatchObject({ label: 'Baypath', opener: 'gmail_web', version: 1 });
+    expect((await api(`/api/collections/contacts_identities/records/${acct}`)).status).toBeGreaterThanOrEqual(400);
+    expect((await api('/api/collections/contacts_identities/records', { token: user, body: { label: 'X', kind: 'email', address: 'a@b.c', opener: 'mailto' } })).status).toBeGreaterThanOrEqual(400);
+    const pid = rid();
+    await op('contacts_entities', pid, 'create', { kind: 'person', title: 'Pref Person', title_key: 'pref person' });
+    expect((await op('contacts_people', pid, 'create', { entity: pid, display_name: 'Pref Person', preferred_identity: acct })).status).toBe(200);
+  });
+});
+
 describe('eatwell subapp collections (SA-2026-008)', () => {
   const op = (collection: string, recordId: string, o: string, payload?: Record<string, unknown>, baseVersion?: number) =>
     api('/api/sa/ops', { token: user, body: { opId: opId(), collection, recordId, op: o, ...(payload ? { payload } : {}), ...(baseVersion ? { baseVersion } : {}) } });

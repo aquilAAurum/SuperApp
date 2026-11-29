@@ -11,6 +11,13 @@ import {
   dueList,
   graphData,
   cardView,
+  emptyRaw,
+  reachTargets,
+  launchUrl,
+  identityFor,
+  TOUCH_FOR,
+  type ReachTarget,
+  type Identity,
   CADENCE_PRESETS,
   cadenceLabel,
   localToday,
@@ -59,7 +66,9 @@ const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as 
 
 // ------------------------------------------------------------------ state
 type CardMode = 'edit' | 'log' | 'departments';
-type View = { name: 'today' } | { name: 'people' } | { name: 'card'; id: string; mode?: CardMode };
+type View = { name: 'today' } | { name: 'people' } | { name: 'settings' } | { name: 'card'; id: string; mode?: CardMode };
+/** Touch kind to preselect in the log form (set after launching a call, message or email). */
+let logKind: string | null = null;
 let model: Model | null = null;
 let view: View = { name: 'today' };
 const history: View[] = [];
@@ -304,6 +313,7 @@ function renderCard(m: Model, id: string, mode?: CardMode): Node[] {
   if (r) out.push(h('p', { class: 'c-health-line', 'data-testid': 'card-health' }, healthChip(r), r.lastTouch ? ` · last touch ${r.lastTouch}` : ' · never touched'));
 
   const isPerson = e.kind === 'person';
+  if (!mode) out.push(...reachBar(m, id));
   if (isPerson && !mode) {
     out.push(
       h(
@@ -451,7 +461,8 @@ function editForm(m: Model, id: string, errors: Partial<Record<keyof PersonEdit,
 function logForm(m: Model, id: string): HTMLElement {
   const p = m.personByEntity.get(id);
   const name = p?.display_name ?? m.entities.get(id)?.title ?? 'this person';
-  let kind: string = TOUCH_KINDS[0];
+  let kind: string = logKind && (TOUCH_KINDS as readonly string[]).includes(logKind) ? logKind : TOUCH_KINDS[0];
+  logKind = null;
   const group = h('div', { class: 'c-chips', role: 'group', 'aria-label': 'How' });
   const paint = () => group.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(b.textContent === kind)));
   for (const k of TOUCH_KINDS) group.append(h('button', { type: 'button', class: 'c-chip', onclick: () => ((kind = k), paint()) }, k));
@@ -753,11 +764,15 @@ function applyLocal(change: {
   entity?: { id: string; patch: Record<string, unknown> };
   org?: { id: string; patch: Record<string, unknown> };
   newOrg?: Record<string, unknown>;
+  newIdentity?: Record<string, unknown>;
+  deleteIdentity?: string;
 }): void {
   if (!lastRaw) return;
   const raw: Raw = { ...lastRaw };
   if (change.interaction) raw.interactions = [...raw.interactions, change.interaction as unknown as Raw['interactions'][number]];
   if (change.newPerson) raw.people = [...raw.people, change.newPerson as unknown as Raw['people'][number]];
+  if (change.newIdentity) raw.identities = [...(raw.identities ?? []), change.newIdentity as unknown as Raw['identities'][number]];
+  if (change.deleteIdentity) raw.identities = (raw.identities ?? []).filter((x) => x.id !== change.deleteIdentity);
   if (change.deletePerson) raw.people = raw.people.filter((x) => x.id !== change.deletePerson);
   if (change.entity) raw.entities = raw.entities.map((x) => (x.id === change.entity!.id ? { ...x, ...change.entity!.patch } : x));
   if (change.newOrg) raw.organizations = [...raw.organizations, change.newOrg as unknown as Raw['organizations'][number]];
@@ -784,12 +799,111 @@ function onAndroidBack(): void {
   else back();
 }
 
+// ------------------------------------------------------------------ reach: open apps (0.4.0)
+/** Call / Text / WhatsApp / LinkedIn / Email, through the shell's launcher.open (asks once for consent). */
+function reachBar(m: Model, id: string): Node[] {
+  const targets = reachTargets(m, id);
+  if (!targets.length) return [];
+  const p = m.personByEntity.get(id);
+  let identity = identityFor(m, id);
+  const email = targets.find((t) => t.channel === 'email');
+  const emailBtn = email ? h('button', { type: 'button', class: 'c-primary', 'data-channel': 'email' }) : null;
+  const paintEmail = () => {
+    if (emailBtn) emailBtn.textContent = identity ? `Email from ${identity.label}` : 'Email';
+  };
+  paintEmail();
+  if (emailBtn && email) emailBtn.addEventListener('click', () => void launch(m, id, email, identity));
+  const bar = h('div', { class: 'c-actions c-reach', role: 'group', 'aria-label': 'Reach out', 'data-testid': 'reach-bar' },
+    ...targets.filter((t) => t.channel !== 'email').map((t) => h('button', { type: 'button', 'data-channel': t.channel, onclick: () => void launch(m, id, t, null) }, t.label)),
+    emailBtn);
+  const out: Node[] = [bar];
+  if (email && m.identities.length > 1) {
+    // Which account the email comes from; the choice is remembered for this person.
+    const group = h('div', { class: 'c-chips', role: 'group', 'aria-label': 'Send email from', 'data-testid': 'from-account' });
+    const paint = () => group.querySelectorAll<HTMLButtonElement>('button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.identity === identity?.id)));
+    for (const acct of m.identities) {
+      group.append(h('button', { type: 'button', class: 'c-chip', 'data-identity': acct.id, onclick: () => {
+        identity = acct;
+        paint();
+        paintEmail();
+        if (p && p.preferred_identity !== acct.id) {
+          void sa.data.update(COLLECTIONS.people, p.id, { preferred_identity: acct.id }).then(() => applyLocal({ person: { id: p.id, patch: { preferred_identity: acct.id } } })).catch(() => undefined);
+        }
+      } }, acct.label));
+    }
+    paint();
+    out.push(h('div', { class: 'c-from' }, h('span', { class: 'c-label', text: 'From' }), group));
+  } else if (email && !m.identities.length) {
+    out.push(h('p', { class: 'c-fyi' }, 'Email opens your default mail app. ', h('button', { type: 'button', class: 'c-link', onclick: () => go({ name: 'settings' }) }, 'Add sending accounts'), ' to choose Gmail or Outlook accounts.'));
+  }
+  return out;
+}
+
+async function launch(m: Model, id: string, t: ReachTarget, identity: Identity | null): Promise<void> {
+  const url = launchUrl(t, identity);
+  try {
+    await sa.call('launcher.open', { target: url }, { timeoutMs: 60_000 });
+    void sa.sys.log('info', 'contacts.launch', { channel: t.channel, opener: identity?.opener ?? null }); // no numbers or addresses in logs
+    if (m.entities.get(id)?.kind === 'person') {
+      logKind = TOUCH_FOR[t.channel];
+      go({ name: 'card', id, mode: 'log' }, false); // quick-log for when you come back
+    }
+  } catch (err) {
+    const code = err instanceof BridgeError ? err.code : 'UNKNOWN';
+    const why =
+      code === 'UNKNOWN_METHOD' ? 'This version of Supra can\u2019t open other apps yet; install the latest APK.'
+      : code === 'SCOPE_DENIED' ? 'Supra isn\u2019t allowed to open other apps for Contacts. Allow it in Settings \u2192 Permissions.'
+      : code === 'UNAVAILABLE' ? 'No app on this phone can open it.'
+      : (err as Error).message;
+    toast(`Couldn't open ${t.label} (${code}). ${why}`, 'error');
+  }
+}
+
+// ------------------------------------------------------------------ settings: sending accounts (0.4.0)
+const OPENERS: [Identity['opener'], string][] = [['gmail_web', 'Gmail (opens that account)'], ['outlook_web', 'Outlook (web compose)'], ['mailto', 'Default mail app']];
+function renderSettings(m: Model): Node[] {
+  const out: Node[] = [heading('Settings'), h('h3', { text: 'Sending accounts' }),
+    h('p', { class: 'c-sub', text: 'Choose which account an email comes from on each card. Addresses stay in your Supra data, never in the app or the repo.' })];
+  if (m.identities.length) {
+    out.push(h('ul', { class: 'c-list', 'data-testid': 'identities' }, ...m.identities.map((acct) => h('li', null,
+      h('div', { class: 'c-row c-static' },
+        h('span', { class: 'c-row-title', text: acct.label }),
+        h('span', { class: 'c-row-sub', text: `${acct.address} · ${OPENERS.find(([o]) => o === acct.opener)?.[1] ?? acct.opener}` })),
+      h('button', { type: 'button', class: 'c-link', 'aria-label': `Remove ${acct.label}`, onclick: () => void sa.data.delete(COLLECTIONS.identities, acct.id).then(() => {
+        applyLocal({ deleteIdentity: acct.id });
+        toast(`Removed ${acct.label}.`);
+        render(false);
+      }) }, 'Remove')))));
+  }
+  const label = h('input', { name: 'label', maxLength: 100, autocomplete: 'off', placeholder: 'e.g. Baypath' });
+  const address = h('input', { name: 'address', type: 'email', maxLength: 254, autocomplete: 'off', placeholder: 'you@example.com' });
+  const opener = h('select', { name: 'opener', class: 'c-inline-select' }, ...OPENERS.map(([v, t]) => h('option', { value: v, text: t })));
+  const form = h('form', { class: 'c-form', 'aria-label': 'Add a sending account', 'data-testid': 'identity-form' },
+    field('id-label', 'Name', label), field('id-address', 'Email address', address),
+    h('div', { class: 'c-field' }, h('label', { for: 'id-opener', class: 'c-label', text: 'Opens with' }), Object.assign(opener, { id: 'id-opener' })),
+    h('div', { class: 'c-actions' }, h('button', { type: 'submit', class: 'c-primary' }, 'Add account')));
+  form.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    const rec = { label: label.value.trim(), kind: 'email', address: address.value.trim().toLowerCase(), opener: opener.value, sort: m.identities.length };
+    if (!rec.label || !/^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]+$/.test(rec.address)) {
+      toast('Enter a name and a valid email address.', 'error');
+      return;
+    }
+    void write(form, async () => {
+      const res = await sa.data.create<Record<string, unknown>>(COLLECTIONS.identities, rec);
+      applyLocal({ newIdentity: res.record });
+    }, `Added ${rec.label}.`).then((ok) => ok && render(false));
+  });
+  out.push(h('h3', { text: 'Add an account' }), form);
+  return out;
+}
+
 function render(moveFocus: boolean): void {
   if (!model) return;
   const main = $('main');
   const tabs = document.querySelectorAll<HTMLButtonElement>('#tabs button[data-view]');
   tabs.forEach((t) => (t.dataset.view === view.name ? t.setAttribute('aria-current', 'page') : t.removeAttribute('aria-current')));
-  const nodes = view.name === 'today' ? renderToday(model) : view.name === 'people' ? renderPeople(model, moveFocus) : renderCard(model, view.id, view.mode);
+  const nodes = view.name === 'today' ? renderToday(model) : view.name === 'people' ? renderPeople(model, moveFocus) : view.name === 'settings' ? renderSettings(model) : renderCard(model, view.id, view.mode);
   main.replaceChildren(...nodes);
   main.dataset.view = view.name;
   syncBack();
@@ -800,7 +914,7 @@ document.querySelectorAll<HTMLButtonElement>('#tabs button[data-view]').forEach(
   b.addEventListener('click', () => {
     const v = b.dataset.view;
     if (v === 'graph') openGraph(view.name === 'card' ? view.id : undefined);
-    else go({ name: v as 'today' | 'people' });
+    else go({ name: v as 'today' | 'people' | 'settings' });
   }),
 );
 document.addEventListener('keydown', (e) => {
@@ -843,7 +957,7 @@ async function main(): Promise<void> {
   });
 }
 
-model = buildModel({ entities: [], people: [], organizations: [], nodes: [], points: [], dates: [], interactions: [], edges: [], mentions: [], imports: [] }, localToday());
+model = buildModel(emptyRaw(), localToday());
 render(false);
 main().catch((err: Error) => {
   $('main').replaceChildren(h('p', { class: 'c-error', role: 'alert', text: `Could not connect: ${err.message}` }));

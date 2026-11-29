@@ -15,6 +15,7 @@ export const COLLECTIONS = {
   edges: 'contacts_edges',
   mentions: 'contacts_mentions',
   imports: 'contacts_imports',
+  identities: 'contacts_identities',
 } as const;
 export type CollectionKey = keyof typeof COLLECTIONS;
 
@@ -52,6 +53,8 @@ export interface Person extends Base {
   cadence_days?: number | null;
   last_touch?: string;
   next_touch?: string;
+  /** Sending account to preselect for this person (contacts_identities id). */
+  preferred_identity?: string;
   /** "Off": never in the reach-out queue (migration 1765152000). */
   no_reach_out?: boolean;
   how_met?: string;
@@ -122,6 +125,15 @@ export interface Mention extends Base {
   text: string;
   section?: string;
 }
+/** An account Nick sends from (contacts_identities, ADR-007). */
+export interface Identity extends Base {
+  label: string;
+  kind: 'email';
+  address: string;
+  /** How a compose opens: account-addressed Gmail link, Outlook web compose, or the default mail app. */
+  opener: 'gmail_web' | 'outlook_web' | 'mailto';
+  sort?: number;
+}
 export interface ImportRun extends Base {
   status: string;
   newest_note?: string;
@@ -138,9 +150,10 @@ export interface Raw {
   edges: Edge[];
   mentions: Mention[];
   imports: ImportRun[];
+  identities: Identity[];
 }
 
-export const emptyRaw = (): Raw => ({ entities: [], people: [], organizations: [], nodes: [], points: [], dates: [], interactions: [], edges: [], mentions: [], imports: [] });
+export const emptyRaw = (): Raw => ({ entities: [], people: [], organizations: [], nodes: [], points: [], dates: [], interactions: [], edges: [], mentions: [], imports: [], identities: [] });
 
 export type Health = 'overdue' | 'due' | 'soon' | 'ok' | 'none';
 
@@ -169,6 +182,7 @@ export interface Model {
   reach: Map<string, ReachOut>;
   cutover: boolean;
   today: string;
+  identities: Identity[];
 }
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -230,6 +244,7 @@ export function buildModel(raw: Raw, today: string): Model {
     reach: new Map(),
     cutover: raw.imports.some((i) => i.status === 'cutover'),
     today,
+    identities: [...(raw.identities ?? [])].sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0) || a.label.localeCompare(b.label)),
   };
   for (const p of raw.people) {
     const entity = entities.get(p.entity);
@@ -911,4 +926,65 @@ export function vaultAttributes(e: Entity): [string, string][] {
     by.set(k, [...(by.get(k) ?? []), v]);
   }
   return [...by.entries()].map(([k, vs]) => [k.replace(/_/g, ' ').replace(/^\w/, (c) => c.toUpperCase()), vs.join(', ')]);
+}
+
+// ------------------------------------------------------------------ launching (0.4.0, ADR-007 over launcher.open)
+export type Channel = 'call' | 'text' | 'whatsapp' | 'linkedin' | 'email';
+export interface ReachTarget {
+  channel: Channel;
+  label: string;
+  /** Number, address or profile URL the action uses. */
+  value: string;
+}
+
+const digits = (s: string) => s.replace(/[^\d]/g, '');
+const isE164 = (s: string) => /^\+\d{7,15}$/.test(s);
+
+/** What this card can open, from its contact points: primary first, valid only. */
+export function reachTargets(m: Model, entityId: string): ReachTarget[] {
+  const pts = (m.points.get(entityId) ?? []).filter((c) => c.is_valid !== false).sort((a, b) => Number(!!b.is_primary) - Number(!!a.is_primary));
+  const first = (channels: string[]) => pts.find((c) => channels.includes(c.channel));
+  const out: ReachTarget[] = [];
+  const phone = first(['phone', 'google_voice']);
+  const wa = first(['whatsapp']) ?? phone;
+  const mail = first(['email']);
+  const li = pts.find((c) => c.channel === 'linkedin' && /^https:\/\/([a-z]+\.)?linkedin\.com\//i.test(c.value_norm || c.value));
+  if (phone && isE164(phone.value_norm)) {
+    out.push({ channel: 'call', label: 'Call', value: phone.value_norm }, { channel: 'text', label: 'Text', value: phone.value_norm });
+  }
+  if (wa && isE164(wa.value_norm)) out.push({ channel: 'whatsapp', label: 'WhatsApp', value: wa.value_norm });
+  if (li) out.push({ channel: 'linkedin', label: 'LinkedIn', value: li.value_norm || li.value });
+  if (mail && /^[^\s@<>"]+@[^\s@<>"]+$/.test(mail.value_norm)) out.push({ channel: 'email', label: 'Email', value: mail.value_norm });
+  return out;
+}
+
+/**
+ * The URL handed to launcher.open (allowed schemes there: https, tel, sms, mailto). Values are
+ * encoded; nothing from a note can add a parameter or change the scheme.
+ */
+export function launchUrl(t: ReachTarget, identity?: Identity | null): string {
+  const enc = encodeURIComponent;
+  switch (t.channel) {
+    case 'call':
+      return `tel:${t.value}`;
+    case 'text':
+      return `sms:${t.value}`;
+    case 'whatsapp':
+      return `https://wa.me/${digits(t.value)}`;
+    case 'linkedin':
+      return t.value;
+    case 'email':
+      if (identity?.opener === 'gmail_web') return `https://mail.google.com/mail/u/${enc(identity.address)}/?view=cm&fs=1&to=${enc(t.value)}`;
+      if (identity?.opener === 'outlook_web') return `https://outlook.office.com/mail/deeplink/compose?to=${enc(t.value)}`;
+      return `mailto:${enc(t.value).replace(/%40/g, '@')}`;
+  }
+}
+
+/** The touch kind to preselect after a launch. */
+export const TOUCH_FOR: Record<Channel, string> = { call: 'Call', text: 'Message', whatsapp: 'Message', linkedin: 'Message', email: 'Email' };
+
+/** Account to preselect for a person: their remembered one, else the first. */
+export function identityFor(m: Model, entityId: string): Identity | null {
+  const pref = m.personByEntity.get(entityId)?.preferred_identity;
+  return m.identities.find((i) => i.id === pref) ?? m.identities[0] ?? null;
 }
