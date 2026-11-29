@@ -297,7 +297,16 @@ export class Shell {
   // --- subapp updates (ADR-009) ---
 
   /** Pull newer subapp bundles from the server. Safe to call any time; one check runs at a time. */
-  async checkForUpdates(): Promise<CheckResult[]> {
+  checkForUpdates(): Promise<CheckResult[]> {
+    // One check at a time, including the install and the toast: a resume check and a tap on
+    // "Check for updates" used to overlap, share the updater's results and each toast them.
+    this.updateCheck ??= this.runUpdateCheck().finally(() => (this.updateCheck = null));
+    return this.updateCheck;
+  }
+
+  private updateCheck: Promise<CheckResult[]> | null = null;
+
+  private async runUpdateCheck(): Promise<CheckResult[]> {
     this.lastUpdateCheck = Date.now();
     let results: CheckResult[];
     try {
