@@ -30,6 +30,13 @@ export interface SuperApp {
     setTitle(title: string): Promise<void>;
     close(): Promise<void>;
     getContext(): Promise<{ appId: string; route: string; hosted: boolean }>;
+    /**
+     * API 1.2. Ask for Android Back while the app has its own screen to go back to (`true`), and
+     * give it back to the shell at the app's first screen (`false`), so Back there still leaves the app.
+     */
+    handleBack(enabled: boolean): Promise<void>;
+    /** Called for each Android Back press while handleBack(true) is in effect. */
+    onBack(handler: () => void): () => void;
   };
   sys: {
     capabilities(): Promise<Capabilities>;
@@ -105,6 +112,8 @@ export function connect(opts: ConnectOptions): SuperApp {
       setTitle: (title) => done(call('app.setTitle', { title })),
       close: () => done(call('app.close')),
       getContext: () => call('app.getContext'),
+      handleBack: (enabled) => done(call('app.handleBack', { enabled })),
+      onBack: (handler) => client.onEvent('app.back', () => handler()),
     },
     sys: {
       capabilities: () => call('sys.capabilities'),

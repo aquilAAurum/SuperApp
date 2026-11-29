@@ -91,6 +91,9 @@ export const METHODS = {
   'app.setTitle': { params: obj({ title: str(80) }, ['title']), scopes: none, since: 'M2' },
   'app.close': { params: obj(), scopes: none, since: 'M2' },
   'app.getContext': { params: obj(), scopes: none, since: 'M2' },
+  // API 1.2: an app with its own screens asks for Android Back while it has somewhere to go back to;
+  // the shell then sends it an `app.back` event instead of closing it (SA-U4 still holds at its root).
+  'app.handleBack': { params: obj({ enabled: { type: 'boolean' } }, ['enabled']), scopes: none, since: 'M4' },
 
   // sys: capability discovery and logging, no scope
   'sys.capabilities': { params: obj(), scopes: none, since: 'M2' },
