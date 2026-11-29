@@ -14,11 +14,36 @@ export interface MockServer {
   opsDelayMs: number;
   /** Files served at /api/files/<collection>/<id>/<name> (subapp bundles), only with a file token. */
   files: Map<string, Buffer>;
+  /** core_files records created by /api/sa/files. */
+  fileRecords: Map<string, Record<string, unknown>>;
+}
+
+/** Just enough multipart/form-data parsing for the upload route. */
+function parseMultipart(body: Buffer, contentType: string): { name: string; filename?: string; data: Buffer }[] {
+  const boundary = /boundary=(?:"([^"]+)"|([^;]+))/.exec(contentType);
+  if (!boundary) return [];
+  const sep = Buffer.from(`--${boundary[1] ?? boundary[2]}`);
+  const out: { name: string; filename?: string; data: Buffer }[] = [];
+  let start = body.indexOf(sep);
+  while (start !== -1) {
+    const next = body.indexOf(sep, start + sep.length);
+    if (next === -1) break;
+    const part = body.subarray(start + sep.length + 2, next - 2);
+    const headEnd = part.indexOf('\r\n\r\n');
+    if (headEnd !== -1) {
+      const head = part.subarray(0, headEnd).toString('utf8');
+      const name = /name="([^"]*)"/.exec(head)?.[1] ?? '';
+      const filename = /filename="([^"]*)"/.exec(head)?.[1];
+      out.push({ name, ...(filename !== undefined ? { filename } : {}), data: part.subarray(headEnd + 4) });
+    }
+    start = next;
+  }
+  return out;
 }
 
 /** Mocks the PocketBase routes the shell uses in M2. Nothing leaves the machine. */
 export async function mockPocketBase(page: Page): Promise<MockServer> {
-  const state: MockServer = { devicesCreated: [], requests: [], ops: new FakeOpsServer(), offline: false, opsDelayMs: 0, files: new Map() };
+  const state: MockServer = { devicesCreated: [], requests: [], ops: new FakeOpsServer(), offline: false, opsDelayMs: 0, files: new Map(), fileRecords: new Map() };
   const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' };
   await page.route(`${SERVER}/**`, async (route) => {
     const req = route.request();
@@ -67,6 +92,22 @@ export async function mockPocketBase(page: Page): Promise<MockServer> {
       return json(200, { id: 'device000000001', ...body });
     }
     if (url.pathname.startsWith('/api/collections/core_devices/records/')) return json(200, { id: url.pathname.split('/').pop() });
+    // files.upload (files.pb.js): multipart file + app/name/mime/tags; stored for the file route above.
+    if (url.pathname === '/api/sa/files' && req.method() === 'POST') {
+      const parts = parseMultipart(req.postDataBuffer() ?? Buffer.alloc(0), req.headers()['content-type'] ?? '');
+      const id = `file${String(state.files.size + 1).padStart(11, '0')}`;
+      const file = parts.find((x) => x.filename);
+      if (!file) return json(400, { message: 'Send exactly one file.' });
+      const field = (n: string) => parts.find((x) => x.name === n)?.data.toString('utf8') ?? '';
+      state.files.set(`core_files/${id}/${file.filename}`, file.data);
+      state.fileRecords.set(id, { id, name: field('name'), mime: field('mime'), size: file.data.length, sourceApp: field('app'), file: file.filename, deleted: false, collectionId: 'core_files', collectionName: 'core_files' });
+      return json(200, { id, name: field('name'), mime: field('mime'), size: file.data.length });
+    }
+    const fileRec = /^\/api\/collections\/core_files\/records\/([a-z0-9]{15})$/.exec(url.pathname);
+    if (fileRec && req.method() === 'GET') {
+      const r = state.fileRecords.get(fileRec[1]!);
+      return r ? json(200, r) : json(404, { status: 404, message: 'Not found (mock)', data: {} });
+    }
     // ADR-015 server push routes (notify.pb.js).
     if (url.pathname === '/api/sa/notify/subscription') return json(200, { topic: 'supra-e2etopic0000000000000000'.slice(0, 30), url: 'https://pc.tailnet.ts.net:8443/supra-e2etopic00000000000000', configured: true });
     if (url.pathname === '/api/sa/notify/test' && req.method() === 'POST') return json(200, { devices: 1, sent: 1 });

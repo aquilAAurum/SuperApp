@@ -11,6 +11,7 @@
   import Settings from './ui/Settings.svelte';
   import SyncCentre from './ui/SyncCentre.svelte';
   import Permissions from './ui/Permissions.svelte';
+  import ShareTarget from './ui/ShareTarget.svelte';
   import Toasts from './ui/Toasts.svelte';
   import ConsentSheet from './ui/ConsentSheet.svelte';
   import { showToast } from './ui/store.ts';
@@ -37,6 +38,8 @@
   // `shell` is a constant composition root and is never reassigned.
   // svelte-ignore state_referenced_locally
   const titles = shell.titles;
+  // svelte-ignore state_referenced_locally
+  const pendingShare = shell.pendingShare;
 
   $effect(() => {
     const t = $shellState.theme;
@@ -86,6 +89,7 @@
     void shell.broker
       .onBackButton(() => {
         if (shell.consent.get()) shell.decideConsent('dismiss');
+        else if (shell.pendingShare.get()) shell.dismissShare();
         else if (adding) adding = false;
         else if (view === 'app' && activeApp && shell.backToApp(activeApp)) return; // the app goes back one of its own screens
         else if (view !== 'home') goHome();
@@ -150,6 +154,9 @@
   {/if}
   {#if adding}
     <QuickAdd {shell} day={selectedDay} onClose={() => (adding = false)} />
+  {/if}
+  {#if $pendingShare}
+    <ShareTarget {shell} item={$pendingShare} onOpen={(appId) => void open(appId)} />
   {/if}
   <ConsentSheet {shell} />
   <Toasts />

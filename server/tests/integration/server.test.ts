@@ -271,6 +271,37 @@ describe('published subapps (ADR-009)', () => {
   });
 });
 
+describe('files.upload route (SA-2026-004 S4, D4)', () => {
+  const upload = (form: FormData, token?: string) => fetch(`${PB}/api/sa/files`, { method: 'POST', headers: token ? { authorization: token } : {}, body: form }).then(async (r) => ({ status: r.status, body: await r.json().catch(() => null) }));
+  const form = (fields: Record<string, string>, file?: { name: string; data: string; type: string }) => {
+    const f = new FormData();
+    for (const [k, v] of Object.entries(fields)) f.append(k, v);
+    if (file) f.append('file', new Blob([file.data], { type: file.type }), file.name);
+    return f;
+  };
+
+  it('stores an owner file with the app id stamped by the shell, readable with a file token', async () => {
+    const r = await upload(form({ app: 'eatwell', name: 'plate.txt', mime: 'text/plain', tags: '["meal"]' }, { name: 'plate.txt', data: 'chicken and rice', type: 'text/plain' }), user);
+    expect(r.status).toBe(200);
+    expect(r.body).toMatchObject({ name: 'plate.txt', mime: 'text/plain', size: 16 });
+    const rec = await api(`/api/collections/core_files/records/${r.body.id}`, { token: user });
+    expect(rec.body).toMatchObject({ name: 'plate.txt', sourceApp: 'eatwell', owner: userId, version: 1, deleted: false, tags: ['meal'] });
+    const tok = await api('/api/files/token', { method: 'POST', token: user });
+    const file = await fetch(`${PB}/api/files/core_files/${r.body.id}/${rec.body.file}?token=${tok.body.token}`);
+    expect(await file.text()).toBe('chicken and rice');
+    // Protected: no token, no file.
+    expect((await fetch(`${PB}/api/files/core_files/${r.body.id}/${rec.body.file}`)).status).toBeGreaterThanOrEqual(400);
+  });
+
+  it('refuses anonymous callers, bad app ids, bad tags and missing files', async () => {
+    const f = { name: 'x.txt', data: 'x', type: 'text/plain' };
+    expect((await upload(form({ app: 'eatwell' }, f))).status).toBeGreaterThanOrEqual(401);
+    expect((await upload(form({ app: 'Bad App' }, f), user)).status).toBe(400);
+    expect((await upload(form({ app: 'eatwell', tags: 'not json' }, f), user)).status).toBe(400);
+    expect((await upload(form({ app: 'eatwell' }), user)).status).toBe(400);
+  });
+});
+
 describe('server push through ntfy (ADR-015, SA-2026-004 S3)', () => {
   it('gives each device a hidden secret topic and the owner a subscription address', async () => {
     const rec = await api(`/api/collections/core_devices/records/${deviceId}`, { token: user });

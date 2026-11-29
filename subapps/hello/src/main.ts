@@ -142,6 +142,29 @@ $('btn-notify').addEventListener('click', async () => {
   }
 });
 
+// M4 S4: pick → upload → read back; share out.
+$('btn-file').addEventListener('click', async () => {
+  try {
+    const { files } = await sa.call<{ files: { name: string; mime: string; size: number; dataBase64: string }[] }>('files.pick', { accept: ['image/*', 'text/plain'] });
+    if (!files.length) return result('File: none picked', true, 'result-file');
+    const f = files[0]!;
+    const up = await sa.call<{ id: string; size: number }>('files.upload', { name: f.name, mime: f.mime, dataBase64: f.dataBase64 });
+    const back = await sa.call<{ name: string; dataBase64: string }>('files.get', { id: up.id });
+    result(`File: ${back.name}, ${up.size} bytes, ${back.dataBase64 === f.dataBase64 ? 'read back intact' : 'MISMATCH'}`, back.dataBase64 === f.dataBase64, 'result-file');
+  } catch (err) {
+    result(`File rejected: ${err instanceof BridgeError ? err.code : 'UNKNOWN'}`, false, 'result-file');
+  }
+});
+
+$('btn-share').addEventListener('click', async () => {
+  try {
+    const r = await sa.call<{ shared: boolean }>('nav.share', { title: 'Hello', text: 'Shared from Supra' });
+    result(`Share: ${r.shared ? 'shared' : 'no share sheet here'}`, true, 'result-share');
+  } catch (err) {
+    result(`Share rejected: ${err instanceof BridgeError ? err.code : 'UNKNOWN'}`, false, 'result-share');
+  }
+});
+
 $('btn-close').addEventListener('click', () => void sa.app.close());
 
 main().catch((err: Error) => {

@@ -175,6 +175,49 @@ export class ServerClient {
     };
   }
 
+  // --- files (SA-2026-004 S4) ---
+
+  /** Uploads through the owner-only /api/sa/files route; the shell stamps the calling app's id. */
+  async uploadFile(appId: string, f: { name: string; mime: string; dataBase64: string; tags: string[] }): Promise<{ id: string; name: string; mime: string; size: number }> {
+    const bytes = Uint8Array.from(atob(f.dataBase64.replace(/\s/g, '')), (c) => c.charCodeAt(0));
+    const form = new FormData();
+    form.append('app', appId);
+    form.append('name', f.name);
+    form.append('mime', f.mime);
+    form.append('tags', JSON.stringify(f.tags));
+    form.append('file', new Blob([bytes], { type: f.mime }), f.name);
+    return this.client().send('/api/sa/files', { method: 'POST', body: form });
+  }
+
+  async fileRecord(id: string): Promise<{ id: string; name: string; mime: string; size: number; sourceApp: string; file: string } | null> {
+    try {
+      const r = await this.client().collection('core_files').getOne(id);
+      if (r.deleted) return null;
+      return { id: r.id, name: String(r.name ?? r.file), mime: String(r.mime ?? ''), size: Number(r.size ?? 0), sourceApp: String(r.sourceApp ?? ''), file: String(r.file ?? '') };
+    } catch (err) {
+      if (err instanceof ClientResponseError && err.status === 404) return null;
+      throw err;
+    }
+  }
+
+  /** Protected files need a short-lived file token (PocketBase default: about 2 minutes). */
+  async signedFileUrl(rec: { id: string; file: string }): Promise<{ url: string; expiresAt: string }> {
+    const pb = this.client();
+    const token = await pb.files.getToken();
+    const url = pb.files.getURL({ id: rec.id, collectionId: 'core_files', collectionName: 'core_files' }, rec.file, { token });
+    return { url, expiresAt: new Date(Date.now() + 110_000).toISOString() };
+  }
+
+  async downloadFile(rec: { id: string; file: string }): Promise<string> {
+    const { url } = await this.signedFileUrl(rec);
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const buf = new Uint8Array(await res.arrayBuffer());
+    let bin = '';
+    for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
+    return btoa(bin);
+  }
+
   /** ADR-015 #8: this device's ntfy subscription address (null until the server has a public ntfy URL). */
   async notifySubscription(deviceId: string): Promise<{ topic: string; url: string | null; configured: boolean }> {
     return this.client().send(`/api/sa/notify/subscription?device=${encodeURIComponent(deviceId)}`, { method: 'GET' });

@@ -12,6 +12,10 @@ import { coreHandlers } from './bridge/handlers.ts';
 import { deviceHandlers } from './bridge/device-handlers.ts';
 import { GrantsMirror } from './bridge/grants-mirror.ts';
 import { notifyHandlers } from './notify/handlers.ts';
+import { filesHandlers, type FileRecord } from './files/handlers.ts';
+import { fileToBase64, pickWithInput } from './files/picker.ts';
+import { cleanShare, shareTargets, type SharedItem } from './files/rules.ts';
+import { isLauncherApp } from './host/deprecated.ts';
 import { DEFAULT_QUIET_HOURS, validQuietHours, type QuietHours } from './notify/policy.ts';
 import { routeOfLink } from './today/agenda.ts';
 import { EXTERNAL_APPS, parseLaunchTarget, type ExternalApp } from './launcher/external.ts';
@@ -91,6 +95,9 @@ export class Shell {
   onAppClosed: (appId: string) => void = () => undefined;
   /** A notification was tapped: open its app on the route from its deep link (set by App.svelte). */
   onNotificationOpen: (appId: string, route: string) => void = () => undefined;
+  /** "Share to Supra" waiting for the owner to choose an app (SA-2026-004 S4). */
+  readonly pendingShare: Writable<SharedItem | null> = writable(null);
+  private shareQueue = new Map<string, SharedItem>();
   /** ADR-015 #3 (Settings → Notifications). */
   readonly quietHours: Writable<QuietHours> = writable(DEFAULT_QUIET_HOURS);
 
@@ -156,6 +163,18 @@ export class Shell {
       dataHandlers(this.sync),
       deviceHandlers(this.broker.devicePort(), log),
       notifyHandlers({ port: this.broker.notify, appName: (id) => this.bundles.get(id)?.manifest.name ?? id, quietHours: () => this.quietHours.get(), logger: log }),
+      filesHandlers(
+        {
+          pick: async (accept, multiple) =>
+            Promise.all((await pickWithInput(accept, multiple)).map(async (f) => ({ name: f.name, mime: f.type || 'application/octet-stream', size: f.size, dataBase64: await fileToBase64(f) }))),
+          upload: (appId, f) => this.server.uploadFile(appId, f),
+          record: (id) => this.server.fileRecord(id),
+          download: (rec) => this.server.downloadFile(rec as FileRecord & { file: string }),
+          signedUrl: (rec) => this.server.signedFileUrl(rec as FileRecord & { file: string }),
+          share: (s) => this.broker.share(s),
+        },
+        log,
+      ),
     );
     // Browser builds have no Android notifications: show them as toasts so flows are testable.
     this.broker.webNotify = (n) => showToast(n.body ? `${n.title}: ${n.body}` : n.title);
@@ -311,6 +330,7 @@ export class Shell {
   }
 
   async onResume(): Promise<void> {
+    void this.checkIncomingShare();
     const r = await this.refreshReachability();
     if (r.state !== 'online') return;
     const schema = await this.server.schemaVersion();
@@ -373,6 +393,12 @@ export class Shell {
         const before = prev.get(s.appId);
         prev.set(s.appId, s.state);
         if (before === s.state) continue;
+        // A share the owner sent to this app is delivered once the app is up (SA-2026-004 S4).
+        const share = this.shareQueue.get(s.appId);
+        if (share && s.state === 'active' && this.router.emit(s.appId, 'share.received', share)) {
+          this.shareQueue.delete(s.appId);
+          log.info('share.delivered', { appId: s.appId, files: share.files.length, text: Boolean(share.text) });
+        }
         const fromServer = this.bundles.get(s.appId)?.source === 'server';
         if (fromServer && before === 'starting' && (s.state === 'active' || s.state === 'suspended')) void this.updater.onStarted(s.appId);
         if (fromServer && s.state === 'crashed') void this.onUpdatedAppCrashed(s.appId);
@@ -499,6 +525,35 @@ export class Shell {
     }
     this.consentQueue = keep;
     if (this.consent.get()?.appId === appId) this.consent.set(keep[0]?.req ?? null);
+  }
+
+  /** Android "Share to Supra": hold it until the owner picks an app (SA-2026-004 S4). */
+  async checkIncomingShare(): Promise<void> {
+    const item = cleanShare(await this.broker.takeSharedContent());
+    if (!item) return;
+    log.info('share.received', { files: item.files.length, text: Boolean(item.text) });
+    this.pendingShare.set(item);
+  }
+
+  /** Apps that declare share.receive for everything in this share (deprecated test apps excluded). */
+  shareTargetsFor(item: SharedItem) {
+    return shareTargets(
+      [...this.bundles.values()].map((b) => b.manifest).filter((m) => isLauncherApp(m.id) && this.lifecycle.get(m.id)?.state !== 'disabled'),
+      item,
+    );
+  }
+
+  /** The owner chose an app: queue the share for it; it is delivered when the app is active. */
+  sendShareTo(appId: string): void {
+    const item = this.pendingShare.get();
+    if (!item) return;
+    this.pendingShare.set(null);
+    this.shareQueue.set(appId, item);
+    if (this.lifecycle.get(appId)?.state === 'active' && this.router.emit(appId, 'share.received', item)) this.shareQueue.delete(appId);
+  }
+
+  dismissShare(): void {
+    this.pendingShare.set(null);
   }
 
   /** Mirror remembered decisions to the server shortly after they change (and on resume). */
