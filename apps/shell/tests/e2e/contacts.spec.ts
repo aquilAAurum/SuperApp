@@ -271,8 +271,8 @@ test.describe('Contacts subapp', () => {
     await context.route('https://outlook.office.com/**', (r) => r.fulfill({ status: 200, contentType: 'text/html', body: '<p>compose</p>' })); // no internet in tests
     const popup = context.waitForEvent('page');
     await f.getByTestId('reach-bar').getByRole('button', { name: 'Email from Milford' }).click();
-    const allow = page.getByRole('button', { name: 'Allow', exact: true });
-    if (await allow.isVisible({ timeout: 3000 }).catch(() => false)) await allow.click(); // apps.launch consent, first use
+    // apps.launch is a consent scope and each test starts without grants: the sheet always asks first.
+    await page.getByRole('button', { name: 'Allow', exact: true }).click();
     const opened = await popup;
     expect(opened.url()).toContain('outlook.office.com/mail/deeplink/compose?to=ava%40northwind.example');
     await expect(f.getByTestId('log-form')).toBeVisible(); // quick-log for when you come back
