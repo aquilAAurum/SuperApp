@@ -127,7 +127,9 @@ test.describe('One-tap resolution (Refresh R2)', () => {
     const scan = async () =>
       (await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).include('[data-testid="contact-sheet"]').analyze()).violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`);
     expect(await scan()).toEqual([]);
-    await page.emulateMedia({ colorScheme: 'dark' });
+    // Reduce motion turns off the 0.2 s background fade (tokens.css), so axe sees the settled dark
+    // colours rather than a light background mid-transition under already-light text.
+    await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
     expect(await scan()).toEqual([]);
   });
 });

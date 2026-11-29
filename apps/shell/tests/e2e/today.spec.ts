@@ -130,7 +130,9 @@ test.describe('Today home (SA-2026-009)', () => {
     await page.getByRole('button', { name: 'Week', exact: true }).click();
     expect(await scan()).toEqual([]);
     // Dark-first palette (tokens v2) must pass too.
-    await page.emulateMedia({ colorScheme: 'dark' });
+    // Reduce motion turns off the 0.2 s background fade (tokens.css), so axe sees the settled dark
+    // colours rather than a light background mid-transition under already-light text.
+    await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
     expect(await scan()).toEqual([]);
     await page.getByRole('button', { name: 'Today', exact: true }).click();
     await page.getByTestId('stale-toggle').click();
