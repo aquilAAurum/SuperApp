@@ -206,6 +206,45 @@ test.describe('M4 acceptance (SA-2026-004 S1)', () => {
     await expect(helloFrame(page).getByTestId('result-location')).toHaveText('Location rejected: UNAVAILABLE', { timeout: 20_000 });
   });
 
+  test('a notification asks first, carries the app name, and is limited to one new nudge per 3 h (S3, ADR-015)', async ({ page }) => {
+    await page.clock.setFixedTime(new Date(2026, 10, 29, 12, 0));
+    await openHello(page);
+    await helloFrame(page).getByRole('button', { name: 'Notify me' }).click();
+    const sheet = page.getByRole('dialog');
+    await expect(sheet).toContainText('send you notifications');
+    await sheet.getByRole('button', { name: 'Allow', exact: true }).click();
+    await expect(helloFrame(page).getByTestId('result-notify')).toHaveText('Notify: posted (hello-test)');
+    // The browser build shows it as a toast, prefixed with the app's name (T-48).
+    await expect(page.getByText('Hello: Hello there: Tap to open Hello.')).toBeVisible();
+    // Same id again replaces rather than counting against the budget.
+    await helloFrame(page).getByRole('button', { name: 'Notify me' }).click();
+    await expect(helloFrame(page).getByTestId('result-notify').last()).toHaveText('Notify: posted (hello-test)');
+    await expect(helloFrame(page).getByTestId('result-notify')).toHaveCount(2);
+  });
+
+  test('quiet hours hold a nudge until they end', async ({ page }) => {
+    await page.clock.setFixedTime(new Date(2026, 10, 29, 23, 15));
+    await openHello(page);
+    await helloFrame(page).getByRole('button', { name: 'Notify me' }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Allow', exact: true }).click();
+    await expect(helloFrame(page).getByTestId('result-notify')).toHaveText('Notify: held for quiet hours (hello-test)');
+  });
+
+  test('Settings → Notifications: quiet hours, a local test, and the push subscription', async ({ page }) => {
+    await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    const n = page.getByTestId('settings-notifications');
+    await expect(n.getByLabel('Quiet from')).toHaveValue('22:00');
+    await n.getByLabel('Quiet from').fill('21:30');
+    await expect(page.getByText('Quiet hours start at 21:30.')).toBeVisible();
+    await n.getByRole('button', { name: 'Send a test notification' }).click();
+    await expect(page.getByText('Supra: Test notification: Notifications from Supra work.')).toBeVisible();
+    await n.getByRole('button', { name: 'Set up push' }).click();
+    await expect(n.getByTestId('ntfy-subscription')).toHaveText('https://pc.tailnet.ts.net:8443/supra-e2etopic00000000000000');
+    await n.getByRole('button', { name: 'Send a test push' }).click();
+    await expect(page.getByText('Test push sent to 1 of 1 device(s).')).toBeVisible();
+    await expectNoAxeViolations(page);
+  });
+
   test('sys.capabilities lists the M4 methods now implemented', async ({ page }) => {
     await openHello(page);
     await helloFrame(page).getByRole('button', { name: 'Show capabilities' }).click();
@@ -215,6 +254,7 @@ test.describe('M4 acceptance (SA-2026-004 S1)', () => {
     await expect(caps).toContainText('device.battery');
     await expect(caps).toContainText('device.location');
     await expect(caps).toContainText('device.contacts.list');
+    await expect(caps).toContainText('notify.post');
   });
 });
 

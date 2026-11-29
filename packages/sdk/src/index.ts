@@ -19,6 +19,26 @@ export interface ConnectOptions {
   captureErrors?: boolean;
 }
 
+export interface NotifyInput {
+  title: string;
+  body?: string;
+  /** `superapp://<this app>/...`: opened when the notification is tapped. */
+  deepLink?: string;
+  channel?: 'alerts' | 'nudges' | 'briefs' | 'status';
+  /** Stable id: posting again with the same id replaces the earlier notification. */
+  id?: string;
+  /** Local date-time to show it (`YYYY-MM-DDTHH:MM`); omitted = now. */
+  at?: string;
+  actions?: { id: string; label: string }[];
+}
+
+export interface NotifyResult {
+  id: string;
+  /** When it will show (quiet hours may move a nudge or brief later). */
+  at: string;
+  held: boolean;
+}
+
 export interface SuperApp {
   readonly isHosted: boolean;
   readonly ready: Promise<WelcomeMessage>;
@@ -55,6 +75,17 @@ export interface SuperApp {
     subscribe<T = Record<string, unknown>>(collection: string, onItems: (items: T[]) => void, q?: { filter?: string; sort?: string }): Promise<() => void>;
     /** A write from this app was dead-lettered or conflicted; the owner resolves it in the Sync centre. */
     onSyncFailed(handler: (e: { collection: string; recordId: string; status: 'dead' | 'conflict'; error: string | null }) => void): () => void;
+  };
+  /**
+   * API 1.3 (ADR-015). Declare `notify.post` (and `notify.alerts` for the `alerts` channel) in
+   * app.json. The shell adds the app's name, holds nudges and briefs during quiet hours, limits
+   * nudges to one per 3 hours, and hides the text on the lock screen.
+   */
+  notify: {
+    post(n: NotifyInput): Promise<NotifyResult>;
+    cancel(id: string): Promise<void>;
+    /** An inline action was tapped (`{ id, action }`) while the app was running. */
+    onAction(handler: (e: { id: string; action: string }) => void): () => void;
   };
   device: {
     haptics(style?: 'light' | 'medium' | 'heavy'): Promise<void>;
@@ -146,6 +177,11 @@ export function connect(opts: ConnectOptions): SuperApp {
         };
       },
       onSyncFailed: (handler) => client.onEvent('data.sync_failed', (p) => handler(p as Parameters<typeof handler>[0])),
+    },
+    notify: {
+      post: (n) => call('notify.post', { ...n }),
+      cancel: (id) => done(call('notify.cancel', { id })),
+      onAction: (handler) => client.onEvent('notify.action', (p) => handler(p as { id: string; action: string })),
     },
     device: {
       haptics: (style = 'light') => done(call('device.haptics', { style })),

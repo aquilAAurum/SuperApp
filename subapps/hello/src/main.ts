@@ -132,6 +132,16 @@ $('btn-location').addEventListener('click', async () => {
   }
 });
 
+// M4 S3 (ADR-015): a nudge that opens this app when tapped.
+$('btn-notify').addEventListener('click', async () => {
+  try {
+    const r = await sa.call<{ id: string; held: boolean }>('notify.post', { title: 'Hello there', body: 'Tap to open Hello.', id: 'hello-test', deepLink: 'superapp://hello/' });
+    result(`Notify: ${r.held ? 'held for quiet hours' : 'posted'} (${r.id})`, true, 'result-notify');
+  } catch (err) {
+    result(`Notify rejected: ${err instanceof BridgeError ? err.code : 'UNKNOWN'}`, false, 'result-notify');
+  }
+});
+
 $('btn-close').addEventListener('click', () => void sa.app.close());
 
 main().catch((err: Error) => {

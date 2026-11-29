@@ -10,6 +10,8 @@ export const STATIC_SCOPES = [
   'files.read',
   'files.write',
   'notify.post',
+  // ADR-015 #2: the high-importance `alerts` channel needs its own consent.
+  'notify.alerts',
   'device.info',
   'device.battery',
   'device.network',
@@ -46,6 +48,7 @@ export const CONSENT_SCOPES: ReadonlySet<string> = new Set([
   'files.read',
   'files.write',
   'notify.post',
+  'notify.alerts',
   'home.control',
   'apps.launch',
   'ai.chat',

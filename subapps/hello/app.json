@@ -16,7 +16,8 @@
     ],
     "optional": [
       "apps.launch",
-      "device.location"
+      "device.location",
+      "notify.post"
     ]
   },
   "collections": [

@@ -65,6 +65,7 @@
 
   onMount(() => {
     shell.mountHost(host);
+    shell.onNotificationOpen = (appId, route) => void open(appId, route);
     shell.onAppClosed = (appId) => {
       if (activeApp === appId) {
         activeApp = null;
