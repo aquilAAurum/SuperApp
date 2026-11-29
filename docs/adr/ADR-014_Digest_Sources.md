@@ -23,7 +23,7 @@ Zone 4 of Today shows a digest: at most two local headlines and the current weat
 | 2 | **News** comes from **RSS/Atom feeds the owner lists** (Settings → Digest, stored on the server), fetched by a mini PC cron every 30 minutes, 07:00–22:00. The two newest items across the feeds become a `news/digest` glance: headline, source name and link only. No article text is stored. | No API key, no account, no tracking, and the owner picks the outlets. Every major local outlet publishes RSS. |
 | 3 | Links open in the phone's browser through the `launcher.open` allowlist (`https:` only). | Same path as other hand-offs (T-44). |
 | 2a | **Feed discovery:** the owner enters a site's homepage or a feed URL. The mini PC fetches the page once and takes its `<link rel="alternate" type="application/rss+xml|atom+xml">`; failing that it tries `/feed/` and `/rss`. The resolved feed URL is stored, and Settings → Digest shows each source as *working*, *no feed found* or *failing* (last error, no content). | The owner should not have to hunt for feed URLs; some outlets (e.g. Gannett papers) publish none, and that should be visible rather than silent. |
-| 4 | Feed fetching is limited to `https:` URLs, 1 MB per response, 10 s timeout, with a redirect cap; a broken feed is skipped and logged without content. | The mini PC fetches URLs the owner typed; this keeps it from being steered at the tailnet or flooded. |
+| 4 | Feed fetching (feeds, homepages and YouTube channel pages) is limited to `https:` URLs, 1 MB per response, 10 s timeout, with a redirect cap; a broken feed is skipped and logged without content. | The mini PC fetches URLs the owner typed; this keeps it from being steered at the tailnet or flooded. |
 
 ## 3. Options considered for News
 
@@ -35,16 +35,31 @@ Zone 4 of Today shows a digest: at most two local headlines and the current weat
 
 ## 4. Decision (Nick, 2026-11-29)
 
-Option A, owner-listed RSS. Starting sources (homepages; feeds discovered on the mini PC per #2a):
+Option A, owner-listed feeds. Nick's research (2026-11-29) found two sources with native feeds and two that publish only on YouTube. Starting sources, seeded by the install script and editable in Settings → Digest:
 
-| Source | Homepage |
-| :-- | :-- |
-| Milford Daily News | https://www.milforddailynews.com/ |
-| Local Raydio | https://localraydio.com/ |
-| Milford Free Press | https://www.milfordfreepress.com/ |
-| Milford TV | https://www.milfordtv.net/ |
+| Source | Platform | Feed used | Notes |
+| :-- | :-- | :-- | :-- |
+| Milford Daily News | Gannett (USA TODAY Network) | `https://www.milforddailynews.com/section/feed` | Gannett often drops or rate-limits these; Settings shows *failing* if it stops answering with XML. The legacy `http://…/rss` fallback is **not** used (https only, #4). |
+| Milford Free Press | WordPress | `https://www.milfordfreepress.com/categories/news/feed/` | Community (`/categories/community-announcements/feed/`) and Sports (`/categories/sports/feed/`) can be added in Settings. |
+| Milford TV | Squarespace site; meetings and broadcasts on YouTube | YouTube channel `youtube.com/user/MyMilfordTV` → `https://www.youtube.com/feeds/videos.xml?channel_id=<UC…>` | Highest-signal source for town meetings (Select Board, School Committee, Finance Committee). |
+| Local Raydio | GoDaddy site, no feed | YouTube handle `@LocalRaydio` → the same YouTube feed | Dropped if the channel has no recent uploads. |
 
-These four are seeded by the install script and can be edited in Settings → Digest. Feed URLs could not be checked from the build environment (its network does not reach these hosts); the mini PC resolves them on first run. Milford Daily News is a Gannett paper, and Gannett has dropped most public RSS; if no feed is found it shows as *no feed found* and the digest uses the other three.
+### 4.1 Source kinds
+
+| Kind | The owner enters | The mini PC stores |
+| :-- | :-- | :-- |
+| `feed` | An RSS or Atom URL, or a homepage (discovered per #2a) | The feed URL |
+| `youtube` | A channel URL, `/user/…` URL or `@handle` | The `channel_id`, read once from the channel page (`"channelId"` / `externalId`), and YouTube's public Atom feed. No API key. |
+
+Rejected: third-party feed generators (RSS.app, PolitePol) and homepage change-detection. They add an outside account or scraping fragile pages, against #2.
+
+### 4.2 Digest rule
+
+At most **one item per source** in the two headlines, newest first, so a run of meeting uploads cannot crowd out the papers. Items older than 48 hours are left out; if nothing is recent, the News tile shows "No new local news".
+
+### 4.3 Verification
+
+The build environment cannot reach these hosts, so every URL above is unverified. On first run the mini PC fetches each source and Settings → Digest shows *working* / *no feed found* / *failing*. Any source still not *working* at the R2 S3 device check (D10) is recorded there and replaced or removed.
 
 ## 5. Consequences
 
