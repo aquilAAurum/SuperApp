@@ -17,7 +17,9 @@ import { fileToBase64, pickWithInput } from './files/picker.ts';
 import { cleanShare, shareTargets, type SharedItem } from './files/rules.ts';
 import { isLauncherApp } from './host/deprecated.ts';
 import { DEFAULT_QUIET_HOURS, validQuietHours, type QuietHours } from './notify/policy.ts';
-import { routeOfLink } from './today/agenda.ts';
+import { routeOfLink, ymd } from './today/agenda.ts';
+import type { CorePerson, TouchKind } from './today/people.ts';
+
 import { EXTERNAL_APPS, parseLaunchTarget, type ExternalApp } from './launcher/external.ts';
 import { SubappLifecycle, type AppStatus } from './host/lifecycle.ts';
 import { domFrameFactory } from './host/frames.ts';
@@ -35,6 +37,13 @@ import { IndexedDbKv } from './sync/idb-kv.ts';
 import { SqliteKv } from './sync/sqlite-kv.ts';
 import { showToast } from './ui/store.ts';
 import { TodayService } from './today/service.ts';
+
+export interface ContactSheet {
+  personId: string;
+  name: string;
+  /** e.g. "3 days overdue", "No touch logged yet". */
+  status: string;
+}
 
 export const SHELL_VERSION = __SHELL_VERSION__;
 
@@ -97,6 +106,8 @@ export class Shell {
   onNotificationOpen: (appId: string, route: string) => void = () => undefined;
   /** "Share to Supra" waiting for the owner to choose an app (SA-2026-004 S4). */
   readonly pendingShare: Writable<SharedItem | null> = writable(null);
+  /** Today's contact sheet (ADR-012 #3, #4): which person it is open for, if any. */
+  readonly contactSheet: Writable<ContactSheet | null> = writable(null);
   private shareQueue = new Map<string, SharedItem>();
   /** ADR-015 #3 (Settings → Notifications). */
   readonly quietHours: Writable<QuietHours> = writable(DEFAULT_QUIET_HOURS);
@@ -592,6 +603,58 @@ export class Shell {
     const ok = await this.broker.launch(t);
     log.info('launcher.opened', { appId: 'shell', kind: 'package', target: t.app.id, launched: ok });
     return ok;
+  }
+
+  /** Today's contact sheet: the core_people twin (local mirror first, then the server). */
+  async person(id: string): Promise<CorePerson | null> {
+    const local = await this.sync.data.get('core_people', id).catch(() => null);
+    if (local && !local.deleted) return local as unknown as CorePerson;
+    if (this.state.get().reachability.state !== 'online') return null;
+    try {
+      const r = await this.server.getRecord('core_people', id);
+      return r && !r.deleted ? (r as unknown as CorePerson) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * ADR-012 #3: log a touch from Today. It goes straight to the server route (the shell has no write
+   * access to Contacts' collections), then Today refreshes so the person leaves People to reach.
+   * The opId is made once per tap by the caller, so a retry of the same tap is never logged twice.
+   */
+  async logTouch(personId: string, kind: TouchKind, note: string, opId: string = crypto.randomUUID()): Promise<void> {
+    if (this.state.get().reachability.state !== 'online') await this.refreshReachability();
+    if (this.state.get().reachability.state !== 'online') throw new Error('Logging a touch needs your server. Try again when you are connected.');
+    try {
+      await this.server.logTouch({ opId, person: personId, kind, note: note.trim().slice(0, 2000), day: ymd(new Date()) });
+    } catch (err) {
+      const status = (err as { status?: number }).status ?? 0;
+      if (status === 0) {
+        void this.refreshReachability();
+        throw new Error('Logging a touch needs your server. Try again when you are connected.', { cause: err });
+      }
+      if (status === 429) throw new Error('Too many touches logged this hour. Try again later.', { cause: err });
+      if (status === 404) throw new Error('This contact is no longer in Contacts.', { cause: err });
+      throw err;
+    }
+    log.info('today.touch_logged', { kind });
+    await this.sync.refresh('core_agenda').catch(() => []);
+    await this.today.reload();
+  }
+
+  /** ADR-012 #4: open a hand-off link (sms:, tel:, mailto:, https://wa.me...). Logs the scheme only, never the address. */
+  async handOff(url: string): Promise<boolean> {
+    const t = parseLaunchTarget(url);
+    if (!t || t.kind !== 'url') return false;
+    const ok = await this.broker.launch(t).catch(() => false);
+    log.info('launcher.opened', { appId: 'shell', kind: 'url', scheme: t.scheme, launched: ok });
+    return ok;
+  }
+
+  /** A light tick (swipe-to-resolve threshold); silent in the browser and when haptics fail. */
+  tick(): void {
+    void this.broker.haptics('light').catch(() => undefined);
   }
 
   /** Permissions centre → Reset all for this app: forget every decision and end its session. */

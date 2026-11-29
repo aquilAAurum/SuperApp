@@ -24,6 +24,17 @@ The spec colours agenda items by whose commitment they are (you, partner, kids, 
 | 3 | **Phase 3, two-way calendar (later, separate ADR):** Supra items marked for publishing are written to one chosen device calendar (WRITE_CALENDAR), with a stable id to avoid duplicates, so the family sees them in their own calendar apps. Edits made there flow back. That ADR decides conflict rules (ADR-004 applies), which items publish, and whether real multi-user sharing on PocketBase is still needed. | Matches "publish to a two-way calendar later" with no server-side calendar integration. |
 | 4 | Supra-generated prompts (local suggestions, ADR-012 #5) are **never** published to external calendars. | Keeps family calendars free of personal nudges. |
 
+### 2.1 Phase 2 details (Nick, 2026-11-29)
+
+| # | Detail | Decision |
+| :-- | :-- | :-- |
+| 2a | Calendar sources | Google and Outlook both reach Supra through Android. Outlook is already synced into Google Calendar on the Pixel, so it is read like any other device calendar; no Microsoft or Google sign-in in Supra. |
+| 2b | Declined invitations | Hidden. |
+| 2c | Tentative invitations | Shown as FYI (`commitment: fyi`). |
+| 2d | Weather guard | Reads device-calendar events on the phone with the same rules as the server (SA-2026-010 W-3, option b). |
+| 2e | Write-back | Stays phase 3 (separate ADR). |
+| 2f | Timing | Phase 2 ships in Refresh R3 as planned; R2 goes first. |
+
 ## 3. Consequences
 
 - Phase 1: migration adding two fields with defaults (existing items become `you`/`hard`), quick-add chips, Settings palette, filter chips on Week; unit + E2E + axe.

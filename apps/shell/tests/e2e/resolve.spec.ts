@@ -1,0 +1,133 @@
+import AxeBuilder from '@axe-core/playwright';
+import { expect, signIn, test, type MockServer } from './fixtures.ts';
+
+// Refresh R2 "One-tap resolution" (ADR-012 #3, #4; spec §6.2): the contact sheet on Today and
+// swipe-to-resolve. Fictional people only.
+const DAY = '2026-11-28';
+const BEN = 'person000000001';
+const NO_ADDR = 'person000000002';
+
+function seed(server: MockServer) {
+  let n = 0;
+  const create = (collection: string, id: string, payload: Record<string, unknown>) => server.ops.apply({ opId: `seed-op-${++n}-xxxx`, collection, recordId: id, op: 'create', payload });
+  create('core_people', BEN, {
+    displayName: 'Ben Okafor',
+    phones: [
+      { e164: '+15550102030', type: 'phone', label: 'mobile', primary: true },
+      { e164: '+447700900123', type: 'whatsapp', label: null, primary: false },
+    ],
+    emails: [{ address: 'ben@example.test', label: null, primary: true }],
+    sourceIds: { contacts: BEN },
+    preferredChannel: 'WhatsApp',
+  });
+  create('core_people', NO_ADDR, { displayName: 'Joey Li', phones: [], emails: [], sourceIds: { contacts: NO_ADDR } });
+  create('core_agenda', 'reach0000000001', { kind: 'task', title: 'Reach out to Ben Okafor', start: '2026-11-25', all_day: true, source_app: 'contacts', person: BEN, deep_link: `superapp://contacts/person/${BEN}`, status: 'open', priority: 1 });
+  create('core_agenda', 'reach0000000002', { kind: 'task', title: 'Reach out to Joey Li', start: DAY, all_day: true, source_app: 'contacts', person: NO_ADDR, deep_link: `superapp://contacts/person/${NO_ADDR}`, status: 'open', notes: 'No touch logged yet' });
+  create('core_agenda', 'task00000000001', { kind: 'task', title: 'Pay rent', start: `${DAY}T11:00`, all_day: false, source_app: 'shell', status: 'open' });
+  create('core_agenda', 'task00000000002', { kind: 'task', title: 'Renew passport', start: '2026-11-20', all_day: true, source_app: 'shell', status: 'open' });
+}
+
+test.describe('One-tap resolution (Refresh R2)', () => {
+  test.beforeEach(async ({ page, server }) => {
+    await page.clock.setFixedTime(new Date(2026, 10, 28, 10, 2));
+    // The browser build hands off with window.open; record the links instead of opening tabs.
+    await page.addInitScript(() => {
+      (window as unknown as { opened: string[] }).opened = [];
+      window.open = ((url: string) => {
+        (window as unknown as { opened: string[] }).opened.push(url);
+        return null;
+      }) as typeof window.open;
+    });
+    seed(server);
+    await signIn(page);
+    await expect(page.getByTestId('reach-count')).toHaveText('2 overdue');
+  });
+
+  test('message hand-off on the preferred channel, then log the touch; the person leaves the pile', async ({ page, server }) => {
+    await page.getByTestId('reach-aging').getByRole('button', { name: /Reach out to Ben Okafor/ }).click();
+    const sheet = page.getByTestId('contact-sheet');
+    await expect(sheet.getByRole('heading', { name: 'Ben Okafor' })).toBeVisible();
+    await expect(sheet).toContainText('3 days overdue');
+    const handoffs = sheet.getByRole('list', { name: 'Reach out' }).getByRole('button');
+    await expect(handoffs).toHaveCount(4);
+    await expect(handoffs.first()).toContainText('WhatsApp · preferred');
+    await sheet.getByTestId('handoff-whatsapp').click();
+    expect(await page.evaluate(() => (window as unknown as { opened: string[] }).opened)).toEqual(['https://wa.me/447700900123']);
+    await expect(sheet.getByRole('button', { name: 'Message', exact: true })).toHaveAttribute('aria-pressed', 'true');
+
+    await sheet.getByLabel('Note (optional)').fill('Asked about the move');
+    await sheet.getByTestId('touch-save').click();
+    await expect(sheet).toBeHidden();
+    await expect(page.getByTestId('toasts')).toContainText('Message with Ben Okafor logged.');
+    expect(server.touches).toHaveLength(1);
+    expect(server.touches[0]).toMatchObject({ person: BEN, kind: 'Message', note: 'Asked about the move', day: DAY });
+    expect(String(server.touches[0]!.opId)).toMatch(/^[0-9a-f-]{36}$/);
+    await expect(page.getByTestId('reach-count')).toHaveText('1 overdue');
+    await expect(page.getByTestId('reach-aging').getByRole('button', { name: /Ben Okafor/ })).toHaveCount(0);
+  });
+
+  test('a contact with no address still gets a log; offline saving explains itself and keeps the sheet', async ({ page, server }) => {
+    await page.getByTestId('reach-aging').getByRole('button', { name: /Reach out to Joey Li/ }).click();
+    const sheet = page.getByTestId('contact-sheet');
+    await expect(sheet.getByTestId('no-handoffs')).toBeVisible();
+    await expect(sheet).toContainText('No touch logged yet');
+    await sheet.getByRole('button', { name: 'Call', exact: true }).click();
+    server.offline = true;
+    await sheet.getByTestId('touch-save').click();
+    await expect(page.getByTestId('toasts')).toContainText('needs your server');
+    await expect(sheet).toBeVisible();
+    expect(server.touches).toHaveLength(0);
+    server.offline = false;
+    await sheet.getByTestId('touch-save').click();
+    await expect(sheet).toBeHidden();
+    expect(server.touches).toEqual([expect.objectContaining({ person: NO_ADDR, kind: 'Call' })]);
+  });
+
+  test('Close dismisses the sheet without logging', async ({ page, server }) => {
+    await page.getByTestId('reach-aging').getByRole('button', { name: /Reach out to Ben Okafor/ }).click();
+    await page.getByTestId('contact-sheet').getByRole('button', { name: 'Close', exact: true }).click();
+    await expect(page.getByTestId('contact-sheet')).toBeHidden();
+    expect(server.touches).toHaveLength(0);
+  });
+
+  test('swipe right resolves your own task, with Undo; short drags do nothing', async ({ page, server }) => {
+    const row = page.getByTestId('agenda-task00000000001');
+    const box = (await row.boundingBox())!;
+    const y = box.y + box.height / 2;
+    await page.mouse.move(box.x + 60, y);
+    await page.mouse.down();
+    for (let dx = 10; dx <= 180; dx += 10) await page.mouse.move(box.x + 60 + dx, y);
+    await page.mouse.up();
+    await expect(row).toHaveClass(/done/);
+    await expect.poll(() => server.ops.liveRecords('core_agenda').find((r) => r.id === 'task00000000001')?.status).toBe('done');
+    await page.getByTestId('toasts').getByRole('button', { name: 'Undo' }).click();
+    await expect(row).not.toHaveClass(/done/);
+    await expect.poll(() => server.ops.liveRecords('core_agenda').find((r) => r.id === 'task00000000001')?.status).toBe('open');
+
+    // A short or vertical drag does nothing.
+    await page.mouse.move(box.x + 60, y);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 90, y);
+    await page.mouse.up();
+    await expect(row).not.toHaveClass(/done/);
+
+    // Still open (overdue) rows swipe too.
+    const late = page.getByTestId('open-task00000000002');
+    const lb = (await late.boundingBox())!;
+    await page.mouse.move(lb.x + 60, lb.y + lb.height / 2);
+    await page.mouse.down();
+    for (let dx = 10; dx <= 180; dx += 10) await page.mouse.move(lb.x + 60 + dx, lb.y + lb.height / 2);
+    await page.mouse.up();
+    await expect.poll(() => server.ops.liveRecords('core_agenda').find((r) => r.id === 'task00000000002')?.status).toBe('done');
+  });
+
+  test('the contact sheet meets WCAG 2.1 AA in both themes (axe-core)', async ({ page }) => {
+    await page.getByTestId('reach-aging').getByRole('button', { name: /Reach out to Ben Okafor/ }).click();
+    await expect(page.getByTestId('handoff-whatsapp')).toBeVisible();
+    const scan = async () =>
+      (await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).include('[data-testid="contact-sheet"]').analyze()).violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`);
+    expect(await scan()).toEqual([]);
+    await page.emulateMedia({ colorScheme: 'dark' });
+    expect(await scan()).toEqual([]);
+  });
+});

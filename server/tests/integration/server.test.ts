@@ -302,6 +302,46 @@ describe('files.upload route (SA-2026-004 S4, D4)', () => {
   });
 });
 
+describe('log touch route (ADR-012 #3, T-50)', () => {
+  const op = (collection: string, recordId: string, o: string, payload?: Record<string, unknown>) =>
+    api('/api/sa/ops', { token: user, body: { opId: opId(), collection, recordId, op: o, ...(payload ? { payload } : {}) } });
+  const touch = (body: Record<string, unknown>, token: string | undefined = user) => api('/api/sa/contacts/touch', { method: 'POST', token, body });
+
+  it('logs an interaction, moves last_touch, clears the reach-out, and is idempotent per opId', async () => {
+    const id = rid();
+    await op('contacts_entities', id, 'create', { kind: 'person', title: 'Mia Lund', title_key: 'mia lund' });
+    await op('contacts_people', id, 'create', { entity: id, display_name: 'Mia Lund', preferred_channel: 'WhatsApp', cadence_days: 30 });
+    const key = `contacts:reach_out:${id}`;
+    const before = await api(`/api/collections/core_agenda/records?filter=${encodeURIComponent(`source_key="${key}"`)}`, { token: user });
+    expect(before.body.items[0]).toMatchObject({ deleted: false, notes: 'No touch logged yet' });
+    const core = await api(`/api/collections/core_people/records/${id}`, { token: user });
+    expect(core.body).toMatchObject({ displayName: 'Mia Lund', preferredChannel: 'WhatsApp' });
+
+    const o = `op_${rid()}`;
+    const r = await touch({ opId: o, person: id, kind: 'Call', note: 'Caught up' });
+    expect(r.status).toBe(200);
+    expect(r.body).toMatchObject({ duplicate: false });
+    const again = await touch({ opId: o, person: id, kind: 'Call' });
+    expect(again.body).toEqual({ id: r.body.id, duplicate: true });
+
+    const ints = await api(`/api/collections/contacts_interactions/records?filter=${encodeURIComponent(`entity="${id}"`)}`, { token: user });
+    expect(ints.body.items).toHaveLength(1);
+    expect(ints.body.items[0]).toMatchObject({ kind: 'Call', summary: 'Caught up', source: 'supra-today', owner: userId, version: 1 });
+    const person = await api(`/api/collections/contacts_people/records/${id}`, { token: user });
+    expect(person.body.last_touch).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    const after = await api(`/api/collections/core_agenda/records?filter=${encodeURIComponent(`source_key="${key}"`)}`, { token: user });
+    // Touched today with a 30-day cadence: due in a month, so no longer overdue.
+    expect(after.body.items[0].notes).toBe('');
+    expect(after.body.items[0].start > person.body.last_touch).toBe(true);
+  });
+
+  it("refuses anonymous callers, bad input and other owners' contacts", async () => {
+    expect((await touch({ opId: 'op_12345678', person: 'aaaaaaaaaaaaaaa', kind: 'Call' }, undefined)).status).toBeGreaterThanOrEqual(401);
+    expect((await touch({ opId: 'op_12345678', person: 'aaaaaaaaaaaaaaa', kind: 'Hug' })).status).toBe(400);
+    expect((await touch({ opId: 'op_12345678', person: 'aaaaaaaaaaaaaaa', kind: 'Call' })).status).toBe(404);
+  });
+});
+
 describe('server push through ntfy (ADR-015, SA-2026-004 S3)', () => {
   it('gives each device a hidden secret topic and the owner a subscription address', async () => {
     const rec = await api(`/api/collections/core_devices/records/${deviceId}`, { token: user });
