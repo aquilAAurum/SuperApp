@@ -10,11 +10,13 @@ import {
   buildModel,
   dueList,
   graphData,
-  linkGroups,
+  cardView,
+  CADENCE_PRESETS,
+  cadenceLabel,
   localToday,
   nextScheduled,
   search,
-  sharedContext,
+  sharedWork,
   subtitle,
   touchWrites,
   upcomingDates,
@@ -23,6 +25,8 @@ import {
   type Health,
   type Model,
   type PersonEdit,
+  type Raw,
+  type CardSection,
   type ReachOut,
 } from './model.ts';
 import viewerCss from './viewer/graph-viewer.css?raw';
@@ -57,6 +61,9 @@ let query = '';
 let kindFilter: 'person' | 'organization' | 'other' | 'all' = 'person';
 let loadState: LoadState = { phase: 'loading', done: 0, total: 0 };
 let watch: Watch | null = null;
+/** Last records from the mirror: local writes are applied here at once so the card updates instantly. */
+let lastRaw: Raw | null = null;
+let backWanted = false;
 
 function toast(text: string, kind: 'ok' | 'error' = 'ok'): void {
   const t = $('toast');
@@ -225,19 +232,32 @@ function renderCard(m: Model, id: string, mode?: 'edit' | 'log'): Node[] {
   const out: Node[] = [backBtn, heading(e.title)];
   const sub = subtitle(m, e);
   if (sub) out.push(h('p', { class: 'c-sub', text: sub }));
+  const cv = cardView(m, id);
+  if (cv.knownFrom.length && e.kind !== 'role') {
+    out.push(
+      h(
+        'p',
+        { class: 'c-fyi', 'data-testid': 'known-from' },
+        'Known from: ',
+        ...cv.knownFrom.flatMap((k, i) => [i ? ', ' : null, h('button', { type: 'button', class: 'c-link', onclick: () => go({ name: 'card', id: k.entity.id }) }, k.entity.title), k.when ? ` (${k.when})` : null]),
+      ),
+    );
+  }
   if (r) out.push(h('p', { class: 'c-health-line', 'data-testid': 'card-health' }, healthChip(r), r.lastTouch ? ` · last touch ${r.lastTouch}` : ' · never touched'));
 
-  if (p && !mode) {
+  const isPerson = e.kind === 'person';
+  if (isPerson && !mode) {
     out.push(
       h(
         'div',
         { class: 'c-actions' },
         h('button', { type: 'button', class: 'c-primary', onclick: () => go({ name: 'card', id, mode: 'log' }, false) }, 'Log a touch'),
-        h('button', { type: 'button', onclick: () => go({ name: 'card', id, mode: 'edit' }, false) }, 'Edit'),
+        p ? h('button', { type: 'button', onclick: () => go({ name: 'card', id, mode: 'edit' }, false) }, 'Edit') : null,
       ),
     );
   }
-  if (p && mode === 'log') out.push(logForm(m, id));
+  if (isPerson && !mode) out.push(cadenceControl(m, id));
+  if (isPerson && mode === 'log') out.push(logForm(m, id));
   if (p && mode === 'edit') out.push(editForm(m, id));
 
   const points = (m.points.get(id) ?? []).slice().sort((a, b) => Number(!!b.is_primary) - Number(!!a.is_primary));
@@ -258,10 +278,10 @@ function renderCard(m: Model, id: string, mode?: 'edit' | 'log'): Node[] {
   const details = dl(
     p
       ? [
+          ['Department', p.department],
           ['Location', p.location],
-          ['Alma mater', p.alma_mater ? m.entities.get(p.alma_mater)?.title : null],
           ['Preferred channel', p.preferred_channel],
-          ['Cadence', p.cadence_days ? `every ${p.cadence_days} days` : null],
+          ['Cadence', p.cadence_days ? `${cadenceLabel(p.cadence_days)} (every ${p.cadence_days} days)` : null],
           ['Next touch', p.next_touch],
           ['Met', [p.met_on, p.how_met].filter(Boolean).join(' · ')],
           ['Seniority', e.seniority],
@@ -290,16 +310,10 @@ function renderCard(m: Model, id: string, mode?: 'edit' | 'log'): Node[] {
   );
   if (details) out.push(h('h3', { text: 'Details' }), details);
 
-  for (const g of linkGroups(m, id)) {
-    out.push(h('h3', { text: `${g.label} (${g.items.length})` }), h('ul', { class: 'c-list c-compact' }, ...g.items.slice(0, 100).map((x) => cardButton(x.entity, [x.entity.kind === 'person' ? null : x.entity.kind, x.detail].filter(Boolean).join(' · ')))));
-  }
+  out.push(...relationshipSections(m, id, !!p));
   const listed = m.mentions.filter((x) => x.entity === id || x.parent === id);
   if (listed.length) out.push(h('h3', { text: `Unlinked names (${listed.length})` }), h('p', { class: 'c-sub', text: listed.map((x) => x.text + (x.section ? ` (${x.section})` : '')).join(', ') }));
 
-  if (p) {
-    const shared = sharedContext(m, id);
-    if (shared.length) out.push(h('h3', { text: 'Shared background' }), h('ul', { class: 'c-list c-compact' }, ...shared.map((s) => cardButton(s.entity, `via ${s.via.join(', ')}`))));
-  }
   const timeline = m.interactions.get(id) ?? [];
   if (timeline.length) {
     out.push(h('h3', { text: 'Timeline' }), h('ul', { class: 'c-timeline', 'data-testid': 'card-timeline' }, ...timeline.slice(0, 50).map((i) => h('li', null, h('strong', { text: i.occurred_on }), ` ${i.kind ?? ''}${i.summary ? `: ${i.summary}` : ''}`))));
@@ -334,6 +348,7 @@ function editForm(m: Model, id: string, errors: Partial<Record<keyof PersonEdit,
   const p = m.personByEntity.get(id)!;
   const v: PersonEdit = values ?? {
     job_title: p.job_title ?? '',
+    department: p.department ?? '',
     location: p.location ?? '',
     preferred_channel: p.preferred_channel ?? '',
     cadence_days: p.cadence_days ? String(p.cadence_days) : '',
@@ -345,6 +360,7 @@ function editForm(m: Model, id: string, errors: Partial<Record<keyof PersonEdit,
     'form',
     { class: 'c-form', 'data-testid': 'edit-form', 'aria-label': 'Edit contact' },
     field('f-job', 'Job title', inp('job_title', { maxLength: 200 }), errors.job_title),
+    field('f-dept', 'Department (large organizations)', inp('department', { maxLength: 200 }), errors.department),
     field('f-loc', 'Location', inp('location', { maxLength: 200 }), errors.location),
     field('f-chan', 'Preferred channel', inp('preferred_channel', { maxLength: 50 }), errors.preferred_channel),
     field('f-cad', 'Reach out every (days)', inp('cadence_days', { inputMode: 'numeric' }), errors.cadence_days),
@@ -355,20 +371,25 @@ function editForm(m: Model, id: string, errors: Partial<Record<keyof PersonEdit,
   form.addEventListener('submit', (ev) => {
     ev.preventDefault();
     const fd = new FormData(form);
-    const input = Object.fromEntries((['job_title', 'location', 'preferred_channel', 'cadence_days', 'next_touch', 'how_met'] as const).map((k) => [k, String(fd.get(k) ?? '')])) as unknown as PersonEdit;
+    const input = Object.fromEntries((['job_title', 'department', 'location', 'preferred_channel', 'cadence_days', 'next_touch', 'how_met'] as const).map((k) => [k, String(fd.get(k) ?? '')])) as unknown as PersonEdit;
     const res = validatePersonEdit(input);
     if (!res.ok) {
       form.replaceWith(editForm(m, id, res.errors, input));
       return;
     }
-    void write(() => sa.data.update(COLLECTIONS.people, p.id, res.patch), 'Saved.').then((ok) => ok && go({ name: 'card', id }, false));
+    void write(form, () => sa.data.update(COLLECTIONS.people, p.id, res.patch), 'Saved.').then((ok) => {
+      if (!ok) return;
+      applyLocal({ person: { id: p.id, patch: res.patch } });
+      go({ name: 'card', id }, false);
+    });
   });
   queueMicrotask(() => (form.querySelector<HTMLElement>('[aria-invalid="true"]') ?? $('f-job'))?.focus());
   return form;
 }
 
 function logForm(m: Model, id: string): HTMLElement {
-  const p = m.personByEntity.get(id)!;
+  const p = m.personByEntity.get(id);
+  const name = p?.display_name ?? m.entities.get(id)?.title ?? 'this person';
   let kind: string = TOUCH_KINDS[0];
   const group = h('div', { class: 'c-chips', role: 'group', 'aria-label': 'How' });
   const paint = () => group.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(b.textContent === kind)));
@@ -378,29 +399,44 @@ function logForm(m: Model, id: string): HTMLElement {
   const form = h(
     'form',
     { class: 'c-form', 'data-testid': 'log-form', 'aria-label': 'Log a touch' },
-    h('p', { class: 'c-label', text: `Log a touch with ${p.display_name} today (${m.today})` }),
+    h('p', { class: 'c-label', text: `Log a touch with ${name} today (${m.today})` }),
     group,
     field('f-note', 'Note (optional)', note),
     h('div', { class: 'c-actions' }, h('button', { type: 'submit', class: 'c-primary' }, 'Save'), h('button', { type: 'button', onclick: () => go({ name: 'card', id }, false) }, 'Cancel')),
   );
   form.addEventListener('submit', (ev) => {
     ev.preventDefault();
-    const w = touchWrites(p, m.today, kind, note.value);
-    void write(async () => {
-      await sa.data.create(COLLECTIONS.interactions, w.interaction);
-      await sa.data.update(COLLECTIONS.people, p.id, w.personPatch);
-    }, 'Touch logged.').then((ok) => ok && go({ name: 'card', id }, false));
+    const w = touchWrites(id, p, m.today, kind, note.value);
+    let created: Record<string, unknown> | null = null;
+    void write(form, async () => {
+      created = (await sa.data.create<Record<string, unknown>>(COLLECTIONS.interactions, w.interaction)).record;
+      if (p && w.personPatch) await sa.data.update(COLLECTIONS.people, p.id, w.personPatch);
+    }, 'Touch logged.').then((ok) => {
+      if (!ok) return;
+      applyLocal({ interaction: created ?? { ...w.interaction, id: `local${Date.now()}` }, ...(p && w.personPatch ? { person: { id: p.id, patch: w.personPatch } } : {}) });
+      go({ name: 'card', id }, false);
+    });
   });
   queueMicrotask(() => group.querySelector('button')?.focus());
   return form;
 }
 
-async function write(fn: () => Promise<unknown>, ok: string): Promise<boolean> {
+async function write(form: HTMLFormElement, fn: () => Promise<unknown>, ok: string): Promise<boolean> {
+  const submit = form.querySelector<HTMLButtonElement>('button[type="submit"]');
+  if (submit?.disabled) return false; // already saving (double tap)
+  if (submit) {
+    submit.disabled = true;
+    submit.textContent = 'Saving…';
+  }
   try {
     await fn();
     toast(ok);
     return true;
   } catch (err) {
+    if (submit) {
+      submit.disabled = false;
+      submit.textContent = 'Save';
+    }
     const code = err instanceof BridgeError ? err.code : 'UNKNOWN';
     toast(`Couldn't save (${code}). ${(err as Error).message}`, 'error');
     void sa.sys.log('warn', 'contacts.write_failed', { code });
@@ -449,6 +485,7 @@ function openGraph(focusId?: string): void {
   graph = mount(graphData(m), { onOpen: (eid) => (closeGraph(), go({ name: 'card', id: eid })) });
   if (focusId) (window as unknown as { __supraGraph?: { select(id: string): void } }).__supraGraph?.select(focusId);
   closeBtn.focus();
+  syncBack();
 }
 function closeGraph(): void {
   graph?.destroy();
@@ -461,6 +498,119 @@ function closeGraph(): void {
 }
 
 // ------------------------------------------------------------------ render
+// ------------------------------------------------------------------ relationships (v0.2)
+function sectionList(sec: CardSection): Node[] {
+  const out: Node[] = [h('h3', { text: `${sec.label} (${sec.items.length})`, 'data-section': sec.key })];
+  let list = h('ul', { class: 'c-list c-compact' });
+  let group: string | undefined;
+  for (const it of sec.items.slice(0, 200)) {
+    if (it.group !== group) {
+      if (list.childNodes.length) out.push(list);
+      list = h('ul', { class: 'c-list c-compact' });
+      group = it.group;
+      if (group) out.push(h('h4', { class: 'c-group', text: group }));
+    }
+    list.append(cardButton(it.entity, it.sub));
+  }
+  if (list.childNodes.length) out.push(list);
+  return out;
+}
+
+function relationshipSections(m: Model, id: string, isPerson: boolean): Node[] {
+  const cv = cardView(m, id);
+  const out: Node[] = [];
+  const order = isPerson ? ['orgs', 'alma', 'projects', 'events', 'people', 'notes'] : ['people', 'projects', 'orgs', 'events', 'notes'];
+  for (const key of order) {
+    if (key === 'alma') {
+      if (!cv.almaMater.length) continue;
+      out.push(h('h3', { text: 'Alma mater', 'data-section': 'alma' }));
+      for (const a of cv.almaMater) {
+        out.push(h('ul', { class: 'c-list c-compact' }, cardButton(a.school, a.fellows.length ? `${a.fellows.length} other ${a.fellows.length === 1 ? 'person' : 'people'} you know went here` : 'school')));
+        if (a.fellows.length) out.push(h('ul', { class: 'c-list c-compact c-indent', 'aria-label': `Also from ${a.school.title}` }, ...a.fellows.slice(0, 30).map((f) => cardButton(f, subtitle(m, f)))));
+      }
+      continue;
+    }
+    const sec = cv.sections.find((s) => s.key === key);
+    if (sec) out.push(...sectionList(sec));
+  }
+  if (isPerson) {
+    const shared = sharedWork(m, id);
+    if (shared.length) out.push(h('h3', { text: 'Shared background', 'data-section': 'shared' }), h('ul', { class: 'c-list c-compact' }, ...shared.map((s) => cardButton(s.entity, `via ${s.via.join(', ')}`))));
+  }
+  return out;
+}
+
+/** One-tap reach-out cadence (0.2.1). A linked name without a contact record gets one on first use. */
+function cadenceControl(m: Model, id: string): HTMLElement {
+  const p = m.personByEntity.get(id);
+  const current = p?.cadence_days ?? 0;
+  const isPreset = CADENCE_PRESETS.some(([d]) => d === current);
+  const group = h('div', { class: 'c-chips', role: 'group', 'aria-label': 'Reach out', 'data-testid': 'cadence' });
+  let busy = false;
+  const choose = async (days: number, label: string, force = false) => {
+    if (busy || (days === current && !force)) return;
+    busy = true;
+    group.querySelectorAll('button').forEach((b) => (b.disabled = true));
+    try {
+      if (p) {
+        await sa.data.update(COLLECTIONS.people, p.id, { cadence_days: days });
+        applyLocal({ person: { id: p.id, patch: { cadence_days: days } } });
+      } else {
+        const title = m.entities.get(id)?.title ?? 'Unknown';
+        const res = await sa.data.create<Record<string, unknown>>(COLLECTIONS.people, { entity: id, display_name: title.slice(0, 200), cadence_days: days });
+        applyLocal({ newPerson: res.record });
+      }
+      toast(days ? `Reach out: ${label}.` : 'No reach-out schedule.');
+      render(false);
+    } catch (err) {
+      const code = err instanceof BridgeError ? err.code : 'UNKNOWN';
+      toast(`Couldn't save (${code}). ${(err as Error).message}`, 'error');
+      busy = false;
+      group.querySelectorAll('button').forEach((b) => (b.disabled = false));
+    }
+  };
+  for (const [days, label] of CADENCE_PRESETS) {
+    group.append(h('button', { type: 'button', class: 'c-chip', 'aria-pressed': String(days === current), onclick: () => void choose(days, label) }, label));
+  }
+  group.append(
+    h(
+      'button',
+      // Custom: the days field in Edit. A linked name gets its contact record (no schedule yet) first.
+      { type: 'button', class: 'c-chip', 'aria-pressed': String(!isPreset), onclick: () => (p ? go({ name: 'card', id, mode: 'edit' }, false) : void choose(0, 'Off', true).then(() => model?.personByEntity.has(id) && go({ name: 'card', id, mode: 'edit' }, false))) },
+      isPreset ? 'Custom…' : `Every ${current} days`,
+    ),
+  );
+  return h('div', { class: 'c-cadence' }, h('p', { class: 'c-label', id: `cad-${id}`, text: 'Reach out' }), group);
+}
+
+/** Apply a confirmed local write to the in-memory records now, instead of waiting for the next mirror reload. */
+function applyLocal(change: { interaction?: Record<string, unknown>; person?: { id: string; patch: Record<string, unknown> }; newPerson?: Record<string, unknown> }): void {
+  if (!lastRaw) return;
+  const raw: Raw = { ...lastRaw };
+  if (change.interaction) raw.interactions = [...raw.interactions, change.interaction as unknown as Raw['interactions'][number]];
+  if (change.newPerson) raw.people = [...raw.people, change.newPerson as unknown as Raw['people'][number]];
+  if (change.person) raw.people = raw.people.map((x) => (x.id === change.person!.id ? { ...x, ...change.person!.patch } : x));
+  lastRaw = raw;
+  model = buildModel(raw, localToday());
+}
+
+// ------------------------------------------------------------------ Android Back (bridge API 1.2)
+// Contacts takes Back only while it has somewhere to go back to; at Today, Back leaves the app as usual.
+function wantsBack(): boolean {
+  return !!graph || history.length > 0 || view.name !== 'today';
+}
+function syncBack(): void {
+  const want = wantsBack();
+  if (want === backWanted) return;
+  backWanted = want;
+  sa.app.handleBack(want).catch(() => undefined); // shells before API 1.2 don't know the method
+}
+function onAndroidBack(): void {
+  if (graph) closeGraph();
+  else if (view.name === 'card' && view.mode) go({ name: 'card', id: view.id }, false);
+  else back();
+}
+
 function render(moveFocus: boolean): void {
   if (!model) return;
   const main = $('main');
@@ -469,6 +619,7 @@ function render(moveFocus: boolean): void {
   const nodes = view.name === 'today' ? renderToday(model) : view.name === 'people' ? renderPeople(model, moveFocus) : renderCard(model, view.id, view.mode);
   main.replaceChildren(...nodes);
   main.dataset.view = view.name;
+  syncBack();
   if (moveFocus && view.name !== 'people' && !(view.name === 'card' && view.mode)) $('view-heading')?.focus();
 }
 
@@ -496,8 +647,10 @@ async function main(): Promise<void> {
     if (typeof next === 'string' && next !== '/' && !openRoute(next)) pendingRoute = next;
   });
   let first = true;
+  sa.app.onBack(onAndroidBack);
   watch = await watchAll(sa, (raw) => {
     const t0 = performance.now();
+    lastRaw = raw;
     model = buildModel(raw, localToday());
     $('main').dataset.loaded = 'true';
     $('main').dataset.entities = String(model.entities.size);

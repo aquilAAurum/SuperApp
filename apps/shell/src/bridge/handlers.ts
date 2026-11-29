@@ -9,6 +9,8 @@ export interface CoreHandlerDeps {
   close: (appId: string) => void;
   markReady: (appId: string) => void;
   route: (appId: string) => string;
+  /** API 1.2: the app takes Android Back while `enabled` (see Shell.backToApp). */
+  setHandlesBack: (appId: string, enabled: boolean) => void;
 }
 
 /** M2 handlers: `app.*` and `sys.*` (no scope). */
@@ -28,6 +30,10 @@ export function coreHandlers(deps: CoreHandlerDeps): Partial<Record<MethodName, 
       return {};
     },
     'app.getContext': ({ appId }) => ({ appId, route: deps.route(appId), hosted: true }),
+    'app.handleBack': ({ appId }, p) => {
+      deps.setHandlesBack(appId, p.enabled === true);
+      return {};
+    },
     'sys.capabilities': () => deps.capabilities(),
     'sys.log': ({ appId }, p) => {
       const level = p.level as 'debug' | 'info' | 'warn' | 'error';

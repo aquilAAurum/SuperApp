@@ -15,6 +15,7 @@ import { EXTERNAL_APPS, parseLaunchTarget, type ExternalApp } from './launcher/e
 import { SubappLifecycle, type AppStatus } from './host/lifecycle.ts';
 import { domFrameFactory } from './host/frames.ts';
 import { loadBuiltinBundles, type BundleRef } from './host/bundles.ts';
+import { BackRouting } from './host/back.ts';
 import { SubappUpdater, type CheckResult, type InstalledBundle } from './host/updates.ts';
 import { CapabilityBroker } from './native/CapabilityBroker.ts';
 import { ServerClient, type Reachability, type SignedInUser } from './server/ServerClient.ts';
@@ -58,6 +59,8 @@ export class Shell {
   private grantsTimer: ReturnType<typeof setTimeout> | null = null;
   readonly logs = new RingLog<LogEntry>(500);
   readonly bundles = new Map<string, BundleRef>();
+  /** Android Back for apps with their own screens (API 1.2). */
+  private readonly backRouting = new BackRouting();
   /** Copies shipped in the APK; the fallback when a server-installed version is rolled back. */
   private readonly builtins = new Map<string, BundleRef>();
   /** Route each app starts on (`app.getContext().route`), set by deep links such as `superapp://contacts/person/<id>`. */
@@ -114,6 +117,7 @@ export class Shell {
       },
       markReady: (appId) => log.info('subapp.ready', { appId }),
       route: (appId) => this.routes.get(appId) ?? '/',
+      setHandlesBack: (appId, enabled) => this.backRouting.set(appId, enabled),
     });
     const kv: Promise<KvBackend> = this.broker.openDatabase().then((db) => (db ? new SqliteKv(db) : new IndexedDbKv()));
     const db = new DeferredKv(kv);
@@ -334,6 +338,7 @@ export class Shell {
         const fromServer = this.bundles.get(s.appId)?.source === 'server';
         if (fromServer && before === 'starting' && (s.state === 'active' || s.state === 'suspended')) void this.updater.onStarted(s.appId);
         if (fromServer && s.state === 'crashed') void this.onUpdatedAppCrashed(s.appId);
+        if (s.state !== 'active' && s.state !== 'suspended') this.backRouting.clear(s.appId);
         const pending = this.pendingBundles.get(s.appId);
         if (pending && (s.state === 'installed' || s.state === 'crashed')) this.installBundle(pending);
       }
@@ -499,6 +504,15 @@ export class Shell {
    */
   setRoute(appId: string, route: string): void {
     this.routes.set(appId, route);
+  }
+
+
+  /**
+   * Android Back while `appId` is in front: if it asked for Back, send it `app.back` and return true
+   * (it goes back one of its own screens); otherwise return false and the shell closes it (SA-U4).
+   */
+  backToApp(appId: string): boolean {
+    return this.backRouting.route(appId, this.lifecycle.get(appId)?.state, (a, t, p) => this.router.emit(a, t, p));
   }
 
   navigateRunning(appId: string, route: string): boolean {
