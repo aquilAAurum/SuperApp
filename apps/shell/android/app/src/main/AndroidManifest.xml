@@ -30,8 +30,21 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
 
-            <!-- Reserved, added with their features: superapp:// deep links (M5), SEND share-in (M4),
-                 optional HOME launcher (open question). -->
+            <!-- "Share to Supra" (SA-2026-004 S4): text, images and PDFs; the shell asks which app gets it. -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/*" />
+                <data android:mimeType="image/*" />
+                <data android:mimeType="application/pdf" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+
+            <!-- Reserved, added with their features: superapp:// deep links (M5), optional HOME launcher (open question). -->
         </activity>
 
         <!-- Health Connect privacy rationale (ADR-010): required before Health Connect shows Supra's

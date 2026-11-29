@@ -149,6 +149,8 @@ export const METHODS = {
   'files.pick': { params: obj({ accept: { type: 'array', items: str(64), maxItems: 10 }, multiple: { type: 'boolean' } }), scopes: fixed('files.read'), since: 'M4' },
   'files.upload': { params: obj({ name: str(200), mime: str(100), dataBase64: { type: 'string', maxLength: 20_000_000 }, tags: { type: 'array', items: str(64) } }, ['name', 'mime', 'dataBase64']), scopes: fixed('files.write'), since: 'M4' },
   'files.getUrl': { params: obj({ id: RECORD_ID }, ['id']), scopes: fixed('files.read'), since: 'M4' },
+  // API 1.4: the file's bytes, for showing an uploaded image inside the sandbox (img-src allows data:/blob: only).
+  'files.get': { params: obj({ id: RECORD_ID }, ['id']), scopes: fixed('files.read'), since: 'M4' },
 
   // notify (M4)
   // API 1.3 (ADR-015): channel, id (a repost with the same id replaces), up to 2 actions, scheduled `at`.

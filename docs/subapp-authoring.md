@@ -55,6 +55,24 @@ How the shell treats every notification:
 - **Timing:** `at` (local `YYYY-MM-DDTHH:MM`) schedules it for later.
 - **Older shells:** before 1.3 these calls are rejected, so catch them.
 
+## Files and sharing (bridge API 1.4)
+
+**Files:** declare `files.read` and/or `files.write`.
+
+```ts
+const { files } = await sa.files.pick({ accept: ['image/*'] });          // Android's picker; [] if cancelled
+const up = await sa.files.upload({ name: files[0].name, mime: files[0].mime, dataBase64: files[0].dataBase64 });
+const back = await sa.files.get(up.id);                                    // bytes, e.g. for <img src="data:...">
+```
+
+- Each file is limited to 25 MB.
+- Your app only ever sees files it uploaded itself.
+- `files.getUrl` returns a link that expires in about 2 minutes. Use it for sharing or opening the file outside Supra; it can't be displayed inside the app.
+
+**Share out:** declare `nav.open`, then call `sa.nav.share({ title, text, url })`. The `url` must be https.
+
+**Share in:** declare `"intents": [{ "action": "share.receive", "types": ["image/*"] }]` and listen with `sa.onShare((s) => ...)`. The share arrives as `{ text?, subject?, files: [{ name, mime, size, dataBase64 }] }`.
+
 ## Publish an update (no APK, ADR-009)
 
 1. Bump `version` in `app.json` and `package.json` (published versions are immutable and must increase).

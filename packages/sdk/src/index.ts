@@ -19,6 +19,19 @@ export interface ConnectOptions {
   captureErrors?: boolean;
 }
 
+export interface PickedFile {
+  name: string;
+  mime: string;
+  size: number;
+  dataBase64: string;
+}
+
+export interface SharedContent {
+  text?: string;
+  subject?: string;
+  files: PickedFile[];
+}
+
 export interface NotifyInput {
   title: string;
   body?: string;
@@ -81,6 +94,22 @@ export interface SuperApp {
    * app.json. The shell adds the app's name, holds nudges and briefs during quiet hours, limits
    * nudges to one per 3 hours, and hides the text on the lock screen.
    */
+  /** API 1.4 (SA-2026-004 S4). Declare files.read / files.write; each asks for consent once. */
+  files: {
+    /** Opens the phone's picker (photo picker or files). Up to 10 files, 25 MB each. */
+    pick(opts?: { accept?: string[]; multiple?: boolean }): Promise<{ files: PickedFile[] }>;
+    /** Stores a file on your server (25 MB max). Apps only ever see their own files. */
+    upload(f: { name: string; mime: string; dataBase64: string; tags?: string[] }): Promise<{ id: string; name: string; mime: string; size: number }>;
+    get(id: string): Promise<PickedFile & { id: string }>;
+    /** A short-lived signed link (for sharing or opening outside Supra). */
+    getUrl(id: string): Promise<{ url: string; expiresAt: string }>;
+  };
+  nav: {
+    /** Android's share sheet (needs nav.open). */
+    share(s: { title?: string; text?: string; url?: string }): Promise<{ shared: boolean }>;
+  };
+  /** Something was shared to this app from Android (declare intents: [{ action: "share.receive", types }]). */
+  onShare(handler: (s: SharedContent) => void): () => void;
   notify: {
     post(n: NotifyInput): Promise<NotifyResult>;
     cancel(id: string): Promise<void>;
@@ -178,6 +207,16 @@ export function connect(opts: ConnectOptions): SuperApp {
       },
       onSyncFailed: (handler) => client.onEvent('data.sync_failed', (p) => handler(p as Parameters<typeof handler>[0])),
     },
+    files: {
+      pick: (opts = {}) => call('files.pick', { ...opts }, { timeoutMs: 120_000 }),
+      upload: (f) => call('files.upload', { ...f }, { timeoutMs: 120_000 }),
+      get: (id) => call('files.get', { id }, { timeoutMs: 60_000 }),
+      getUrl: (id) => call('files.getUrl', { id }),
+    },
+    nav: {
+      share: (s) => call('nav.share', { ...s }, { timeoutMs: 120_000 }),
+    },
+    onShare: (handler) => client.onEvent('share.received', (p) => handler(p as SharedContent)),
     notify: {
       post: (n) => call('notify.post', { ...n }),
       cancel: (id) => done(call('notify.cancel', { id })),

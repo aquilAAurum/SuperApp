@@ -11,6 +11,7 @@ import { AppLauncher } from '@capacitor/app-launcher';
 import { Device } from '@capacitor/device';
 import { Geolocation } from '@capacitor/geolocation';
 import { LocalNotifications } from '@capacitor/local-notifications';
+import { Share } from '@capacitor/share';
 import { Contacts } from '@capacitor-community/contacts';
 import { Haptics, ImpactStyle } from '@capacitor/haptics';
 import { Network } from '@capacitor/network';
@@ -40,6 +41,15 @@ interface HealthConnectNative {
   openSettings(): Promise<void>;
 }
 const HealthConnect = registerPlugin<HealthConnectNative>('HealthConnect');
+
+/**
+ * In-repo Kotlin plugin (ShareInPlugin.kt, SA-2026-004 S4): holds the last Android SEND intent
+ * ("Share to Supra") until the shell takes it. Files arrive as base64, at most 10 and 25 MB each.
+ */
+interface ShareInNative {
+  take(): Promise<{ share: { text?: string; subject?: string; files?: { name?: string; mime?: string; dataBase64: string }[] } | null }>;
+}
+const ShareIn = registerPlugin<ShareInNative>('ShareIn');
 
 export interface DeviceSummary {
   name: string;
@@ -329,6 +339,35 @@ export class CapabilityBroker {
       if (this.isNative) await LocalNotifications.cancel({ notifications: [{ id: nid }] });
     },
   };
+
+  // --- share (SA-2026-004 S4) ---
+
+  /** Android's share sheet; the browser's Web Share where it exists. Returns false if nothing could share. */
+  async share(s: { title?: string; text?: string; url?: string }): Promise<boolean> {
+    if (this.isNative) {
+      await Share.share({ title: s.title, text: s.text, url: s.url, dialogTitle: s.title });
+      return true;
+    }
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        await navigator.share(s);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  }
+
+  /** The last "Share to Supra" from Android, once (null in the browser build or when there is none). */
+  async takeSharedContent(): Promise<unknown> {
+    if (!this.isNative) return null;
+    try {
+      return (await ShareIn.take()).share;
+    } catch {
+      return null;
+    }
+  }
 
   /** A notification was tapped (`action` = 'tap') or one of its actions chosen. */
   async onNotificationAction(fn: (e: { appId: string; id: string; action: string; deepLink: string | null }) => void): Promise<() => void> {

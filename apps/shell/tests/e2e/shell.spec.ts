@@ -245,6 +245,23 @@ test.describe('M4 acceptance (SA-2026-004 S1)', () => {
     await expectNoAxeViolations(page);
   });
 
+  test('files: pick through the phone picker, upload to the server, read back intact (S4)', async ({ page, server }) => {
+    await openHello(page);
+    const chooser = page.waitForEvent('filechooser');
+    await helloFrame(page).getByRole('button', { name: 'Pick and upload' }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Allow', exact: true }).click(); // files.read
+    await (await chooser).setFiles({ name: 'note.txt', mimeType: 'text/plain', buffer: Buffer.from('hello file') });
+    await page.getByRole('dialog').getByRole('button', { name: 'Allow', exact: true }).click(); // files.write
+    await expect(helloFrame(page).getByTestId('result-file')).toHaveText('File: note.txt, 10 bytes, read back intact');
+    expect([...server.fileRecords.values()][0]).toMatchObject({ name: 'note.txt', mime: 'text/plain', sourceApp: 'hello' });
+  });
+
+  test('share out without a share sheet says so instead of failing', async ({ page }) => {
+    await openHello(page);
+    await helloFrame(page).getByRole('button', { name: 'Share' }).click();
+    await expect(helloFrame(page).getByTestId('result-share')).toHaveText(/Share: (shared|no share sheet here)/);
+  });
+
   test('sys.capabilities lists the M4 methods now implemented', async ({ page }) => {
     await openHello(page);
     await helloFrame(page).getByRole('button', { name: 'Show capabilities' }).click();
@@ -255,6 +272,8 @@ test.describe('M4 acceptance (SA-2026-004 S1)', () => {
     await expect(caps).toContainText('device.location');
     await expect(caps).toContainText('device.contacts.list');
     await expect(caps).toContainText('notify.post');
+    await expect(caps).toContainText('files.pick');
+    await expect(caps).toContainText('nav.share');
   });
 });
 
