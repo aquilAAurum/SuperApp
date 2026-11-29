@@ -158,6 +158,23 @@ describe('contacts subapp collections (SA-2026-007)', () => {
   });
 });
 
+describe('contacts sending accounts (contacts_identities, ADR-007)', () => {
+  it('sync through the ops route, owner-only, no direct writes; people remember a preferred account', async () => {
+    const op = (collection: string, recordId: string, o: string, payload?: Record<string, unknown>) =>
+      api('/api/sa/ops', { token: user, body: { opId: opId(), collection, recordId, op: o, ...(payload ? { payload } : {}) } });
+    const acct = rid();
+    expect((await op('contacts_identities', acct, 'create', { label: 'Baypath', kind: 'email', address: 'nick@baypath.example', opener: 'gmail_web' })).status).toBe(200);
+    expect((await op('contacts_identities', rid(), 'create', { label: 'Bad', kind: 'email', address: 'x@y.example', opener: 'intent' })).status).toBe(400);
+    const mine = await api(`/api/collections/contacts_identities/records/${acct}`, { token: user });
+    expect(mine.body).toMatchObject({ label: 'Baypath', opener: 'gmail_web', version: 1 });
+    expect((await api(`/api/collections/contacts_identities/records/${acct}`)).status).toBeGreaterThanOrEqual(400);
+    expect((await api('/api/collections/contacts_identities/records', { token: user, body: { label: 'X', kind: 'email', address: 'a@b.c', opener: 'mailto' } })).status).toBeGreaterThanOrEqual(400);
+    const pid = rid();
+    await op('contacts_entities', pid, 'create', { kind: 'person', title: 'Pref Person', title_key: 'pref person' });
+    expect((await op('contacts_people', pid, 'create', { entity: pid, display_name: 'Pref Person', preferred_identity: acct })).status).toBe(200);
+  });
+});
+
 describe('eatwell subapp collections (SA-2026-008)', () => {
   const op = (collection: string, recordId: string, o: string, payload?: Record<string, unknown>, baseVersion?: number) =>
     api('/api/sa/ops', { token: user, body: { opId: opId(), collection, recordId, op: o, ...(payload ? { payload } : {}), ...(baseVersion ? { baseVersion } : {}) } });
@@ -387,6 +404,39 @@ describe('Today projections (SA-2026-009, ADR-011)', () => {
     expect(birthday).toMatchObject({ kind: 'date', title: 'Birthday: Cleo Park', all_day: true, source_app: 'contacts', person: id, deleted: false, version: 1 });
     const [reach] = await agenda(`contacts:reach_out:${id}`);
     expect(reach).toMatchObject({ kind: 'task', title: 'Reach out to Cleo Park', start: '2030-01-15', person: id });
+  });
+
+  it('a touch logged in the app clears a pending next touch; vault history does not; "Off" removes the reach-out', async () => {
+    const live = async (key: string) => (await agenda(key)).filter((r) => !r.deleted);
+    const person = async (id: string) => (await api(`/api/collections/contacts_people/records/${id}`, { token: user })).body as Record<string, unknown>;
+    const id = rid();
+    await op('contacts_entities', id, 'create', { kind: 'person', title: 'Rae Soon', title_key: 'rae soon' });
+    await op('contacts_people', id, 'create', { entity: id, display_name: 'Rae Soon', next_touch: '2030-03-04', cadence_days: 30 });
+    expect(await live(`contacts:reach_out:${id}`)).toMatchObject([{ start: '2030-03-04' }]);
+    // History pushed from the vault keeps the scheduled next touch.
+    await op('contacts_interactions', rid(), 'create', { entity: id, occurred_on: '2029-01-02', kind: 'Call', source: 'vault:interaction_log' });
+    expect((await person(id)).next_touch).toBe('2030-03-04');
+    // A touch logged now fulfils it: due moves to the touch + cadence.
+    await op('contacts_interactions', rid(), 'create', { entity: id, occurred_on: '2030-02-01', kind: 'Call', source: 'contacts-app' });
+    expect((await person(id)).next_touch).toBe('');
+    expect(await live(`contacts:reach_out:${id}`)).toMatchObject([{ start: '2030-03-03' }]);
+    // "Off" removes it, and a never-touched contact set to Off is not queued either.
+    const p = await person(id);
+    await op('contacts_people', id, 'update', { no_reach_out: true, cadence_days: 0 }, Number(p.version));
+    expect(await live(`contacts:reach_out:${id}`)).toEqual([]);
+    const id2 = rid();
+    await op('contacts_entities', id2, 'create', { kind: 'person', title: 'Ola Off', title_key: 'ola off' });
+    await op('contacts_people', id2, 'create', { entity: id2, display_name: 'Ola Off', no_reach_out: true });
+    expect(await live(`contacts:reach_out:${id2}`)).toEqual([]);
+  });
+
+  it('reach-out dates are not projected again as dated items', async () => {
+    const id = rid();
+    await op('contacts_entities', id, 'create', { kind: 'person', title: 'Dee Dupe', title_key: 'dee dupe' });
+    await op('contacts_people', id, 'create', { entity: id, display_name: 'Dee Dupe', next_touch: '2030-04-05' });
+    const kd = rid();
+    await op('contacts_key_dates', kd, 'create', { entity: id, kind: 'next_touch', year: 2030, month: 4, day: 5, recurring: false, source: 'vault:next_touch' });
+    expect((await agenda(`contacts:key_date:${kd}`)).filter((r) => !r.deleted)).toEqual([]);
   });
 
   it('projects EatWell intake into a daily core_glances card', async () => {

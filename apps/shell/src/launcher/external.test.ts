@@ -37,3 +37,30 @@ describe('launcher.open targets (SA-2026-004 §4.3, T-44)', () => {
     for (const a of EXTERNAL_APPS) expect(manifest, a.package).toContain(`<package android:name="${a.package}" />`);
   });
 });
+
+// Contacts 0.4.0 builds its call / text / WhatsApp / LinkedIn / email links for launcher.open: every
+// one must pass the shell's own target rules (T-44), including a hostile value from a vault note.
+import { launchUrl } from '../../../../subapps/contacts/src/model.ts';
+describe('Contacts launch links pass launcher.open rules', () => {
+  const gmail = { id: 'i1', label: 'Baypath', kind: 'email', address: 'nick@baypath.example', opener: 'gmail_web' } as const;
+  const outlook = { id: 'i2', label: 'Milford', kind: 'email', address: 'nick@milford.example', opener: 'outlook_web' } as const;
+  it('accepts each channel and opener', () => {
+    const urls = [
+      launchUrl({ channel: 'call', label: 'Call', value: '+15550100101' }),
+      launchUrl({ channel: 'text', label: 'Text', value: '+15550100101' }),
+      launchUrl({ channel: 'whatsapp', label: 'WhatsApp', value: '+15550100101' }),
+      launchUrl({ channel: 'linkedin', label: 'LinkedIn', value: 'https://www.linkedin.com/in/ava-torres' }),
+      launchUrl({ channel: 'email', label: 'Email', value: 'ava@northwind.example' }, gmail),
+      launchUrl({ channel: 'email', label: 'Email', value: 'ava@northwind.example' }, outlook),
+      launchUrl({ channel: 'email', label: 'Email', value: 'ava@northwind.example' }, null),
+    ];
+    expect(urls.map((u) => parseLaunchTarget(u)?.kind)).toEqual(Array(7).fill('url'));
+    expect(urls[4]).toBe('https://mail.google.com/mail/u/nick%40baypath.example/?view=cm&fs=1&to=ava%40northwind.example');
+  });
+  it('an address with URL syntax cannot add parameters or change the target', () => {
+    const u = launchUrl({ channel: 'email', label: 'Email', value: 'x@y.example&su=hi#"<script>' }, gmail);
+    expect(u).not.toMatch(/&su=|<|"/);
+    expect(new URL(u).hostname).toBe('mail.google.com');
+    expect(parseLaunchTarget(u)?.kind).toBe('url');
+  });
+});

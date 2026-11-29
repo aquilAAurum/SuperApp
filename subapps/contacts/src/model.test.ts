@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { addDays, alumniOf, buildModel, cadenceLabel, cardView, consolidatedLinks, sharedWork, dueList, emptyRaw, graphData, healthOf, linkGroups, nextScheduled, search, sharedContext, touchWrites, upcomingDates, validatePersonEdit, type Raw } from './model.ts';
+import { addDays, alumniOf, buildModel, cadenceLabel, reachTargets, launchUrl, identityFor, departmentOf, withDepartment, sharedBackground, seniorityOf, vaultAttributes, cardView, consolidatedLinks, sharedWork, dueList, emptyRaw, graphData, healthOf, linkGroups, nextScheduled, search, sharedContext, touchWrites, upcomingDates, validatePersonEdit, type Raw } from './model.ts';
 
 // Fictional people and organisations only (Supra---Contacts AGENTS.md rule 5).
 const id = (s: string) => s.padEnd(15, '0').slice(0, 15);
@@ -246,5 +246,90 @@ describe('cards v0.2', () => {
 describe('cadence presets', () => {
   it('labels presets and custom values', () => {
     expect([cadenceLabel(0), cadenceLabel(null), cadenceLabel(14), cadenceLabel(90), cadenceLabel(365), cadenceLabel(45)]).toEqual(['Off', 'Off', '2 weeks', 'Quarterly', 'Yearly', 'Every 45 days']);
+  });
+});
+
+describe('0.3.0', () => {
+  it('a logged touch clears any pending next touch, not only a past one', () => {
+    const p = { ...fixture().people[0]!, next_touch: addDays(TODAY, 3) };
+    expect(touchWrites(p.entity, p, TODAY, 'Call', '').personPatch).toEqual({ last_touch: TODAY, next_touch: '' });
+  });
+
+  it('"Off" takes a contact out of the queue even with a next touch set; next-touch dates are not repeated under dates', () => {
+    const raw = fixture();
+    raw.people[1] = { ...raw.people[1]!, no_reach_out: true }; // Ben: next_touch today
+    raw.dates.push({ id: id('dnext'), entity: E.cy, kind: 'next_touch', year: 2026, month: 12, day: 3, recurring: false });
+    const m = buildModel(raw, TODAY);
+    expect(m.reach.get(E.ben)).toMatchObject({ due: null, health: 'none' });
+    expect(dueList(m).map((r) => r.entity.title)).toEqual(['Ava Torres', 'Cy Lund']);
+    expect(upcomingDates(m, 30).map((d) => d.title)).not.toContain('Cy Lund');
+  });
+
+  it('departments live on the organization; a person can be in different departments at different organizations', () => {
+    const raw = fixture();
+    let depts = withDepartment(null, E.ava, 'Operations');
+    depts = withDepartment(depts, E.cy, 'Sales');
+    depts = withDepartment(depts, E.cy, 'operations'); // moves Cy, matches the existing name
+    expect(depts).toEqual([{ name: 'Operations', people: [E.ava, E.cy] }]);
+    raw.organizations[0] = { ...raw.organizations[0]!, departments: depts };
+    raw.people[0] = { ...raw.people[0]!, department: 'Old field' };
+    const m = buildModel(raw, TODAY);
+    expect(departmentOf(m, E.nw, E.ava)).toBe('Operations'); // the organization's list wins
+    expect(departmentOf(m, E.uni, E.ava)).toBeNull();
+    expect(withDepartment(depts, E.ava, null)).toEqual([{ name: 'Operations', people: [E.cy] }]);
+  });
+
+  it('shared background: department/project first, then organization; a far-away shared school is surprising', () => {
+    const raw = fixture();
+    const Z = id('zoe'), Q = id('quinn');
+    raw.entities.push({ id: Z, kind: 'person', title: 'Zoe Far' }, { id: Q, kind: 'person', title: 'Quinn Near' });
+    raw.people.push({ id: id('pzoe'), entity: Z, display_name: 'Zoe Far' }, { id: id('pquinn'), entity: Q, display_name: 'Quinn Near' });
+    raw.edges.push(
+      { id: id('z1'), source: Z, target: E.uni, relation: 'alumnus_of', origin: 'frontmatter' }, // Zoe only shares the school
+      { id: id('q1'), source: Q, target: E.uni, relation: 'alumnus_of', origin: 'frontmatter' },
+      { id: id('q2'), source: Q, target: E.mars, relation: 'involved_in', origin: 'outline' }, // Quinn also shares a project
+      { id: id('c1'), source: E.cy, target: E.nw, relation: 'works_at', origin: 'frontmatter' },
+    );
+    raw.organizations[0] = { ...raw.organizations[0]!, departments: [{ name: 'Operations', people: [E.ava, E.cy] }] };
+    const rows = sharedBackground(buildModel(raw, TODAY), E.ava);
+    const by = Object.fromEntries(rows.map((r) => [r.entity.title, r]));
+    const rank = rows.map((r) => (r.tier === 1 ? 0 : r.surprising ? 1 : 2));
+    expect(rank).toEqual([...rank].sort()); // department/project first, then surprising, then the rest
+    expect(by['Cy Lund']).toMatchObject({ tier: 1, reasons: expect.arrayContaining(['Operations at Northwind Foods']) });
+    expect(by['Quinn Near']).toMatchObject({ tier: 1, surprising: null });
+    expect(by['Zoe Far']).toMatchObject({ tier: 2, surprising: 'went to Lakeside University' });
+  });
+
+  it('seniority and vault extras (pets etc.) are shown as written', () => {
+    expect(seniorityOf({ id: 'x', kind: 'person', title: 'A', seniority: 'C-Suite' })).toBe('C-Suite');
+    expect(seniorityOf({ id: 'x', kind: 'person', title: 'A', seniority: 'manager' })).toBe('Manager');
+    expect(seniorityOf({ id: 'x', kind: 'person', title: 'A', tier_raw: 'Mamager' })).toBe('Mamager');
+    expect(vaultAttributes({ id: 'x', kind: 'person', title: 'A', attributes: [{ key: 'pets', ordinal: 1, value: 'Biscuit (dog)' }, { key: 'pets', ordinal: 0, value: '[[Milo]]' }, { key: 'favorite_food', ordinal: 0, value: 'Tacos' }] })).toEqual([['Pets', 'Milo, Biscuit (dog)'], ['Favorite food', 'Tacos']]);
+  });
+});
+
+describe('0.4.0 reach', () => {
+  it('offers call/text/WhatsApp from a valid E.164 phone, LinkedIn from a linkedin.com URL, email from a valid address', () => {
+    const raw = fixture();
+    raw.points.push(
+      { id: id('cp3'), entity: E.ava, channel: 'linkedin', value: 'https://www.linkedin.com/in/ava', value_norm: 'https://www.linkedin.com/in/ava', is_valid: true },
+      { id: id('cp4'), entity: E.ben, channel: 'phone', value: '555', value_norm: '555', is_valid: true }, // not E.164: nothing offered
+    );
+    const m = buildModel(raw, TODAY);
+    expect(reachTargets(m, E.ava).map((t) => t.channel)).toEqual(['call', 'text', 'whatsapp', 'linkedin', 'email']);
+    expect(reachTargets(m, E.ben)).toEqual([]);
+    expect(launchUrl({ channel: 'whatsapp', label: 'WhatsApp', value: '+1 (555) 010-0101' })).toBe('https://wa.me/15550100101');
+    expect(launchUrl({ channel: 'email', label: 'Email', value: 'ava@northwind.example' }, null)).toBe('mailto:ava@northwind.example');
+  });
+  it('preselects the account remembered for the person, else the first', () => {
+    const raw = fixture();
+    raw.identities = [
+      { id: 'i2', label: 'Milford', kind: 'email', address: 'm@milford.example', opener: 'outlook_web', sort: 1 },
+      { id: 'i1', label: 'Baypath', kind: 'email', address: 'b@baypath.example', opener: 'gmail_web', sort: 0 },
+    ];
+    raw.people[1] = { ...raw.people[1]!, preferred_identity: 'i2' };
+    const m = buildModel(raw, TODAY);
+    expect(identityFor(m, E.ava)?.label).toBe('Baypath');
+    expect(identityFor(m, E.ben)?.label).toBe('Milford');
   });
 });

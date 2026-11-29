@@ -97,6 +97,10 @@ New surface: `device.health.*` bridge methods, the in-repo Kotlin Health Connect
 | T-42 | Info disclosure | Health readings on Today leak into storage, logs or sync | L | H | Medium | Opt-in, off by default; aggregate read on demand; never written to mirror/server/logs (only a count is logged) | unit `service.test.ts` "never stores it" |
 | T-43 | Tampering | Malformed or hostile agenda text breaks the shell UI | M | M | Medium | Server field patterns/limits; Svelte text interpolation only (no `{@html}`, lint-enforced); deep links parsed to an installed app id only | lint; unit `agenda.test.ts` appOfLink |
 
+### C.3b Contacts launch (0.4.0): calls, texts, WhatsApp, LinkedIn, email from a chosen account
+
+No new bridge surface: Contacts uses `launcher.open` (`apps.launch`, consent on first use). T-44 holds: only `tel:`, `sms:`, `mailto:` and `https:` targets; values from vault notes are URL-encoded, so a note cannot add parameters or change the target (unit `external.test.ts` "Contacts launch links…", including a hostile address). T-21 (wrong identity): the From account is shown on the Email button itself ("Email from Milford") and remembered per person; Gmail opens account-addressed, Outlook uses its web compose (it cannot force the account in the app, ADR-007 row 6). `contacts_identities` holds addresses only, never tokens. Launch logs record channel and opener, never numbers or addresses.
+
 ### C.4 Android Back for apps with their own screens (bridge API 1.2)
 
 | ID | STRIDE | Threat | L | I | Risk | Mitigation | Verified by |

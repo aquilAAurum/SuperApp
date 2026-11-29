@@ -43,8 +43,12 @@ var KEY_DATE_LABEL = { birthday: "Birthday", anniversary: "Anniversary", met_on:
  * kd: { id, kind, label, year, month, day, recurring, deleted }, person: { id, display_name } | null
  * → core_agenda fields, or null when the item should not (or no longer) exist.
  */
+// Reach-out dates are the reach-out item's business (reachRow), not dated agenda items: projecting
+// them too listed the same person twice on Today ("due this week" and again under the next 30 days).
+var REACH_OUT_KINDS = { last_touch: true, next_touch: true, created: true };
+
 function keyDateItem(kd, person, today) {
-  if (!kd || kd.deleted) return null;
+  if (!kd || kd.deleted || REACH_OUT_KINDS[kd.kind]) return null;
   var when = nextOccurrence(kd, today);
   if (!when) return null;
   var label = kd.label || KEY_DATE_LABEL[kd.kind] || String(kd.kind || "Date").replace(/_/g, " ");
@@ -75,6 +79,8 @@ function keyDateItem(kd, person, today) {
  * person: { id, display_name, next_touch, last_touch, cadence_days }, lastInteraction: 'YYYY-MM-DD' | ''
  */
 function reachRow(person, lastInteraction, isGhost, neverTouchedSince) {
+  // "Off" on the card (contacts_people.no_reach_out): never in the queue, never-touched or not.
+  if (person.no_reach_out) return { id: person.id, display_name: person.display_name, due_on: null, is_ghost: !!isGhost, never_touched: false };
   var next = parseYmd(person.next_touch) ? person.next_touch : null;
   var last = [person.last_touch, lastInteraction].filter(function (d) {
     return !!parseYmd(d);
@@ -263,7 +269,7 @@ function syncReachOut(app, hash, personId) {
       // No projection yet: the clock starts today.
     }
     row = reachRow(
-      { id: personId, display_name: person.getString("display_name"), next_touch: person.getString("next_touch"), last_touch: person.getString("last_touch"), cadence_days: person.getInt("cadence_days") },
+      { id: personId, display_name: person.getString("display_name"), next_touch: person.getString("next_touch"), last_touch: person.getString("last_touch"), cadence_days: person.getInt("cadence_days"), no_reach_out: person.getBool("no_reach_out") },
       latest.length ? latest[0].getString("occurred_on") : "",
       ghost,
       since,

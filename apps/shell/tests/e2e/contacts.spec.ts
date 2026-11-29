@@ -160,18 +160,19 @@ test.describe('Contacts subapp', () => {
     await expect(f.locator('button.c-row', { hasText: 'Ben Okafor' })).toContainText('former · primary contact');
     await expect(f.locator('button.c-row', { hasText: 'Ava Torres' })).toContainText('Director of Ops · current');
 
-    // Set Ava's department; the company card then groups its current people by department.
-    await f.locator('button.c-row', { hasText: 'Ava Torres' }).click();
-    await f.getByRole('button', { name: 'Edit' }).click();
-    await f.getByLabel('Department (large organizations)').fill('Operations');
-    await f.getByRole('button', { name: 'Save' }).click();
-    await expect(f.getByTestId('card-details')).toContainText('Operations'); // instantly, before any reload
-    await expect.poll(() => server.ops.liveRecords('contacts_people').find((p) => p.id === id('pava'))?.department, { timeout: 15_000 }).toBe('Operations');
+    // Departments belong to the company: Edit departments → a new "Operations" department for Ava.
+    await f.getByRole('button', { name: 'Edit departments' }).click();
+    await f.getByLabel('Department of Ava Torres').selectOption('__new__');
+    await f.getByLabel('New department for Ava Torres').fill('Operations');
+    await f.getByTestId('departments-form').getByRole('button', { name: 'Save' }).click();
+    await expect(f.locator('h4.c-group', { hasText: 'Operations' })).toBeVisible(); // instantly, before any reload
+    await expect.poll(() => (server.ops.liveRecords('contacts_organizations').find((o) => o.id === id('onw')) as { departments?: unknown } | undefined)?.departments, { timeout: 15_000 }).toEqual([{ name: 'Operations', people: [id('ava')] }]);
 
-    // Back goes one card at a time: Ava → Northwind → Ava (search) → People.
+    // Ava's card shows the department next to the company; Back goes one card at a time.
+    await f.locator('button.c-row', { hasText: 'Ava Torres' }).click();
+    await expect(f.locator(`button.c-row[data-entity="${id('northwind')}"]`)).toContainText('current · Operations');
     await f.getByRole('button', { name: '← Back' }).click();
     await expect(f.getByRole('heading', { level: 2, name: 'Northwind Foods' })).toBeVisible();
-    await expect(f.locator('h4.c-group', { hasText: 'Operations' })).toBeVisible();
     await f.getByRole('button', { name: '← Back' }).click();
     await expect(f.getByRole('heading', { level: 2, name: 'Ava Torres' })).toBeVisible();
     await f.getByRole('button', { name: '← Back' }).click();
@@ -211,5 +212,75 @@ test.describe('Contacts subapp', () => {
     await f.getByTestId('cadence').getByRole('button', { name: 'Quarterly' }).click();
     await expect(f.getByTestId('card-health')).toBeVisible(); // now on a schedule
     await expect.poll(() => server.ops.liveRecords('contacts_people').find((p) => p.entity === id('gwen'))?.cadence_days, { timeout: 15_000 }).toBe(90);
+  });
+
+  test('0.3.0: fix a record\'s type, browse everyone with the A–Z bar, and "Off" takes a person out of Today', async ({ page, server }) => {
+    let t = 1_690_000_400_000;
+    const put = (collection: string, rec: Record<string, unknown>) =>
+      server.ops.records.set(`${collection}/${rec.id}`, { owner: 'user00000000001', deleted: false, version: 1, updated: new Date((t += 1000)).toISOString(), ...rec } as never);
+    // A company the importer took for a person, and enough people to pass the old 100-row cap.
+    put('contacts_entities', { id: id('acmecorp'), kind: 'person', title: 'Acme Corp' });
+    put('contacts_people', { id: id('pacme'), entity: id('acmecorp'), display_name: 'Acme Corp' });
+    for (let i = 0; i < 126; i++) {
+      const name = `${String.fromCharCode(65 + (i % 26))}ndy Person ${String(i).padStart(3, '0')}`;
+      put('contacts_entities', { id: `zz${String(i).padStart(13, '0')}`, kind: 'person', title: name });
+    }
+    await page.getByTestId('tile-contacts').click();
+    const f = contacts(page);
+    await expect(f.locator('#main[data-loaded="true"][data-entities="130"]')).toBeAttached({ timeout: 15_000 });
+
+    // Everyone is listed and the letter bar jumps.
+    await f.getByRole('button', { name: 'People', exact: true }).click();
+    await expect(f.getByTestId('result-count').or(f.locator('#result-count'))).toHaveText('129 results'); // 129 people (Northwind is an organization), past the old 100 cap
+    await f.getByTestId('letters').getByRole('button', { name: 'Jump to Z' }).click();
+    await expect(f.locator('#letter-Z')).toBeFocused();
+
+    // Acme Corp is a company: change its type on the card.
+    await f.getByLabel('Search').fill('acme');
+    await f.getByTestId('search-results').getByRole('button', { name: /Acme Corp/ }).click();
+    await f.getByTestId('type').selectOption('organization');
+    await expect(f.getByRole('button', { name: 'Log a touch' })).toHaveCount(0);
+    await expect.poll(() => server.ops.liveRecords('contacts_entities').find((e) => e.id === id('acmecorp'))?.kind, { timeout: 15_000 }).toBe('organization');
+    await expect.poll(() => server.ops.liveRecords('contacts_people').some((p) => p.id === id('pacme')), { timeout: 15_000 }).toBe(false);
+    await expect.poll(() => server.ops.liveRecords('contacts_organizations').some((o) => o.entity === id('acmecorp')), { timeout: 15_000 }).toBe(true);
+
+    // Ava is overdue on Today; "Off" removes her and clears any pending next touch.
+    await f.getByRole('button', { name: 'Today' }).click();
+    await f.getByTestId('due-list').getByRole('button', { name: /Ava Torres/ }).click();
+    await f.getByTestId('cadence').getByRole('button', { name: 'Off' }).click();
+    await f.getByRole('button', { name: 'Today' }).click();
+    await expect(f.getByTestId('today-summary')).toHaveText('0 due this week (0 overdue)');
+    await expect.poll(() => server.ops.liveRecords('contacts_people').find((p) => p.id === id('pava'))?.no_reach_out, { timeout: 15_000 }).toBe(true);
+  });
+
+  test('0.4.0: sending accounts in Settings; Email opens from the chosen account and the choice is remembered', async ({ page, context, server }) => {
+    await openContacts(page);
+    const f = contacts(page);
+    await f.getByRole('button', { name: 'Settings' }).click();
+    for (const [label, address, opener] of [['Baypath', 'nick@baypath.example', 'gmail_web'], ['Milford', 'nick@milford.example', 'outlook_web']] as const) {
+      await f.getByLabel('Name').fill(label);
+      await f.getByLabel('Email address').fill(address);
+      await f.getByLabel('Opens with').selectOption(opener);
+      await f.getByRole('button', { name: 'Add account' }).click();
+      await expect(f.getByTestId('identities')).toContainText(label);
+    }
+    await expect.poll(() => server.ops.liveRecords('contacts_identities').length, { timeout: 15_000 }).toBe(2);
+
+    await f.getByRole('button', { name: 'People', exact: true }).click();
+    await f.getByTestId('search-results').getByRole('button', { name: /Ava Torres/ }).click();
+    await expect(f.getByTestId('reach-bar').getByRole('button', { name: 'Email from Baypath' })).toBeVisible();
+    await f.getByTestId('from-account').getByRole('button', { name: 'Milford' }).click();
+    await expect(f.getByTestId('reach-bar').getByRole('button', { name: 'Email from Milford' })).toBeVisible();
+    await expect.poll(() => server.ops.liveRecords('contacts_people').find((p) => p.id === id('pava'))?.preferred_identity, { timeout: 15_000 }).toBeTruthy();
+
+    await context.route('https://outlook.office.com/**', (r) => r.fulfill({ status: 200, contentType: 'text/html', body: '<p>compose</p>' })); // no internet in tests
+    const popup = context.waitForEvent('page');
+    await f.getByTestId('reach-bar').getByRole('button', { name: 'Email from Milford' }).click();
+    // apps.launch is a consent scope and each test starts without grants: the sheet always asks first.
+    await page.getByRole('button', { name: 'Allow', exact: true }).click();
+    const opened = await popup;
+    expect(opened.url()).toContain('outlook.office.com/mail/deeplink/compose?to=ava%40northwind.example');
+    await expect(f.getByTestId('log-form')).toBeVisible(); // quick-log for when you come back
+    await expect(f.getByRole('button', { name: 'Email', exact: true })).toHaveAttribute('aria-pressed', 'true');
   });
 });
