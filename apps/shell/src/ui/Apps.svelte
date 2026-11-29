@@ -4,6 +4,8 @@
   import type { AppStatus } from '../host/lifecycle.ts';
   import { isLauncherApp } from '../host/deprecated.ts';
   import Glyph from './Glyph.svelte';
+  import type { ExternalApp } from '../launcher/external.ts';
+  import { showToast } from './store.ts';
 
   const { shell, onOpen }: { shell: Shell; onOpen: (id: string) => void } = $props();
   // `shell` is a constant composition root and is never reassigned.
@@ -11,10 +13,22 @@
   const shellState = shell.state;
   let statuses = $state<readonly AppStatus[]>([]);
 
+  // Phone apps from the allowlist that are installed (SA-2026-004 §4.3). None in the browser build.
+  let phoneApps = $state<ExternalApp[]>([]);
+
   onMount(() => {
     void shell.refreshReachability();
+    void shell.phoneApps().then((a) => (phoneApps = a));
     return shell.statuses((s) => (statuses = s));
   });
+
+  async function openPhoneApp(a: ExternalApp) {
+    try {
+      if (!(await shell.openPhoneApp(a.id))) showToast(`Couldn't open ${a.name}.`, 'error');
+    } catch (err) {
+      showToast(`Couldn't open ${a.name}: ${(err as Error).message}`, 'error');
+    }
+  }
 
   // Deprecated subapps (ADR-012 #6) are reachable only from Settings → Diagnostics.
   const apps = $derived(
@@ -60,7 +74,37 @@
   {/if}
 </section>
 
+{#if phoneApps.length}
+  <section aria-labelledby="phone-h" class="section">
+    <h2 id="phone-h">On this phone</h2>
+    <ul class="grid" data-testid="phone-apps">
+      {#each phoneApps as a (a.id)}
+        <li>
+          <button type="button" class="tile phone" data-testid={`phone-${a.id}`} onclick={() => openPhoneApp(a)}>
+            <span class="well letter" aria-hidden="true">{a.name.slice(0, 1)}</span>
+            <span class="name">{a.name}</span>
+            <span class="state">Opens app</span>
+          </button>
+        </li>
+      {/each}
+    </ul>
+  </section>
+{/if}
+
 <style>
+  h2 {
+    margin: 0 0 var(--space-3);
+    font-size: var(--font-size-sm);
+    font-weight: var(--weight-semibold);
+    color: var(--color-text-muted);
+  }
+  .letter {
+    font-size: var(--font-size-lg);
+    font-weight: var(--weight-bold);
+  }
+  .tile.phone {
+    --hue: var(--color-text-muted);
+  }
   .bar {
     display: flex;
     align-items: center;

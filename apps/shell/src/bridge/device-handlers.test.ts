@@ -5,9 +5,18 @@ import { ShellError } from './types.ts';
 import { manifest, quietLogger } from '../test-helpers.ts';
 
 function fakePort(granted: string[] = [], available = true) {
-  const calls: { aggregate: unknown[]; insert: HealthWriteRecord[][]; requested: string[][] } = { aggregate: [], insert: [], requested: [] };
+  const calls: { aggregate: unknown[]; insert: HealthWriteRecord[][]; requested: string[][]; launched: string[] } = { aggregate: [], insert: [], requested: [], launched: [] };
+  const installed = new Set(['com.netflix.mediaclient']);
   const port: DevicePort = {
     haptics: async () => undefined,
+    info: async () => ({ name: "Nick's Pixel", model: 'Pixel 10 Pro XL', osVersion: '16', webViewVersion: '158', platform: 'android', formFactor: 'phone' }),
+    battery: async () => ({ level: 0.82, charging: true }),
+    network: async () => ({ connected: true, type: 'wifi' }),
+    canLaunch: async (t) => t.kind === 'url' || installed.has(t.package),
+    launch: async (t) => {
+      calls.launched.push(t.kind === 'package' ? t.package : t.url);
+      return true;
+    },
     health: {
       status: async () => (available ? { available, granted } : { available, reason: 'not_installed', granted: [] }),
       requestPermissions: async (perms) => {
@@ -90,5 +99,40 @@ describe('device.health handlers', () => {
     expect(calls.insert).toEqual([[meal]]);
     expect(await h['device.health.delete']!(ctx, { type: 'weight', clientIds: ['w1'] })).toEqual({ deleted: 0 });
     expect(await h['device.health.delete']!(ctx, { type: 'nutrition', clientIds: ['e1'] })).toEqual({ deleted: 1 });
+  });
+});
+
+describe('device info, battery, network and launcher.open (SA-2026-004 S1)', () => {
+  const app = { appId: 'media', manifest: manifest({ id: 'media', scopes: { required: ['apps.launch', 'device.info'], optional: [] } }) };
+
+  it('reports device info without the device name, plus battery and network', async () => {
+    const { port } = fakePort();
+    const h = deviceHandlers(port, quietLogger().logger);
+    const info = await h['device.info']!(app, {});
+    expect(info).toEqual({ platform: 'android', model: 'Pixel 10 Pro XL', osVersion: '16', webViewVersion: '158', formFactor: 'phone' });
+    expect(JSON.stringify(info)).not.toContain('Nick');
+    expect(await h['device.battery']!(app, {})).toEqual({ level: 0.82, charging: true });
+    expect(await h['device.network']!(app, {})).toEqual({ connected: true, type: 'wifi' });
+  });
+
+  it('launches Netflix by id and logs the app id, never the URL', async () => {
+    const { port, calls } = fakePort();
+    const { logger, lines } = quietLogger();
+    const h = deviceHandlers(port, logger);
+    expect(await h['launcher.open']!(app, { target: 'netflix' })).toEqual({ launched: true });
+    expect(calls.launched).toEqual(['com.netflix.mediaclient']);
+    await h['launcher.open']!(app, { target: 'https://www.netflix.com/title/80057281?secret=1' });
+    const logged = JSON.stringify(lines);
+    expect(logged).toContain('"target":"netflix"');
+    expect(logged).not.toContain('80057281');
+  });
+
+  it('refuses unsafe targets, missing apps and other devices', async () => {
+    const { port, calls } = fakePort();
+    const h = deviceHandlers(port, quietLogger().logger);
+    await expect(h['launcher.open']!(app, { target: 'intent://x#Intent;end' })).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+    await expect(h['launcher.open']!(app, { target: 'spotify' })).rejects.toMatchObject({ code: 'UNAVAILABLE', message: 'Spotify is not installed on this device.' });
+    await expect(h['launcher.open']!(app, { target: 'netflix', device: 'tv000000000001' })).rejects.toBeInstanceOf(ShellError);
+    expect(calls.launched).toEqual([]);
   });
 });

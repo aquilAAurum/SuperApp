@@ -112,6 +112,16 @@ $('btn-denied').addEventListener('click', async () => {
   }
 });
 
+// M4 (SA-2026-004): a consent-gated capability, so bridge tests can exercise consent → revoke.
+$('btn-launch').addEventListener('click', async () => {
+  try {
+    const r = await sa.call<{ launched: boolean }>('launcher.open', { target: 'https://www.netflix.com/' });
+    result(`Launch: ${r.launched ? 'opened' : 'not opened'}`, r.launched, 'result-launch');
+  } catch (err) {
+    result(`Launch rejected: ${err instanceof BridgeError ? err.code : 'UNKNOWN'}`, false, 'result-launch');
+  }
+});
+
 $('btn-close').addEventListener('click', () => void sa.app.close());
 
 main().catch((err: Error) => {
