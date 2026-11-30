@@ -1,6 +1,6 @@
 # Writing a subapp
 
-A subapp is a static web bundle plus `app.json`, hosted by the shell in a sandboxed iframe. It reaches everything (data, device, other apps, integrations) through `@superapp/sdk`. See `subapps/hello` for a complete example.
+A subapp is a static web bundle plus `app.json`, hosted by the shell in a sandboxed iframe. It reaches everything (data, device, other apps, integrations) through `@superapp/sdk`. See `subapps/hello` for a complete example. For design notes, the full method and scope reference, and a copy-ready template, see [`subapp-design-guide.md`](subapp-design-guide.md).
 
 ## Rules (lint- and shell-enforced)
 
