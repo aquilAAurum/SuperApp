@@ -131,10 +131,10 @@ export interface Identity extends Base {
   kind: 'email';
   address: string;
   /**
-   * Which app a compose opens in: the Gmail app, the Outlook app, or the default mail app. Neither
-   * Gmail nor Outlook lets another app pick the sending account, so the card reminds you which From
-   * to choose (D10 2026-11-29, ADR-007 rows 5-6). `gmail_web` / `outlook_web` are 0.4.0 values,
-   * read as the app openers.
+   * Which mail app the account lives in: Gmail, Outlook, or whichever is the default. Every email
+   * opens through mailto (Android's chooser); neither app lets another app pick the sending account,
+   * so the card says which app to pick and which From to set (D10 2026-11-29, ADR-007 rows 5-6).
+   * `gmail_web` / `outlook_web` are 0.4.0 values, read the same way.
    */
   opener: 'gmail_app' | 'outlook_app' | 'mailto' | 'gmail_web' | 'outlook_web';
   sort?: number;
@@ -967,7 +967,7 @@ export function reachTargets(m: Model, entityId: string): ReachTarget[] {
  * The URL handed to launcher.open (allowed schemes there: https, tel, sms, mailto). Values are
  * encoded; nothing from a note can add a parameter or change the scheme.
  */
-export function launchUrl(t: ReachTarget, identity?: Identity | null): string {
+export function launchUrl(t: ReachTarget, _identity?: Identity | null): string {
   const enc = encodeURIComponent;
   switch (t.channel) {
     case 'call':
@@ -979,8 +979,8 @@ export function launchUrl(t: ReachTarget, identity?: Identity | null): string {
     case 'linkedin':
       return t.value;
     case 'email':
-      if (identity && openerApp(identity.opener) === 'outlook') return `ms-outlook://compose?to=${enc(t.value)}`;
-      // Gmail: mailto opens the Gmail app when it is the phone's default mail app.
+      // Every account opens through mailto: Android's app chooser lets you pick Gmail or Outlook
+      // (D10 2026-11-29: ms-outlook:// did not open the Outlook app; the chooser was judged adequate).
       return `mailto:${enc(t.value).replace(/%40/g, '@')}`;
   }
 }
@@ -994,8 +994,8 @@ export function openerApp(o: Identity['opener'] | undefined): 'gmail' | 'outlook
 export function fromReminder(identity: Identity | null | undefined): string | null {
   if (!identity) return null;
   const app = openerApp(identity.opener);
-  const where = app === 'gmail' ? 'Gmail' : app === 'outlook' ? 'Outlook' : 'your mail app';
-  return `Opens ${where}. Set From to ${identity.address} before you send.`;
+  if (app === 'default') return `Opens your mail app. Set From to ${identity.address} before you send.`;
+  return `Pick ${app === 'gmail' ? 'Gmail' : 'Outlook'}, then set From to ${identity.address} before you send.`;
 }
 
 /** The touch kind to preselect after a launch. */

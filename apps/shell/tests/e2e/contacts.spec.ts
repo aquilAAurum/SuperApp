@@ -253,7 +253,7 @@ test.describe('Contacts subapp', () => {
     await expect.poll(() => server.ops.liveRecords('contacts_people').find((p) => p.id === id('pava'))?.no_reach_out, { timeout: 15_000 }).toBe(true);
   });
 
-  test('0.4.1: sending accounts in Settings; Email opens the chosen app with a From reminder, and the choice is remembered', async ({ page, server }) => {
+  test('0.4.2: sending accounts in Settings; Email opens the mail app chooser with a From reminder, and the choice is remembered', async ({ page, server }) => {
     await openContacts(page);
     const f = contacts(page);
     await f.getByRole('button', { name: 'Settings' }).click();
@@ -271,7 +271,7 @@ test.describe('Contacts subapp', () => {
     await expect(f.getByTestId('reach-bar').getByRole('button', { name: 'Email from Baypath' })).toBeVisible();
     await f.getByTestId('from-account').getByRole('button', { name: 'Milford' }).click();
     await expect(f.getByTestId('reach-bar').getByRole('button', { name: 'Email from Milford' })).toBeVisible();
-    await expect(f.getByTestId('from-reminder')).toHaveText('Opens Outlook. Set From to nick@milford.example before you send.');
+    await expect(f.getByTestId('from-reminder')).toHaveText('Pick Outlook, then set From to nick@milford.example before you send.');
     await expect.poll(() => server.ops.liveRecords('contacts_people').find((p) => p.id === id('pava'))?.preferred_identity, { timeout: 15_000 }).toBeTruthy();
 
     // The browser build hands off with window.open; record the link instead of opening it.
@@ -282,7 +282,7 @@ test.describe('Contacts subapp', () => {
     await f.getByTestId('reach-bar').getByRole('button', { name: 'Email from Milford' }).click();
     // apps.launch is a consent scope and each test starts without grants: the sheet always asks first.
     await page.getByRole('button', { name: 'Allow', exact: true }).click();
-    await expect.poll(() => page.evaluate(() => (window as unknown as { opened: string[] }).opened)).toEqual(['ms-outlook://compose?to=ava%40northwind.example']);
+    await expect.poll(() => page.evaluate(() => (window as unknown as { opened: string[] }).opened)).toEqual(['mailto:ava@northwind.example']);
     await expect(f.getByTestId('log-form')).toBeVisible(); // quick-log for when you come back
     await expect(f.getByRole('button', { name: 'Email', exact: true })).toHaveAttribute('aria-pressed', 'true');
   });

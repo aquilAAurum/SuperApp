@@ -56,7 +56,7 @@ describe('Contacts launch links pass launcher.open rules', () => {
     ];
     expect(urls.map((u) => parseLaunchTarget(u)?.kind)).toEqual(Array(7).fill('url'));
     expect(urls[4]).toBe('mailto:ava@northwind.example');
-    expect(urls[5]).toBe('ms-outlook://compose?to=ava%40northwind.example');
+    expect(urls[5]).toBe('mailto:ava@northwind.example');
   });
   it('an address with URL syntax cannot add parameters or change the target', () => {
     for (const acct of [gmail, outlook]) {
@@ -65,10 +65,8 @@ describe('Contacts launch links pass launcher.open rules', () => {
       expect(parseLaunchTarget(u)?.kind).toBe('url');
     }
   });
-  it('accepts ms-outlook only for a compose (T-44)', () => {
-    expect(parseLaunchTarget('ms-outlook://compose?to=a%40b.example')).toMatchObject({ kind: 'url', scheme: 'ms-outlook' });
-    expect(parseLaunchTarget('ms-outlook://emails')).toBeNull();
-    expect(parseLaunchTarget('ms-outlook:compose')).toBeNull();
-    expect(parseLaunchTarget('ms-excel://x')).toBeNull();
+  it('refuses app-specific mail schemes (T-44)', () => {
+    expect(parseLaunchTarget('ms-outlook://compose?to=a%40b.example')).toBeNull();
+    expect(parseLaunchTarget('googlegmail:///co?to=a')).toBeNull();
   });
 });
