@@ -29,7 +29,15 @@ export interface QuickAddInput {
   /** ADR-013 #1; defaults to `you` / `hard`. */
   category?: AgendaCategory;
   commitment?: Commitment;
+  /** A contact this item is about (quick-add "call Ava", a suggested call); links to their card. */
+  person?: string;
+  deepLink?: string;
+  /** "+15m drive": a block of this length ending when the item starts (timed items only). */
+  buffer?: { minutes: number; label: string };
 }
+
+/** Suggestions dismissed today (ADR-012 #5): a local preference, reset each day, never synced. */
+export const PREF_DISMISSED = 'today.suggest.dismissed';
 
 export interface TodayDeps {
   sync: SyncEngine;
@@ -49,6 +57,7 @@ export class TodayService {
   readonly health: Writable<HealthToday | null> = writable(null);
   readonly healthEnabled: Writable<boolean> = writable(false);
   readonly now: Writable<Date>;
+  readonly dismissed: Writable<Set<string>> = writable(new Set());
   private offs: (() => void)[] = [];
   private readonly clock: () => Date;
 
@@ -67,6 +76,7 @@ export class TodayService {
     void this.deps.sync.refresh('core_agenda');
     void this.deps.sync.refresh('core_glances');
     void this.loadHealth();
+    void this.loadDismissed();
     return () => {
       for (const off of this.offs.splice(0)) off();
     };
@@ -99,8 +109,51 @@ export class TodayService {
       notes: (input.notes ?? '').slice(0, 2000),
       category: input.category ?? 'you',
       commitment: input.commitment ?? 'hard',
+      ...(input.person ? { person: input.person } : {}),
+      ...(input.deepLink ? { deep_link: input.deepLink } : {}),
     });
-    this.deps.logger.info('today.item_added', { kind: input.kind, timed, category: input.category ?? 'you' });
+    const b = input.buffer;
+    if (timed && b && b.minutes > 0) {
+      const from = Math.max(0, input.timeMin! - b.minutes);
+      await this.deps.sync.data.create('shell', 'core_agenda', {
+        kind: 'event',
+        title: `${b.label}: ${title}`.slice(0, 200),
+        start: iso(input.day, from),
+        end: iso(input.day, input.timeMin!),
+        all_day: false,
+        status: 'open',
+        priority: 0,
+        source_app: 'shell',
+        category: input.category ?? 'you',
+        commitment: input.commitment ?? 'hard',
+      });
+    }
+    this.deps.logger.info('today.item_added', { kind: input.kind, timed, category: input.category ?? 'you', buffer: !!b, person: !!input.person });
+  }
+
+  /** Suggestions the owner dismissed (or accepted) today. */
+  async loadDismissed(): Promise<void> {
+    try {
+      const raw = JSON.parse((await this.deps.getPref(PREF_DISMISSED)) ?? 'null') as { day?: string; keys?: string[] } | null;
+      this.dismissed.set(new Set(raw && raw.day === ymd(this.clock()) && Array.isArray(raw.keys) ? raw.keys : []));
+    } catch {
+      this.dismissed.set(new Set());
+    }
+  }
+
+  async dismissSuggestion(key: string): Promise<void> {
+    const keys = new Set(this.dismissed.get());
+    keys.add(key);
+    this.dismissed.set(keys);
+    await this.deps.setPref(PREF_DISMISSED, JSON.stringify({ day: ymd(this.clock()), keys: [...keys] }));
+    this.deps.logger.info('today.suggestion_dismissed', { kind: key.split(':')[0] });
+  }
+
+  /** Accept a suggested block: it becomes an ordinary shell item, and stops being suggested. */
+  async acceptSuggestion(s: { key: string; title: string; kind: 'event' | 'task'; startMin: number; endMin: number; person?: string; deepLink?: string }): Promise<void> {
+    await this.quickAdd({ title: s.title, kind: s.kind, day: ymd(this.clock()), timeMin: s.startMin, durationMin: s.endMin - s.startMin, ...(s.person ? { person: s.person } : {}), ...(s.deepLink ? { deepLink: s.deepLink } : {}) });
+    await this.dismissSuggestion(s.key);
+    this.deps.logger.info('today.suggestion_accepted', { kind: s.key.split(':')[0] });
   }
 
   /** Protect a focus window: a "Focus" block from its start to its end, today. */

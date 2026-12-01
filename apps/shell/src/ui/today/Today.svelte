@@ -35,6 +35,7 @@
   } from '../../today/agenda.ts';
   import { personIdOf } from '../../today/people.ts';
   import { swipeResolve } from '../swipe.ts';
+  import { suggestBlocks, type Suggestion } from '../../today/suggest.ts';
   import { showToast } from '../store.ts';
   import Glyph from '../Glyph.svelte';
 
@@ -64,6 +65,8 @@
   // svelte-ignore state_referenced_locally
   const now = shell.today.now;
   // svelte-ignore state_referenced_locally
+  const dismissed = shell.today.dismissed;
+  // svelte-ignore state_referenced_locally
   const syncState = shell.sync.status;
   // svelte-ignore state_referenced_locally
   const shellState = shell.state;
@@ -92,6 +95,17 @@
   const piles = $derived(reachPiles($items, $now));
   const dueCount = $derived(piles.aging.length + piles.stale.length);
   const open = $derived(openSummary(plan));
+  // ADR-012 #5: local suggestions, never synced; Accept makes a normal item, Dismiss hides it today.
+  const suggestions = $derived(suggestBlocks(plan, piles, $glances, $now, $dismissed));
+
+  async function accept(sg: Suggestion) {
+    try {
+      await shell.today.acceptSuggestion(sg);
+      showToast(`${sg.title} added at ${fmtClock(sg.startMin)}.`);
+    } catch (err) {
+      showToast((err as Error).message, 'error');
+    }
+  }
   const hasTimed = $derived(plan.timeline.some((e) => e.type === 'item'));
 
   const toDate = (d: string) => {
@@ -348,6 +362,21 @@
             <button type="button" class="chip kind-{i.kind}" class:done={!isOpen(i)} onclick={() => (checkable(i) ? toggle(i) : activate(i))}>
               <span class="t">{i.title}</span><span class="src">{sourceName(i.source_app)}</span>
             </button>
+          </li>
+        {/each}
+      </ul>
+    {/if}
+    {#if suggestions.length}
+      <ul class="suggest" aria-label="Suggested" data-testid="suggestions">
+        {#each suggestions as sg (sg.key)}
+          <li class="sg" data-testid={`suggest-${sg.key}`}>
+            <time class="time num">{fmtClock(sg.startMin)}</time>
+            <div class="sgbody">
+              <span class="t">{sg.title}</span>
+              <span class="meta">Suggested · {sg.reason}</span>
+            </div>
+            <button type="button" class="sgadd" onclick={() => accept(sg)} aria-label={`Add ${sg.title} at ${fmtClock(sg.startMin)}`}>Add</button>
+            <button type="button" class="link" onclick={() => shell.today.dismissSuggestion(sg.key)} aria-label={`Not today: ${sg.title}`}>Not today</button>
           </li>
         {/each}
       </ul>
@@ -830,6 +859,37 @@
   .timeline {
     display: flex;
     flex-direction: column;
+  }
+  /* Suggested blocks (ADR-012 #5): dashed, so they read as not yet on the agenda. */
+  .suggest {
+    list-style: none;
+    margin: 0 0 var(--space-2);
+    padding: 0;
+    display: grid;
+    gap: var(--space-2);
+  }
+  .sg {
+    display: grid;
+    grid-template-columns: 3rem 1fr auto auto;
+    align-items: center;
+    gap: var(--space-2);
+    min-height: var(--tap-target);
+    padding: var(--space-1) var(--space-2);
+    border: 1px dashed var(--color-border);
+    border-radius: var(--radius-md);
+  }
+  .sgbody {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .sgbody .meta {
+    font-size: var(--font-size-sm);
+    color: var(--color-text-muted);
+  }
+  .sgadd {
+    min-height: 40px;
+    padding: 0 var(--space-3);
   }
   /* Swipe-to-resolve (spec §6.2): vertical scrolling stays with the browser, sideways drags come to the row. */
   .swipeable {
