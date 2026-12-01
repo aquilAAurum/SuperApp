@@ -11,6 +11,8 @@
   // `shell` is a constant composition root and is never reassigned.
   // svelte-ignore state_referenced_locally
   const shellState = shell.state;
+  // svelte-ignore state_referenced_locally
+  const boot = shell.bootTiming;
   let rejections = $state<readonly Rejection[]>([]);
   let inspector = $state<readonly InspectorEntry[]>([]);
   let statuses = $state<readonly AppStatus[]>([]);
@@ -51,6 +53,7 @@
     <dt>Platform</dt><dd>{shell.broker.platform}</dd>
     <dt>WebView</dt><dd class="wrap">{webView}</dd>
     <dt>Live sessions</dt><dd data-testid="diag-sessions">{sessions}</dd>
+    <dt>Last start</dt><dd data-testid="diag-boot">Today shown at {$boot.paintedMs ?? '–'} ms{$boot.snapshotMs !== null ? ' (from snapshot)' : ''}; ready at {$boot.readyMs ?? '–'} ms</dd>
   </dl>
 </section>
 

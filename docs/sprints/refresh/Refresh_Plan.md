@@ -55,9 +55,16 @@ Three slices, each a PR with an APK:
 | Slice | Items | Ref | State |
 | :-- | :-- | :-- | :-- |
 | **S1** | Read-only phone calendars on Today and Week: in-repo CalendarProvider plugin, `READ_CALENDAR` asked from Settings, per-calendar category or hidden, declined hidden, tentative as FYI, tap opens the event in the calendar app | ADR-013 #2, §2.1; T-54 | Built 2026-12-01 |
-| **S2** | Cached Today snapshot painted on cold start (baseline ~3 s, D10 2026-11-29 #14) | I-9 | Next |
+| **S2** | Cached Today snapshot painted on cold start (baseline ~3 s, D10 2026-11-29 #14) | I-9; T-57, T-58 | Built 2026-12-01 |
 | **S3** | WorkManager unmetered background sync and subapp update checks | I-8, I-11 | |
 | **S4** | Actionable EatWell / Contacts nudges (channels, quiet hours and lock-screen policy exist since M4 S3) | ADR-015 | After EatWell R2 |
+
+### Build notes (S2)
+
+- **Found while measuring:** start-up waited for a sign-in round trip to the mini PC every time, and when the server was unreachable it showed **Setup** even though the phone held a valid session. Now the stored token and identity (`superapp.server.user`, secure storage) start the app at once, offline too. The server confirms the session in the background; only a 401/403/404 asks to sign in again. Installs from before this read the user id from the token once.
+- **Snapshot:** after each live load, Today saves a small snapshot (today's and tomorrow's items, open older tasks and reach-outs, today's glances; ≤ 60 KB) in Keystore-backed secure storage, but only when it changed. At start, the app paints Today from it while boot runs, then live data replaces it. Phone calendar events are never in it. It is shown only on the day it was saved, and removed on sign-out or an expired session.
+- **Today goes live** when the shell says so (`shell.live`, after boot or first sign-in), so a snapshot-painted Today never reads the database or server early.
+- **Measure:** Diagnostics → *Last start* shows when Today was first drawn (and whether from the snapshot) and when boot finished; `shell.boot` logs each phase (prefs, bundles, sign-in) in ms since the page started. Android's own WebView start-up comes before this clock; compare the phone's ~3 s baseline by eye.
 
 ### Build notes (S1)
 

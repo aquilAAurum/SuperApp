@@ -38,6 +38,7 @@ import { IndexedDbKv } from './sync/idb-kv.ts';
 import { SqliteKv } from './sync/sqlite-kv.ts';
 import { showToast } from './ui/store.ts';
 import { TodayService } from './today/service.ts';
+import { SECRET_SNAPSHOT, readSnapshot } from './today/snapshot.ts';
 import { CalendarService } from './calendar/service.ts';
 
 export interface ContactSheet {
@@ -171,6 +172,9 @@ export class Shell {
       getPref: (k) => this.broker.getPref(k),
       setPref: (k, v) => this.broker.setPref(k, v),
       logger: log,
+      saveSnapshot: async (json) => {
+        if (this.state.get().user) await this.broker.setSecret(SECRET_SNAPSHOT, json);
+      },
     });
     this.calendars = new CalendarService({
       port: this.broker.calendar,
@@ -261,7 +265,48 @@ export class Shell {
     return matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
   }
 
+  /** Start-up timing (R3 S2, I-9): ms since the page started, shown in Diagnostics and logged. */
+  readonly bootTiming: Writable<{ snapshotMs: number | null; readyMs: number | null; paintedMs: number | null; phases: Record<string, number> }> = writable({ snapshotMs: null, readyMs: null, paintedMs: null, phases: {} });
+  /** True once signed in with the server configured and sync started (boot or first sign-in). Today waits for it to go live. */
+  readonly live: Writable<boolean> = writable(false);
+
+  /** R3 S2: paint Today from the snapshot before boot finishes. False when there is none for today. */
+  async paintSnapshot(): Promise<boolean> {
+    try {
+      const s = readSnapshot(await this.broker.getSecret(SECRET_SNAPSHOT), new Date());
+      if (!s) return false;
+      this.today.paint(s);
+      this.bootTiming.update((t) => ({ ...t, snapshotMs: Math.round(performance.now()) }));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** The first frame of Today (snapshot or live), for the timing in Diagnostics. */
+  markPainted(): void {
+    const t = this.bootTiming.get();
+    if (t.paintedMs !== null) return;
+    this.bootTiming.set({ ...t, paintedMs: Math.round(performance.now()) });
+  }
+
   async boot(): Promise<'setup' | 'home'> {
+    const phases: Record<string, number> = {};
+    const mark = (k: string) => (phases[k] = Math.round(performance.now()));
+    try {
+      const v = await this.bootSteps(mark);
+      const t = { ...this.bootTiming.get(), readyMs: Math.round(performance.now()), phases };
+      this.bootTiming.set(t);
+      log.info('shell.boot', { result: v, readyMs: t.readyMs, snapshotMs: t.snapshotMs, ...phases });
+      if (v === 'home') this.live.set(true);
+      return v;
+    } catch (err) {
+      this.live.set(false);
+      throw err;
+    }
+  }
+
+  private async bootSteps(mark: (k: string) => void): Promise<'setup' | 'home'> {
     const [url, safe, theme, grants, quiet] = await Promise.all([this.broker.getPref('serverUrl'), this.broker.getPref('safeMode'), this.broker.getPref('theme'), this.broker.getPref(GRANTS_PREF), this.broker.getPref(QUIET_PREF)]);
     try {
       this.quietHours.set(validQuietHours(quiet ? (JSON.parse(quiet) as Partial<QuietHours>) : null));
@@ -276,6 +321,7 @@ export class Shell {
     // Refreshes sys.capabilities().device.health; failures just leave it false.
     void this.broker.health.status().catch(() => undefined);
     this.state.update((s) => ({ ...s, safeMode: safe === '1', theme: theme === 'light' || theme === 'dark' ? theme : 'system' }));
+    mark('prefs');
     for (const b of await loadBuiltinBundles(log)) {
       this.builtins.set(b.manifest.id, b);
       this.bundles.set(b.manifest.id, b);
@@ -284,6 +330,7 @@ export class Shell {
     // Updates pulled earlier run from the local database, so they work offline (ADR-009).
     for (const b of await this.updater.installed().catch(() => [])) this.installBundle(serverRef(b));
     this.lifecycle.setSafeMode(safe === '1');
+    mark('bundles');
     if (!url) return 'setup';
     try {
       this.server.configure(url);
@@ -291,12 +338,17 @@ export class Shell {
       return 'setup';
     }
     this.state.update((s) => ({ ...s, serverUrl: this.server.url }));
+    // R3 S2: the stored identity is enough to start (offline too); the server confirms it after.
     const user = await this.server.restore();
     const deviceId = await this.server.deviceId();
+    mark('signIn');
     if (!user || !deviceId) return 'setup';
     this.state.update((s) => ({ ...s, user, deviceId }));
     void this.refreshReachability();
     void this.server.heartbeat(deviceId);
+    void this.server.refreshAuth().then((r) => {
+      if (r === 'expired') this.sessionExpired();
+    });
     this.startSync();
     return 'home';
   }
@@ -317,6 +369,7 @@ export class Shell {
     this.state.update((s) => ({ ...s, user, deviceId, serverUrl: this.server.url }));
     void this.refreshReachability();
     this.startSync();
+    this.live.set(true);
   }
 
   private syncStarted = false;
@@ -456,17 +509,22 @@ export class Shell {
 
   /** 401/403 during sync: try a silent refresh, otherwise ask the owner to sign in (spec §Failure handling). */
   private async recoverAuth(): Promise<void> {
-    const user = await this.server.restore();
-    if (user) {
-      this.sync.resumeAfterAuth();
-      return;
-    }
+    const r = await this.server.refreshAuth();
+    if (r === 'ok') return this.sync.resumeAfterAuth();
+    if (r === 'expired') this.sessionExpired();
+  }
+
+  /** The server rejected the stored session: keep local data, ask to sign in, forget the snapshot. */
+  private sessionExpired(): void {
+    void this.broker.removeSecret(SECRET_SNAPSHOT).catch(() => undefined);
     showToast('Your session expired. Sign in again to resume sync.', 'error', 8000);
   }
 
   async signOut(): Promise<void> {
     this.lifecycle.destroyAll();
+    await this.broker.removeSecret(SECRET_SNAPSHOT).catch(() => undefined);
     await this.server.signOut();
+    this.live.set(false);
     this.state.update((s) => ({ ...s, user: null }));
   }
 

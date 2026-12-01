@@ -194,3 +194,11 @@ test('health on Today is off by default and can be switched on in Settings', asy
   await page.getByRole('button', { name: 'Back to launcher' }).click();
   await expect(page.getByText('Activity')).toHaveCount(0);
 });
+
+test('Diagnostics shows how long the last start took (R3 S2)', async ({ page, server }) => {
+  void server;
+  await signIn(page);
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.getByRole('button', { name: /Diagnostics/ }).click();
+  await expect(page.getByTestId('diag-boot')).toHaveText(/^Today shown at \d+ ms; ready at \d+ ms$/);
+});
