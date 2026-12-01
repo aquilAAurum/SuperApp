@@ -6,7 +6,7 @@ const food = (name: string, calories: number, extra: Record<string, unknown> = {
 
 const backup = {
   version: 1,
-  profile: { sex: 'male', birthYear: 1988, heightCm: 180, activity: 'active', targetWeightKg: 80, goal: 'lose', units: 'imperial', macroSplit: { protein: 30, carbs: 40, fat: 30 }, waterGoalMl: 2500, gutHealthMode: true, healthWrite: false },
+  profile: { avoid: ['dairy', 'onion', 'not-a-trigger'], sex: 'male', birthYear: 1988, heightCm: 180, activity: 'active', targetWeightKg: 80, goal: 'lose', units: 'imperial', macroSplit: { protein: 30, carbs: 40, fat: 30 }, waterGoalMl: 2500, gutHealthMode: true, healthWrite: false },
   logs: [
     { id: 'l1', date: '2026-11-20', timestamp: Date.UTC(2026, 10, 20, 13), mealType: 'Lunch', servings: 2, food: food('Chili', 300), source: 'search' },
     { id: 'l2', date: '2026-11-21', timestamp: Date.UTC(2026, 10, 21, 8), mealType: 'Breakfast', servings: 1, food: food('Oats', 150), source: 'search' },
@@ -27,7 +27,7 @@ const backup = {
   shoppingChecked: [],
   pantry: [],
   water: { '2026-11-20': 1500, '2026-11-21': 0, nope: 5 },
-  symptoms: [{ id: 's1' }, { id: 's2' }],
+  symptoms: [{ id: 's1', date: '2026-11-21', timestamp: Date.UTC(2026, 10, 21, 9), overall: 6, scores: { bloating: 7, gas: 99 }, bristol: 6, notes: 'after pizza' }, { id: 's2' }],
   health: { source: 'none', days: {} },
 };
 
@@ -42,16 +42,18 @@ describe('backup import', () => {
     expect(p.recipes[1]!.ingredients).toEqual([{ qty: 2, unit: 'cup', name: 'lettuce' }, { qty: 1, unit: 'tbsp', name: 'olive oil' }]);
     expect(p.plan[0]).toMatchObject({ date: '2026-11-24', meal: 'dinner', servings: 3, kcal: 520, recipe_id: p.recipes[0]!.id });
     expect(p.settings).toMatchObject({ sex: 'male', birth_year: 1988, height_cm: 180, activity: 'very', goal_kg: 80, rate_kg_week: -0.5, units: 'imperial', water_goal_ml: 2500, gentle_mode: true, hc_write: false, protein_pct: 30 });
-    expect(p.notImported.symptoms).toBe(2);
-    expect(summary(p)).toBe('2 diary entries, 2 weights, 1 day of water, 2 recipes, 1 planned meal');
+    expect(p.symptoms).toEqual([{ id: importId('symptom', 's1'), date: '2026-11-21', at: '2026-11-21T09:00:00.000Z', overall: 6, scores: { bloating: 7 }, bristol: 6, notes: 'after pizza' }]);
+    expect(p.avoid).toEqual(['dairy', 'onion']);
+    expect(p.settings?.avoid).toEqual(['dairy', 'onion']);
+    expect(summary(p)).toBe('2 diary entries, 2 weights, 1 day of water, 2 recipes, 1 planned meal, 1 gut check-in');
   });
 
   it('is idempotent: a second import of the same file skips everything', () => {
     const first = planImport(JSON.stringify(backup), emptyRaw());
-    const raw = { ...emptyRaw(), entries: first.entries, weights: first.weights, water: first.water, recipes: first.recipes, plan: first.plan, settings: [{ id: 's', ...first.settings }] };
+    const raw = { ...emptyRaw(), entries: first.entries, weights: first.weights, water: first.water, recipes: first.recipes, plan: first.plan, symptoms: first.symptoms, settings: [{ id: 's', ...first.settings }] };
     const again = planImport(JSON.stringify(backup), raw);
     expect(summary(again)).toBe('nothing new');
-    expect(again.skipped).toBe(8);
+    expect(again.skipped).toBe(9);
     expect(again.settings).toBeNull();
   });
 

@@ -9,6 +9,8 @@ import { watchAll } from './data.ts';
 import { BUILTIN_BY_REF } from './foods.ts';
 import { FOODDB_ATTRIBUTION } from './fooddb.ts';
 import { Health, type DayActivity } from './health.ts';
+import { BRISTOL, estimateGutFlags, findSuspects, SYMPTOM_KINDS, SYMPTOM_LABEL, type Symptom, type SymptomKind } from './gut.ts';
+import { avoidHits, TRIGGERS, type TriggerCategory } from './triggers.ts';
 import { ImportError, planImport, summary as importSummary, type ImportPlan } from './importer.ts';
 import { nextReminder, REMINDER_ID, REMINDER_MEALS, reminderTime } from './reminders.ts';
 import {
@@ -128,6 +130,7 @@ type Sheet =
   | { kind: 'quick'; meal: Meal }
   | { kind: 'food'; food?: OwnFood; draft: FoodDraft; errors: Partial<Record<keyof FoodDraft, string>>; thenLog?: Meal }
   | { kind: 'weight' }
+  | { kind: 'symptom'; entry?: Symptom; overall?: number; scores: Partial<Record<SymptomKind, number>>; bristol?: number; notes: string; more: boolean }
   | { kind: 'import'; plan: ImportPlan; file: string; busy: boolean }
   | { kind: 'recipe'; recipe?: Recipe; draft: RecipeDraft; error: string };
 
@@ -343,6 +346,24 @@ function tilesView(waterMl: number): HTMLElement {
       h('div', { class: 'tile-actions' }, btn('−', () => run(undoWater()), 'mini', { 'aria-label': 'Remove last water', disabled: waterMl === 0 }), btn('+', () => run(addWater()), 'mini primary', { 'aria-label': `Add ${fmtWater(waterStep(u), u)} of water` })),
     ),
   );
+  if (s.gentle_mode) {
+    const today = raw.symptoms.filter((x) => !x.deleted && x.date === date).sort((a, b) => b.at.localeCompare(a.at));
+    const last = today[0];
+    tiles.push(
+      tile(
+        'Gut',
+        last ? `${last.overall}/10` : '—',
+        last ? `at ${new Date(last.at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}` : 'no check-in',
+        'tile-gut',
+        h(
+          'div',
+          { class: 'tile-actions' },
+          last ? btn('Edit', () => openSymptom(last), 'mini', { 'aria-label': 'Edit last gut check-in' }) : null,
+          btn('+', () => openSymptom(), 'mini primary', { 'aria-label': 'Gut check-in' }),
+        ),
+      ),
+    );
+  }
   tiles.push(tile('Weight', latest ? fmtWeight(latest.kg, u) : '—', latest ? (latest.date === date ? 'today' : `on ${dayLabel(latest.date, localToday())}`) : 'not logged', 'tile-weight', btn('+', () => openSheet({ kind: 'weight' }), 'mini primary', { 'aria-label': 'Log weight' })));
 
   const parts: HTMLElement[] = [h('div', { class: 'tiles' }, ...tiles)];
@@ -435,7 +456,8 @@ function mealSelect(value: Meal, onchange: (m: Meal) => void, id: string): HTMLE
 }
 
 function foodRow(f: Loggable, onPick: () => void): HTMLElement {
-  const gentle = settings().gentle_mode && f.gentle;
+  const gentle = settings().gentle_mode && isGentle(f);
+  const hits = avoidHits(scannableFood(f), settings().avoid ?? []);
   return h(
     'li',
     { class: 'food' },
@@ -443,7 +465,8 @@ function foodRow(f: Loggable, onPick: () => void): HTMLElement {
       'button',
       { type: 'button', class: 'food-pick', 'data-testid': 'food-result', onclick: onPick },
       h('span', { class: 'entry-main' }, h('span', { class: 'entry-name' }, f.name), h('span', { class: 'muted small' }, [f.brand, isByWeight(f) ? 'per 100 g' : f.serving_label].filter(Boolean).join(' · '))),
-      gentle ? h('span', { class: 'chip', title: 'Gentle choice' }, 'Gentle') : null,
+      hits.length ? h('span', { class: 'chip warn', 'data-testid': 'avoid-chip' }, `Has ${hits.map((x) => x.label.toLowerCase()).join(', ')}`) : null,
+      gentle && !hits.length ? h('span', { class: 'chip', title: 'Gentle choice' }, 'Gentle') : null,
       h('span', { class: 'entry-kcal' }, fmtNum(f.kcal)),
     ),
     f.source !== 'recent'
@@ -459,7 +482,7 @@ function addSheet(s: Extract<Sheet, { kind: 'add' }>): HTMLElement {
     let empty: string;
     if (s.query.trim()) {
       const found = searchFoods(catalog(raw), s.query);
-      items = settings().gentle_mode ? [...found.filter((f) => f.gentle), ...found.filter((f) => !f.gentle)] : found;
+      items = settings().gentle_mode ? [...found.filter((f) => isGentle(f)), ...found.filter((f) => !isGentle(f))] : found;
       empty = `Nothing matches "${s.query.trim()}". Try a simpler word (e.g. "yogurt"), create it as your own food, or quick add calories.`;
     } else if (s.list === 'recent') {
       items = recentFoods(raw);
@@ -604,6 +627,7 @@ function servingSheet(s: Extract<Sheet, { kind: 'serving' }>): HTMLElement {
     { class: 'sheet', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'sheet-title' },
     sheetHeader(s.entry ? 'Edit entry' : s.planItem ? 'Planned meal' : s.food.name),
     h('p', { class: 'muted' }, byWeight ? `${fmtNum(s.food.kcal)} cal per 100 g` : [s.food.brand, `Serving: ${s.food.serving_label}`].filter(Boolean).join(' · ')),
+    avoidNote(s.food),
     h(
       'div',
       { class: 'row' },
@@ -820,7 +844,7 @@ function trendsView(): HTMLElement {
     );
   }
 
-  return h('div', { class: 'view' }, h('div', { class: 'daybar' }, h('h1', null, 'Trends')), h('div', { class: 'segs', role: 'group', 'aria-label': 'Period' }, seg(7, 'Week'), seg(30, 'Month'), seg(90, '3 months')), weightCard, calCard, stepsCard);
+  return h('div', { class: 'view' }, h('div', { class: 'daybar' }, h('h1', null, 'Trends')), h('div', { class: 'segs', role: 'group', 'aria-label': 'Period' }, seg(7, 'Week'), seg(30, 'Month'), seg(90, '3 months')), weightCard, calCard, stepsCard, s.gentle_mode ? suspectsCard() : null);
 }
 
 async function loadTrendSteps(): Promise<void> {
@@ -1015,8 +1039,9 @@ function goalsView(): HTMLElement {
           ),
         ),
       ),
-      h('h2', null, 'Food list'),
-      toggle('g-gentle', 'Gentle mode', s.gentle_mode, (v) => set('gentle_mode', v), 'Shows low-residue, easy-to-digest choices first in search, marked "Gentle".'),
+      h('h2', null, 'Gut health'),
+      toggle('g-gentle', 'Gut-health mode', s.gentle_mode, (v) => set('gentle_mode', v), 'Gut check-ins on Today, gentle (low-residue) choices first in search, and possible triggers in Trends.'),
+      avoidPicker(s.avoid ?? [], (next) => set('avoid', next)),
       err,
       h('button', { type: 'submit', class: 'primary wide', 'data-testid': 'goals-save' }, 'Save goals'),
     ),
@@ -1028,6 +1053,155 @@ function goalsView(): HTMLElement {
       btn('Import a backup', () => run(startImport()), 'ghost wide', { 'data-testid': 'import-start' }),
     ),
   );
+}
+
+// ------------------------------------------------------------------ Gut health (R2 slice 3)
+
+/** What the trigger engine scans for a catalog food: recipes add their ingredient names. */
+function scannableFood(f: Loggable): { name: string; ingredients?: string[] } {
+  if (f.ref.startsWith('r:')) {
+    const r = raw.recipes.find((x) => x.id === f.ref.slice(2));
+    return { name: f.name, ingredients: r?.ingredients?.map((i) => i.name) };
+  }
+  return { name: [f.name, f.brand].filter(Boolean).join(' ') };
+}
+
+/** Curated foods keep their hand-set flag; everything else is estimated from its ingredients. */
+function isGentle(f: Loggable): boolean {
+  if (f.source === 'builtin') return Boolean(f.gentle);
+  return estimateGutFlags(scannableFood(f)).flareSafe;
+}
+
+function avoidNote(f: Loggable): HTMLElement | null {
+  const hits = avoidHits(scannableFood(f), settings().avoid ?? []);
+  if (!hits.length) return null;
+  return h('p', { class: 'avoid-note', role: 'note', 'data-testid': 'avoid-note' }, h('strong', null, 'On your avoid list: '), hits.map((x) => `${x.label} (${x.matches.join(', ')})`).join('; '));
+}
+
+const CATEGORY_ORDER: TriggerCategory[] = ['Sensitivities', 'FODMAP', 'Gut (flare)', 'Allergens'];
+function avoidPicker(current: string[], onChange: (next: string[]) => void): HTMLElement {
+  const chosen = new Set(current);
+  return h(
+    'fieldset',
+    { class: 'avoid' },
+    h('legend', null, 'Avoid list'),
+    h('p', { class: 'muted small' }, 'Foods and recipes containing these are flagged when you search and log. Reads names and recipe ingredients; it cannot see unlabelled ingredients.'),
+    ...CATEGORY_ORDER.map((cat) =>
+      h(
+        'div',
+        { class: 'avoid-group' },
+        h('span', { class: 'avoid-cat' }, cat),
+        h(
+          'div',
+          { class: 'avoid-opts' },
+          ...TRIGGERS.filter((t) => t.category === cat).map((t) =>
+            h(
+              'label',
+              { class: 'avoid-opt', title: t.hint ?? '' },
+              h('input', {
+                type: 'checkbox',
+                checked: chosen.has(t.id),
+                'data-trigger': t.id,
+                onchange: (ev: Event) => {
+                  if ((ev.currentTarget as HTMLInputElement).checked) chosen.add(t.id);
+                  else chosen.delete(t.id);
+                  onChange([...chosen]);
+                },
+              }),
+              ` ${t.label}`,
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+function openSymptom(entry?: Symptom): void {
+  openSheet({ kind: 'symptom', entry, overall: entry?.overall, scores: { ...(entry?.scores ?? {}) }, bristol: entry?.bristol, notes: entry?.notes ?? '', more: Boolean(entry && Object.keys(entry.scores ?? {}).length) });
+}
+
+function scoreScale(label: string, value: number | undefined, onPick: (v: number) => void, id: string): HTMLElement {
+  return h(
+    'div',
+    { class: 'field' },
+    h('span', { class: 'scale-label', id: `${id}-l` }, label),
+    h(
+      'div',
+      { class: 'scale', role: 'group', 'aria-labelledby': `${id}-l` },
+      ...Array.from({ length: 11 }, (_, i) =>
+        h('button', { type: 'button', class: `scale-btn${value === i ? (i >= 6 ? ' on bad' : i >= 3 ? ' on mid' : ' on good') : ''}`, 'aria-pressed': String(value === i), 'aria-label': `${label} ${i}`, onclick: () => onPick(i) }, String(i)),
+      ),
+    ),
+  );
+}
+
+function symptomSheet(s: Extract<Sheet, { kind: 'symptom' }>): HTMLElement {
+  const save = () => {
+    if (s.overall === undefined) return;
+    const scores = Object.fromEntries(Object.entries(s.scores).filter(([, v]) => typeof v === 'number'));
+    const data = { date: s.entry?.date ?? date, at: s.entry?.at ?? atFor(date), overall: s.overall, scores, ...(s.bristol ? { bristol: s.bristol } : { bristol: null }), notes: s.notes.trim().slice(0, 500) };
+    run(save$(COLLECTIONS.symptoms, data, s.entry).then(() => closeSheet()), 'Check-in saved');
+  };
+  const notes = h('input', { id: 'symptom-notes', maxLength: 500, placeholder: 'Stress, medication, poor sleep…', value: s.notes, oninput: (ev: Event) => (s.notes = (ev.currentTarget as HTMLInputElement).value) });
+  return h(
+    'div',
+    { class: 'sheet', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'sheet-title' },
+    sheetHeader("How's your gut?"),
+    scoreScale('Overall right now (0 = great, 10 = worst)', s.overall, (v) => ((s.overall = v), render()), 'sym-overall'),
+    s.more
+      ? h('div', { class: 'form' }, ...SYMPTOM_KINDS.map((k) => scoreScale(SYMPTOM_LABEL[k], s.scores[k], (v) => ((s.scores[k] = v), render()), `sym-${k}`)))
+      : btn('+ Rate individual symptoms', () => ((s.more = true), render()), 'ghost'),
+    h(
+      'div',
+      { class: 'field' },
+      h('span', { class: 'scale-label', id: 'bristol-l' }, 'Stool (Bristol scale, optional)'),
+      h(
+        'div',
+        { class: 'bristol', role: 'group', 'aria-labelledby': 'bristol-l' },
+        ...BRISTOL.map((b, i) => h('button', { type: 'button', class: `scale-btn${s.bristol === i + 1 ? ' on' : ''}`, 'aria-pressed': String(s.bristol === i + 1), 'aria-label': `Type ${i + 1}: ${b}`, onclick: () => ((s.bristol = s.bristol === i + 1 ? undefined : i + 1), render()) }, String(i + 1))),
+      ),
+      s.bristol ? h('span', { class: 'muted small' }, BRISTOL[s.bristol - 1]) : null,
+    ),
+    h('div', { class: 'field' }, h('label', { for: 'symptom-notes' }, 'Notes'), notes),
+    h('p', { class: 'muted small' }, 'Check in once or twice a day. After about a week, Trends compares how you felt with what you ate 4–30 hours before.'),
+    btn('Save check-in', save, 'primary wide', { disabled: s.overall === undefined, 'data-testid': 'symptom-save' }),
+    s.entry ? btn('Delete check-in', () => run(sa.data.delete(COLLECTIONS.symptoms, s.entry!.id).then(() => closeSheet()), 'Check-in deleted'), 'danger wide') : null,
+  );
+}
+
+/** Now when logging today; midday for another day (keeps the 4–30 h window meaningful). */
+function atFor(d: string): string {
+  if (d === localToday()) return new Date().toISOString();
+  const x = parseYmd(d);
+  return new Date(x.getFullYear(), x.getMonth(), x.getDate(), 12).toISOString();
+}
+
+const save$ = (collection: string, data: Record<string, unknown>, existing?: { id: string; version?: number }) => save(collection, data, existing);
+
+function suspectsCard(): HTMLElement {
+  const { suspects, checkins, badRate } = findSuspects(raw.entries, raw.symptoms, raw.recipes);
+  const body: (HTMLElement | null)[] = [];
+  if (checkins < 5) body.push(h('p', { class: 'muted' }, `Check in on Today for about a week to see patterns (${checkins} of 5 needed so far).`));
+  else if (!suspects.length) body.push(h('p', { class: 'muted' }, `Nothing stands out yet across ${checkins} check-ins (${Math.round(badRate * 100)}% were rough).`));
+  else {
+    body.push(
+      h(
+        'ul',
+        { class: 'plain suspects', 'data-testid': 'suspects' },
+        ...suspects.map((x) =>
+          h(
+            'li',
+            null,
+            h('strong', null, x.label),
+            h('span', { class: 'muted small block' }, `Rough check-in after ${x.exposedBad} of ${x.exposed} times you had it, vs ${Math.round(x.baseline * 100)}% otherwise (${x.lift}×).`),
+          ),
+        ),
+      ),
+    );
+  }
+  body.push(h('p', { class: 'muted small' }, 'Compares check-ins with what you ate 4–30 hours earlier. A pattern is not proof: test a suspect by leaving it out for a couple of weeks, then reintroducing it, ideally with your care team.'));
+  return h('section', { class: 'card', 'aria-labelledby': 'tsx-h' }, h('h2', { id: 'tsx-h' }, 'Possible triggers'), ...body);
 }
 
 // ------------------------------------------------------------------ Import from the old app (R2)
@@ -1064,7 +1238,7 @@ function importSheet(s: Extract<Sheet, { kind: 'import' }>): HTMLElement {
     h('p', { class: 'muted small' }, s.file),
     h('p', { 'data-testid': 'import-summary' }, nothing ? 'Everything in this backup is already in EatWell.' : `Ready to add ${importSummary(p)}${p.settings ? ', and fill in your profile' : ''}.`),
     p.skipped ? h('p', { class: 'muted small' }, `${p.skipped.toLocaleString()} already here from an earlier import.`) : null,
-    p.notImported.symptoms ? h('p', { class: 'muted small' }, `${p.notImported.symptoms} symptom logs stay in the backup file for now; EatWell will read them when symptom tracking arrives.`) : null,
+    p.avoid.length ? h('p', { class: 'muted small' }, `Your avoid list (${p.avoid.map((id) => TRIGGERS.find((t) => t.id === id)?.label ?? id).join(', ')}) comes across too.`) : null,
     nothing ? null : btn(s.busy ? 'Importing…' : 'Import', go, 'primary wide', { disabled: s.busy, 'data-testid': 'import-go' }),
   );
 }
@@ -1078,6 +1252,7 @@ async function runImport(p: ImportPlan): Promise<void> {
   await put(COLLECTIONS.weights, p.weights);
   await put(COLLECTIONS.water, p.water);
   await put(COLLECTIONS.plan, p.plan);
+  await put(COLLECTIONS.symptoms, p.symptoms);
   if (p.settings) await saveSettings(p.settings);
 }
 
@@ -1423,7 +1598,7 @@ function render(): void {
   const focusId = active?.id;
   if (top) {
     const body =
-      top.kind === 'add' ? addSheet(top) : top.kind === 'serving' ? servingSheet(top) : top.kind === 'quick' ? quickSheet(top) : top.kind === 'food' ? foodSheet(top) : top.kind === 'recipe' ? recipeSheet(top) : top.kind === 'import' ? importSheet(top) : weightSheet();
+      top.kind === 'add' ? addSheet(top) : top.kind === 'serving' ? servingSheet(top) : top.kind === 'quick' ? quickSheet(top) : top.kind === 'food' ? foodSheet(top) : top.kind === 'recipe' ? recipeSheet(top) : top.kind === 'import' ? importSheet(top) : top.kind === 'symptom' ? symptomSheet(top) : weightSheet();
     main.replaceChildren(body);
     $('nav').replaceChildren();
   } else {

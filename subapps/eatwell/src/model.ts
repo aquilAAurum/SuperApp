@@ -3,6 +3,7 @@
 import { BUILTIN_FOODS, type BuiltinFood } from './foods.ts';
 import { dbFoods } from './fooddb.ts';
 import type { Grocery, PlanItem, Recipe } from './plan.ts';
+import type { Symptom } from './gut.ts';
 
 export const COLLECTIONS = {
   entries: 'eatwell_entries',
@@ -13,6 +14,7 @@ export const COLLECTIONS = {
   recipes: 'eatwell_recipes',
   plan: 'eatwell_plan',
   groceries: 'eatwell_groceries',
+  symptoms: 'eatwell_symptoms',
 } as const;
 export type CollectionKey = keyof typeof COLLECTIONS;
 
@@ -83,6 +85,8 @@ export interface Settings extends Synced {
   remind_breakfast?: string;
   remind_lunch?: string;
   remind_dinner?: string;
+  /** Trigger ids to flag (see triggers.ts). */
+  avoid?: string[];
 }
 
 export interface Raw {
@@ -94,8 +98,9 @@ export interface Raw {
   recipes: Recipe[];
   plan: PlanItem[];
   groceries: Grocery[];
+  symptoms: Symptom[];
 }
-export const emptyRaw = (): Raw => ({ entries: [], foods: [], weights: [], water: [], settings: [], recipes: [], plan: [], groceries: [] });
+export const emptyRaw = (): Raw => ({ entries: [], foods: [], weights: [], water: [], settings: [], recipes: [], plan: [], groceries: [], symptoms: [] });
 
 export const DEFAULTS: Required<Pick<Settings, 'units' | 'activity' | 'rate_kg_week' | 'protein_pct' | 'carbs_pct' | 'fat_pct' | 'water_goal_ml' | 'exercise_adds' | 'hc_write' | 'gentle_mode'>> = {
   units: 'imperial',

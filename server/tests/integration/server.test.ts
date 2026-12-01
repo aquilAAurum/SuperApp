@@ -218,6 +218,18 @@ describe('eatwell subapp collections (SA-2026-008)', () => {
     expect((await op('eatwell_settings', rid(), 'create', { remind_dinner: '7pm' })).status).toBe(400);
   });
 
+  it('take gut check-ins (R2 slice 3), including a 0 score, and the avoid list', async () => {
+    const id = rid();
+    const ok = await op('eatwell_symptoms', id, 'create', { date: '2026-12-01', at: '2026-12-01T09:00:00.000Z', overall: 0, scores: { bloating: 7 }, bristol: 4, notes: 'fine' });
+    expect(ok.status).toBe(200);
+    expect(ok.body.record).toMatchObject({ overall: 0, scores: { bloating: 7 }, bristol: 4 });
+    expect((await op('eatwell_symptoms', id, 'update', { bristol: null }, 1)).body.record).toMatchObject({ bristol: 0, version: 2 });
+    expect((await op('eatwell_symptoms', rid(), 'create', { date: '2026-12-01', at: 'x', overall: 11 })).status).toBe(400);
+    expect((await op('eatwell_symptoms', rid(), 'create', { date: '2026-12-01', at: 'x', overall: 2, bristol: 9 })).status).toBe(400);
+    const s = await op('eatwell_settings', rid(), 'create', { avoid: ['dairy', 'onion'] });
+    expect(s.body.record.avoid).toEqual(['dairy', 'onion']);
+  });
+
   it('reject malformed diary records', async () => {
     expect((await op('eatwell_entries', rid(), 'create', { date: '28/11/2026', meal: 'breakfast', name: 'Bad date' })).status).toBe(400);
     expect((await op('eatwell_entries', rid(), 'create', { date: '2026-11-28', meal: 'brunch', name: 'Bad meal' })).status).toBe(400);

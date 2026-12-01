@@ -148,6 +148,35 @@ test.describe('EatWell subapp', () => {
     await expect(f.getByTestId('import-summary')).toContainText('already in EatWell');
   });
 
+  test('gut-health mode: avoid list flags foods, gut check-ins save through ops', async ({ page, server }) => {
+    await openEatWell(page);
+    const f = eatwell(page);
+    await f.getByTestId('tab-goals').click();
+    await f.getByLabel('Gut-health mode').check();
+    await f.locator('input[data-trigger="dairy"]').check();
+    await axe(page);
+    await f.getByTestId('goals-save').click();
+    await expect.poll(() => server.ops.liveRecords('eatwell_settings')[0], { timeout: 15_000 }).toMatchObject({ gentle_mode: true, avoid: ['dairy'] });
+    await f.getByTestId('tab-today').click();
+    await f.getByRole('button', { name: 'Add food to Lunch' }).click();
+    await f.getByLabel('Search foods').fill('mac cheese');
+    await expect(f.getByTestId('avoid-chip').first()).toContainText('dairy');
+    await f.getByTestId('food-result').first().click();
+    await expect(f.getByTestId('avoid-note')).toContainText('Dairy');
+    await f.getByRole('button', { name: 'Back' }).click();
+    await f.getByRole('button', { name: 'Back' }).click();
+    await f.getByRole('button', { name: 'Gut check-in' }).click();
+    await f.getByRole('button', { name: 'Overall right now (0 = great, 10 = worst) 3' }).click();
+    await f.getByRole('button', { name: 'Type 4: Smooth' }).click();
+    await axe(page);
+    await f.getByTestId('symptom-save').click();
+    await expect(f.getByTestId('tile-gut')).toContainText('3/10');
+    await expect.poll(() => server.ops.liveRecords('eatwell_symptoms')[0], { timeout: 15_000 }).toMatchObject({ overall: 3, bristol: 4 });
+    await f.getByTestId('tab-trends').click();
+    await expect(f.getByRole('heading', { name: 'Possible triggers' })).toBeVisible();
+    await axe(page);
+  });
+
   test('without Health Connect (browser shell) EatWell explains instead of offering Connect', async ({ page }) => {
     await openEatWell(page);
     const f = eatwell(page);

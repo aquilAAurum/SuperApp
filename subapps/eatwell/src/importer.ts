@@ -3,7 +3,9 @@
 // records; main.ts writes them. Ids are derived from the old ids, so importing the same backup
 // twice skips what is already there.
 import type { Entry, Meal, Raw, Settings, Water, Weight } from './model.ts';
+import { TRIGGER_BY_ID } from './triggers.ts';
 import { parseIngredient, type Ingredient, type PlanItem, type Recipe } from './plan.ts';
+import { SYMPTOM_KINDS, type Symptom } from './gut.ts';
 
 export interface ImportPlan {
   entries: Entry[];
@@ -11,10 +13,11 @@ export interface ImportPlan {
   water: Water[];
   recipes: Recipe[];
   plan: PlanItem[];
+  symptoms: Symptom[];
   /** Profile fields to fill in, only where EatWell has no value yet. */
   settings: Partial<Settings> | null;
-  /** Records in the backup that EatWell does not hold yet (symptom logs, pantry). */
-  notImported: { symptoms: number };
+  /** Old-app trigger ids the owner avoided (all supported). */
+  avoid: string[];
   /** Already present from an earlier import. */
   skipped: number;
 }
@@ -76,7 +79,7 @@ export function planImport(text: string, raw: Raw): ImportPlan {
   }
   if (!isObj(data) || data.version !== 1 || !Array.isArray(data.logs)) throw new ImportError("That file isn't an EatWell backup (eatwell-backup-YYYY-MM-DD.json).");
 
-  const have = new Set([...raw.entries, ...raw.weights, ...raw.water, ...raw.recipes, ...raw.plan].map((r) => r.id));
+  const have = new Set([...raw.entries, ...raw.weights, ...raw.water, ...raw.recipes, ...raw.plan, ...raw.symptoms].map((r) => r.id));
   let skipped = 0;
   const fresh = <T extends { id: string }>(r: T): T | null => {
     if (have.has(r.id)) {
@@ -179,7 +182,35 @@ export function planImport(text: string, raw: Raw): ImportPlan {
     if (item) plan.push(item);
   }
 
-  return { entries, weights, water, recipes, plan, settings: profileToSettings(data.profile, raw), notImported: { symptoms: arr(data.symptoms).length }, skipped };
+  const symptoms: Symptom[] = [];
+  for (const x of arr(data.symptoms)) {
+    if (!isObj(x) || !DATE.test(str(x.date, 10))) continue;
+    const overall = num(x.overall, 10);
+    const ts = num(x.timestamp, 4_102_444_800_000);
+    if (overall === undefined || !ts) continue;
+    const scores: Partial<Record<(typeof SYMPTOM_KINDS)[number], number>> = {};
+    if (isObj(x.scores)) for (const k of SYMPTOM_KINDS) {
+      const v = num(x.scores[k], 10);
+      if (v !== undefined) scores[k] = Math.round(v);
+    }
+    const bristol = num(x.bristol, 7);
+    const sym = fresh<Symptom>({
+      id: importId('symptom', str(x.id, 100) || `${x.date}:${ts}`),
+      date: str(x.date, 10),
+      at: new Date(ts).toISOString(),
+      overall: Math.round(overall),
+      scores,
+      ...(bristol && bristol >= 1 ? { bristol: Math.round(bristol) } : {}),
+      ...(str(x.notes, 500) ? { notes: str(x.notes, 500) } : {}),
+    });
+    if (sym) symptoms.push(sym);
+  }
+  const settings = profileToSettings(data.profile, raw);
+  const avoid = isObj(data.profile) ? arr(data.profile.avoid).filter((a): a is string => typeof a === 'string' && TRIGGER_BY_ID.has(a)) : [];
+  if (avoid.length && !raw.settings.some((x) => !x.deleted && (x.avoid ?? []).length)) {
+    return { entries, weights, water, recipes, plan, symptoms, settings: { ...(settings ?? {}), avoid }, avoid, skipped };
+  }
+  return { entries, weights, water, recipes, plan, symptoms, settings, avoid, skipped };
 }
 
 const ACTIVITY: Record<string, Settings['activity']> = { sedentary: 'sedentary', light: 'light', moderate: 'moderate', active: 'very', very_active: 'extra' };
@@ -226,6 +257,7 @@ export function summary(p: ImportPlan): string {
     [p.water.length, 'day', '', 's'],
     [p.recipes.length, 'recipe', '', 's'],
     [p.plan.length, 'planned meal', '', 's'],
+    [p.symptoms.length, 'gut check-in', '', 's'],
   ] as const;
   const listed = parts.filter(([n]) => n > 0).map(([n, w, one, many]) => `${n.toLocaleString()} ${w}${n === 1 ? one : many}${w === 'day' ? ' of water' : ''}`);
   return listed.length ? listed.join(', ') : 'nothing new';
