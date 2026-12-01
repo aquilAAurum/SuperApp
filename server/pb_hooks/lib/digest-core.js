@@ -29,10 +29,14 @@ function safeUrl(u) {
   return String(u).trim();
 }
 
+/**
+ * Feed text → plain text. Entities are decoded first and tags stripped after, repeatedly, so an
+ * encoded "&lt;script&gt;" cannot come back as markup; any `<` or `>` left is dropped. Headlines are
+ * shown as text (never HTML) anyway; this keeps the stored value inert (CodeQL js/incomplete-multi-character-sanitization).
+ */
 function decode(s) {
-  return String(s || "")
+  var t = String(s || "")
     .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
-    .replace(/<[^>]+>/g, "")
     .replace(/&#(\d+);/g, function (_, n) {
       return String.fromCharCode(Number(n));
     })
@@ -44,9 +48,13 @@ function decode(s) {
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")
     .replace(/&nbsp;/g, " ")
-    .replace(/&amp;/g, "&")
-    .replace(/\s+/g, " ")
-    .trim();
+    .replace(/&amp;/g, "&");
+  var prev;
+  do {
+    prev = t;
+    t = t.replace(/<[^<>]*>/g, "");
+  } while (t !== prev);
+  return t.replace(/[<>]/g, "").replace(/\s+/g, " ").trim();
 }
 
 function tag(block, name) {

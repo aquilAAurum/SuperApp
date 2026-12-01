@@ -34,6 +34,10 @@ describe('news digest (ADR-014)', () => {
     const atom = lib.parseFeed(ATOM);
     expect(atom[0]).toEqual({ title: 'School Committee – Nov 30', link: 'https://www.youtube.com/watch?v=abc123', at: Date.parse('2026-11-30T23:00:00Z') });
     expect(lib.parseFeed('<html>not a feed</html>')).toEqual([]);
+    // Encoded or nested markup never comes back as a tag.
+    const hostile = lib.parseFeed('<rss><channel><item><title>A &lt;script&gt;alert(1)&lt;/script&gt; B &lt;&lt;b&gt;img src=x onerror=y&gt; C</title><link>https://x.example/a</link></item></channel></rss>');
+    expect(hostile[0]!.title).not.toMatch(/[<>]/);
+    expect(hostile[0]!.title).toMatch(/^A alert\(1\) B/);
   });
 
   it('only fetches public https hosts (T-52)', () => {
