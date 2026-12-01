@@ -80,6 +80,8 @@
     </application>
 
     <!-- v1 permissions only (spec rule). Later ones (location, contacts, notifications) arrive with M4. -->
+    <!-- Read-only phone calendars on Today (ADR-013 #2, R3 S1); asked when turned on in Settings. -->
+    <uses-permission android:name="android.permission.READ_CALENDAR" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- M4 S2 (SA-2026-004): asked in context, after Supra's consent sheet; never at start-up. -->

@@ -381,6 +381,42 @@ describe('log touch route (ADR-012 #3, T-50)', () => {
   });
 });
 
+describe('news digest (ADR-014, Refresh R2 S3)', () => {
+  it('keeps sources owner-only and adds the starter list once', async () => {
+    const r = await api('/api/sa/digest/starters', { method: 'POST', token: user });
+    expect(r.status).toBe(200);
+    expect(r.body).toEqual({ added: 4 });
+    expect((await api('/api/sa/digest/starters', { method: 'POST', token: user })).status).toBe(409);
+    const list = await api('/api/collections/digest_sources/records?sort=sort', { token: user });
+    expect(list.body.items.map((x: { name: string; status: string }) => [x.name, x.status])).toEqual([
+      ['Milford Daily News', 'pending'],
+      ['Milford Free Press', 'pending'],
+      ['Milford TV', 'pending'],
+      ['Local Raydio', 'pending'],
+    ]);
+    // Someone else's owner id is refused; anonymous callers see nothing.
+    expect((await api('/api/collections/digest_sources/records', { token: user, body: { owner: 'aaaaaaaaaaaaaaa', name: 'x', kind: 'feed', input: 'https://x.example/' } })).status).toBeGreaterThanOrEqual(400);
+    expect((await api('/api/collections/digest_sources/records')).body?.items ?? []).toHaveLength(0);
+    expect((await api('/api/sa/digest/refresh', { method: 'POST' })).status).toBeGreaterThanOrEqual(401);
+    // Remove the starters so the refresh below never reaches the real sites from CI.
+    for (const x of list.body.items as { id: string }[]) expect((await api(`/api/collections/digest_sources/records/${x.id}`, { method: 'DELETE', token: user })).status).toBe(204);
+  });
+
+  it('a refresh records a failing source and publishes "No new local news"; a second refresh within a minute is refused', async () => {
+    const src = await api('/api/collections/digest_sources/records', { token: user, body: { owner: userId, name: 'Nowhere', kind: 'feed', input: 'https://feeds.invalid/rss', status: 'pending' } });
+    expect(src.status).toBe(200);
+    const r = await api('/api/sa/digest/refresh', { method: 'POST', token: user });
+    expect(r.status).toBe(200);
+    expect(r.body).toEqual({ sources: 1, working: 0 });
+    const after = await api(`/api/collections/digest_sources/records/${src.body.id}`, { token: user });
+    expect(after.body).toMatchObject({ status: 'failing', items: 0 });
+    expect(after.body.last_error).not.toBe('');
+    const g = await api(`/api/collections/core_glances/records?filter=${encodeURIComponent('app_id="news"')}`, { token: user });
+    expect(g.body.items).toEqual([expect.objectContaining({ key: 'news_none', title: 'Local news', detail: 'No new local news', deleted: false })]);
+    expect((await api('/api/sa/digest/refresh', { method: 'POST', token: user })).status).toBe(429);
+  });
+});
+
 describe('server push through ntfy (ADR-015, SA-2026-004 S3)', () => {
   it('gives each device a hidden secret topic and the owner a subscription address', async () => {
     const rec = await api(`/api/collections/core_devices/records/${deviceId}`, { token: user });

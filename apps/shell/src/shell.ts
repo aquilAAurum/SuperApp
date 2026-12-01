@@ -38,6 +38,7 @@ import { IndexedDbKv } from './sync/idb-kv.ts';
 import { SqliteKv } from './sync/sqlite-kv.ts';
 import { showToast } from './ui/store.ts';
 import { TodayService } from './today/service.ts';
+import { CalendarService } from './calendar/service.ts';
 
 export interface ContactSheet {
   personId: string;
@@ -117,6 +118,7 @@ export class Shell {
   readonly sync: SyncEngine;
   /** Today home (SA-2026-009): agenda, glances, focus. */
   readonly today: TodayService;
+  readonly calendars: CalendarService;
   private realtime = new Map<string, () => Promise<void>>();
   readonly router: BridgeRouter;
   readonly handshake: HandshakeGuard;
@@ -169,6 +171,13 @@ export class Shell {
       getPref: (k) => this.broker.getPref(k),
       setPref: (k, v) => this.broker.setPref(k, v),
       logger: log,
+    });
+    this.calendars = new CalendarService({
+      port: this.broker.calendar,
+      getPref: (k) => this.broker.getPref(k),
+      setPref: (k, v) => this.broker.setPref(k, v),
+      logger: log,
+      onItems: (items) => this.today.setDeviceItems(items),
     });
     Object.assign(
       this.handlers,

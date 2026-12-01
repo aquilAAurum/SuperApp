@@ -67,6 +67,8 @@ export interface Glance {
   target?: number | null;
   detail?: string | null;
   deep_link?: string | null;
+  /** https link (news headlines, ADR-014); opened through the launcher allowlist. */
+  link?: string | null;
   deleted?: boolean;
 }
 

@@ -18,6 +18,8 @@ export interface MockServer {
   fileRecords: Map<string, Record<string, unknown>>;
   /** Bodies received by POST /api/sa/contacts/touch (ADR-012 #3). */
   touches: Record<string, unknown>[];
+  /** digest_sources (ADR-014), server-side state edited through the API. */
+  digest: Record<string, unknown>[];
 }
 
 /** Just enough multipart/form-data parsing for the upload route. */
@@ -45,7 +47,7 @@ function parseMultipart(body: Buffer, contentType: string): { name: string; file
 
 /** Mocks the PocketBase routes the shell uses in M2. Nothing leaves the machine. */
 export async function mockPocketBase(page: Page): Promise<MockServer> {
-  const state: MockServer = { devicesCreated: [], requests: [], ops: new FakeOpsServer(), offline: false, opsDelayMs: 0, files: new Map(), fileRecords: new Map(), touches: [] };
+  const state: MockServer = { devicesCreated: [], requests: [], ops: new FakeOpsServer(), offline: false, opsDelayMs: 0, files: new Map(), fileRecords: new Map(), touches: [], digest: [] };
   const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' };
   await page.route(`${SERVER}/**`, async (route) => {
     const req = route.request();
@@ -64,6 +66,33 @@ export async function mockPocketBase(page: Page): Promise<MockServer> {
       return route
         .fulfill({ status: 200, headers: { ...cors, 'content-type': 'text/event-stream' }, body: 'id:c1\nevent:PB_CONNECT\ndata:{"clientId":"c1"}\n\n' })
         .catch(() => undefined);
+    }
+    // News digest (ADR-014): sources are plain owner records; refresh marks them and publishes two
+    // headline glances, as digest.pb.js would after fetching the feeds.
+    if (url.pathname === '/api/collections/digest_sources/records') {
+      if (req.method() === 'GET') return json(200, { page: 1, perPage: 500, totalItems: state.digest.length, totalPages: 1, items: state.digest });
+      const body = JSON.parse(req.postData() ?? '{}') as Record<string, unknown>;
+      const rec = { id: `digest${String(state.digest.length + 1).padStart(9, '0')}`, ...body, status: 'pending', items: 0, last_error: '' };
+      state.digest.push(rec);
+      return json(200, rec);
+    }
+    const digestRec = /^\/api\/collections\/digest_sources\/records\/([a-z0-9]{15})$/.exec(url.pathname);
+    if (digestRec && req.method() === 'DELETE') {
+      state.digest = state.digest.filter((d) => d.id !== digestRec[1]);
+      return route.fulfill({ status: 204, headers: cors });
+    }
+    if (url.pathname === '/api/sa/digest/starters' && req.method() === 'POST') {
+      for (const [name, kind, input] of [['Milford Daily News', 'feed', 'https://www.milforddailynews.com/section/feed'], ['Milford Free Press', 'feed', 'https://www.milfordfreepress.com/categories/news/feed/'], ['Milford TV', 'youtube', 'https://www.youtube.com/user/MyMilfordTV'], ['Local Raydio', 'youtube', 'https://www.youtube.com/@LocalRaydio']])
+        state.digest.push({ id: `digest${String(state.digest.length + 1).padStart(9, '0')}`, name, kind, input, status: 'pending', items: 0, last_error: '' });
+      return json(200, { added: 4 });
+    }
+    if (url.pathname === '/api/sa/digest/refresh' && req.method() === 'POST') {
+      state.digest.forEach((d, i) => Object.assign(d, i === 0 ? { status: 'failing', last_error: 'HTTP 403', items: 0 } : { status: 'working', items: 10 }));
+      const local = new Date();
+      const date = `${local.getFullYear()}-${String(local.getMonth() + 1).padStart(2, '0')}-${String(local.getDate()).padStart(2, '0')}`;
+      state.ops.apply({ opId: `digest-op-1-${Date.now()}`, collection: 'core_glances', recordId: 'newsheadline001', op: 'create', payload: { app_id: 'news', key: 'headline_1', date, title: 'Milford TV', detail: 'School Committee meeting, Nov 30', link: 'https://www.youtube.com/watch?v=abc123' } });
+      state.ops.apply({ opId: `digest-op-2-${Date.now()}`, collection: 'core_glances', recordId: 'newsheadline002', op: 'create', payload: { app_id: 'news', key: 'headline_2', date, title: 'Milford Free Press', detail: 'Select Board approves the FY27 budget', link: 'https://www.milfordfreepress.com/articles/select-board/' } });
+      return json(200, { sources: state.digest.length, working: Math.max(0, state.digest.length - 1) });
     }
     if (url.pathname === '/api/collections/schema_info/records') return json(200, { page: 1, perPage: 1, totalItems: 1, totalPages: 1, items: [{ id: 'schema000000001', version: 1 }] });
     const list = /^\/api\/collections\/([a-z_]+)\/records$/.exec(url.pathname);

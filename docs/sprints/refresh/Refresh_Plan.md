@@ -33,7 +33,7 @@ Three slices, each a PR with an APK:
 | :-- | :-- | :-- | :-- |
 | **S1** | Contact sheet from People to reach: **Message** hand-off on the preferred channel (Text, Call, WhatsApp, Signal, Email) and **Log touch** through the server route; swipe-to-resolve on your own tasks with a haptic tick, Undo, and the checkbox as the button alternative | ADR-012 #3, #4; spec §6.2; I-19 | Built 2026-11-29 |
 | **S2** | Local suggested blocks (Accept / Dismiss); quick-add grammar (times, durations, `+Nm drive/prep`, calories, "call <name>") + context chips | ADR-012 #5; I-14 | Built 2026-11-30 |
-| **S3** | Digest: News headlines (mini PC cron, max 2) and the Weather glance (published by Weather R1; Today already shows a tile for any server glance) | ADR-014 (Accepted 2026-11-29: owner-listed RSS, four Milford sources) | After S2 |
+| **S3** | Digest: News headlines (mini PC cron, max 2) and the Weather glance (published by Weather R1; Today already shows a tile for any server glance) | ADR-014 (Accepted 2026-11-29: owner-listed RSS, four Milford sources) | Built 2026-11-30 (news); Weather glance waits for Weather R1 |
 
 ### Build notes (S2)
 
@@ -50,14 +50,22 @@ Three slices, each a PR with an APK:
 - **Google Voice:** a "Google Voice" preference texts the Voice number with `sms:`. The ADR-007 targeted intent is not used because `launcher.open` allows no package-targeted intents; Android opens Voice when it is the default SMS app.
 - **Swipe-to-resolve:** a right swipe past ~30% of the row (72–120 px) marks your own task or reminder done, with a haptic tick at the threshold and an Undo toast. Vertical drags scroll; drags from the 24 px screen edges are left to Android's back gesture; Reduce motion keeps the row still. Other apps' items do not swipe (the shell only completes its own items). Swipes on the horizontal people strip were left out because they fight its scrolling; the sheet is one tap.
 
-## R3 "Zero-open" (about 2–3 sprints, planned with M4)
+## R3 "Zero-open" (about 2–3 sprints): started 2026-12-01
 
-| Item | Ref |
-| :-- | :-- |
-| Read-only device calendars (CalendarProvider plugin, consent, per-calendar category; declined hidden, tentative as FYI; Outlook arrives through Google Calendar) | ADR-013 #2, §2.1 |
-| Actionable EatWell/Contacts nudges (channels, quiet hours and lock-screen redaction were built in M4 S3) | ADR-015, M4 |
-| WorkManager unmetered background sync and subapp update checks | I-8, I-11 |
-| Cached Today snapshot painted on cold start | I-9 |
+| Slice | Items | Ref | State |
+| :-- | :-- | :-- | :-- |
+| **S1** | Read-only phone calendars on Today and Week: in-repo CalendarProvider plugin, `READ_CALENDAR` asked from Settings, per-calendar category or hidden, declined hidden, tentative as FYI, tap opens the event in the calendar app | ADR-013 #2, §2.1; T-54 | Built 2026-12-01 |
+| **S2** | Cached Today snapshot painted on cold start (baseline ~3 s, D10 2026-11-29 #14) | I-9 | Next |
+| **S3** | WorkManager unmetered background sync and subapp update checks | I-8, I-11 | |
+| **S4** | Actionable EatWell / Contacts nudges (channels, quiet hours and lock-screen policy exist since M4 S3) | ADR-015 | After EatWell R2 |
+
+### Build notes (S1)
+
+- `DeviceCalendarPlugin.kt` lists calendars and reads `CalendarContract.Instances` (recurrences expanded) for at most 62 days and 1500 events, only for the calendars shown. `open` hands one event to the calendar app.
+- `src/calendar/device.ts` maps events to read-only agenda items (`source_app: calendar`); all-day events appear on each day they cover (up to two weeks). `src/calendar/service.ts` keeps the on/off switch and the category map (`calendars.v1`, a local preference) and reads two weeks back and four ahead of the day being viewed: when it changes, on resume and every 5 minutes.
+- The events are merged into Today's items in memory (`TodayService.setDeviceItems`), so the timeline, free time, focus windows, suggestions and Week all see them. Shell actions (done, delete, swipe) never apply to them.
+- Outlook arrives as a Google-synced calendar (ADR-013 §2.1), so it needs no extra code.
+- The weather guard on phone calendars (W-3) comes with Weather R1.
 
 ## Later (separate ADRs)
 

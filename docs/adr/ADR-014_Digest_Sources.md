@@ -35,7 +35,7 @@ Zone 4 of Today shows a digest: at most two local headlines and the current weat
 
 ## 4. Decision (Nick, 2026-11-29)
 
-Option A, owner-listed feeds. Nick's research (2026-11-29) found two sources with native feeds and two that publish only on YouTube. Starting sources, seeded by the install script and editable in Settings → Digest:
+Option A, owner-listed feeds. Nick's research (2026-11-29) found two sources with native feeds and two that publish only on YouTube. Starting sources, offered in Settings → Digest and editable there:
 
 | Source | Platform | Feed used | Notes |
 | :-- | :-- | :-- | :-- |
@@ -60,6 +60,12 @@ At most **one item per source** in the two headlines, newest first, so a run of 
 ### 4.3 Verification
 
 The build environment cannot reach these hosts, so every URL above is unverified. On first run the mini PC fetches each source and Settings → Digest shows *working* / *no feed found* / *failing*. Any source still not *working* at the R2 S3 device check (D10) is recorded there and replaced or removed.
+
+### 4.4 Build notes (Refresh R2 S3, 2026-11-30)
+
+- `digest_sources` (owner-only, server-side) holds each source's name, kind, what the owner typed, the resolved feed URL, status and last error. `core_glances` gains `link` (https only).
+- `digest.pb.js`: cron every 30 minutes, run only 07:00–22:00 mini PC local time; `POST /api/sa/digest/refresh` (once a minute per owner) and `POST /api/sa/digest/starters`.
+- Each headline is its own glance (`news/headline_1`, `news/headline_2`: source as title, headline as detail, link), or `news/news_none` ("No new local news"). Today shows them as **Local news** above the dock; a tap opens the story in the browser.
 
 ## 5. Consequences
 

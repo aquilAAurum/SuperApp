@@ -23,6 +23,12 @@
   type View = 'loading' | 'setup' | 'home' | 'week' | 'apps' | 'app' | 'diagnostics' | 'settings' | 'sync' | 'permissions';
   let view = $state<View>('loading');
   let selectedDay = $state(ymd(new Date()));
+  // Phone calendars (ADR-013 #2): read around the day being viewed, and every 5 minutes.
+  $effect(() => {
+    void shell.calendars.load(selectedDay);
+    const t = setInterval(() => void shell.calendars.load(selectedDay), 5 * 60_000);
+    return () => clearInterval(t);
+  });
   let adding = $state(false);
   const tabbed = $derived(view === 'home' || view === 'week' || view === 'apps' || view === 'settings');
   let activeApp = $state<string | null>(null);
@@ -99,7 +105,12 @@
         else if (view !== 'home') goHome();
       })
       .then((f) => (offBack = f));
-    void shell.broker.onResume(() => void shell.refreshReachability()).then((f) => (offResume = f));
+    void shell.broker
+      .onResume(() => {
+        void shell.refreshReachability();
+        void shell.calendars.load(selectedDay);
+      })
+      .then((f) => (offResume = f));
     shell
       .boot()
       .then((v) => (view = v))
