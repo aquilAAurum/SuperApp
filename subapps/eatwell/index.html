@@ -188,6 +188,24 @@
       .grocery-check .box { width: 24px; height: 24px; flex: none; border-radius: 6px; border: 2px solid var(--muted); display: grid; place-content: center; font-size: 0.875rem; font-weight: 700; }
       .grocery.done .box { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
       .grocery.done .grocery-name { text-decoration: line-through; color: var(--muted); }
+      .chip.warn { color: var(--over); background: transparent; border: 1px solid var(--over); }
+      .avoid-note { font-size: 0.875rem; padding: 8px 12px; border-radius: 12px; border-left: 4px solid var(--over); background: var(--surface-2); }
+      fieldset.avoid { border: 0; padding: 0; margin: 0; display: grid; gap: 10px; }
+      fieldset.avoid legend { font-weight: 600; padding: 0; margin-bottom: 4px; }
+      .avoid-cat { font-size: 0.8125rem; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+      .avoid-opts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+      .avoid-opt { display: inline-flex; align-items: center; gap: 6px; min-height: 40px; padding: 0 12px; border-radius: 999px; background: var(--surface-2); font-weight: 500; font-size: 0.9375rem; }
+      .avoid-opt input { width: 18px; height: 18px; }
+      .scale-label { font-weight: 600; font-size: 0.9375rem; }
+      .scale, .bristol { display: grid; gap: 4px; }
+      .scale { grid-template-columns: repeat(11, 1fr); }
+      .bristol { grid-template-columns: repeat(7, 1fr); }
+      .scale-btn { min-height: 44px; padding: 0; border-radius: 8px; background: var(--surface-2); border-color: transparent; font-weight: 600; font-variant-numeric: tabular-nums; }
+      .scale-btn.on { background: var(--accent); color: var(--accent-text); }
+      .scale-btn.on.mid { background: #a16207; color: #fff; }
+      .scale-btn.on.bad { background: var(--danger); color: #fff; }
+      :root[data-theme='dark'] .scale-btn.on.bad { color: #3b0907; }
+      .suspects li + li { margin-top: 8px; }
       #nav { flex: none; }
       .tabs { display: flex; height: var(--nav-h); background: var(--surface); border-top: 1px solid var(--border); padding-bottom: env(safe-area-inset-bottom, 0px); }
       .tab { flex: 1; display: grid; place-content: center; justify-items: center; gap: 2px; border: 0; border-radius: 0; background: transparent; color: var(--muted); font-size: 0.75rem; font-weight: 600; min-height: var(--nav-h); }
