@@ -15,6 +15,10 @@ import {
   reachTargets,
   launchUrl,
   identityFor,
+  parseNewRoute,
+  entityWithEmail,
+  newContactWrites,
+  type NewContactPrefill,
   openerApp,
   fromReminder,
   TOUCH_FOR,
@@ -68,7 +72,7 @@ const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as 
 
 // ------------------------------------------------------------------ state
 type CardMode = 'edit' | 'log' | 'departments';
-type View = { name: 'today' } | { name: 'people' } | { name: 'settings' } | { name: 'card'; id: string; mode?: CardMode };
+type View = { name: 'today' } | { name: 'people' } | { name: 'settings' } | { name: 'new'; prefill: NewContactPrefill } | { name: 'card'; id: string; mode?: CardMode };
 /** Touch kind to preselect in the log form (set after launching a call, message or email). */
 let logKind: string | null = null;
 let model: Model | null = null;
@@ -116,6 +120,17 @@ function entityForRoute(route: string): string | null {
   return null;
 }
 function openRoute(route: string): boolean {
+  // 0.4.3: `/new?name=…&email=…` from Supra's calendar event sheet; an existing email opens that card.
+  const prefill = parseNewRoute(route);
+  if (prefill && model) {
+    history.length = 0;
+    history.push({ name: 'today' });
+    const existing = entityWithEmail(model, prefill.email);
+    view = existing ? { name: 'card', id: existing } : { name: 'new', prefill };
+    render(true);
+    if (existing) toast(`${model.entities.get(existing)?.title ?? 'This person'} is already in Contacts.`);
+    return true;
+  }
   const id = entityForRoute(route);
   if (!id) return false;
   history.length = 0;
@@ -762,6 +777,8 @@ function applyLocal(change: {
   interaction?: Record<string, unknown>;
   person?: { id: string; patch: Record<string, unknown> };
   newPerson?: Record<string, unknown>;
+  newEntity?: Record<string, unknown>;
+  newPoint?: Record<string, unknown>;
   deletePerson?: string;
   entity?: { id: string; patch: Record<string, unknown> };
   org?: { id: string; patch: Record<string, unknown> };
@@ -772,7 +789,9 @@ function applyLocal(change: {
   if (!lastRaw) return;
   const raw: Raw = { ...lastRaw };
   if (change.interaction) raw.interactions = [...raw.interactions, change.interaction as unknown as Raw['interactions'][number]];
+  if (change.newEntity) raw.entities = [...raw.entities, change.newEntity as unknown as Raw['entities'][number]];
   if (change.newPerson) raw.people = [...raw.people, change.newPerson as unknown as Raw['people'][number]];
+  if (change.newPoint) raw.points = [...raw.points, change.newPoint as unknown as Raw['points'][number]];
   if (change.newIdentity) raw.identities = [...(raw.identities ?? []), change.newIdentity as unknown as Raw['identities'][number]];
   if (change.deleteIdentity) raw.identities = (raw.identities ?? []).filter((x) => x.id !== change.deleteIdentity);
   if (change.deletePerson) raw.people = raw.people.filter((x) => x.id !== change.deletePerson);
@@ -873,6 +892,30 @@ async function launch(m: Model, id: string, t: ReachTarget, identity: Identity |
 // which From to set (D10 2026-11-29). 0.4.0's web openers are read as the apps.
 const OPENERS: [Identity['opener'], string][] = [['gmail_app', 'Gmail app'], ['outlook_app', 'Outlook app'], ['mailto', 'Default mail app']];
 const openerLabel = (o: Identity['opener']) => ({ gmail: 'Gmail app', outlook: 'Outlook app', default: 'Default mail app' })[openerApp(o)];
+/** New contact, prefilled from a calendar attendee (0.4.3). Saves an entity, a person and the email. */
+function renderNew(prefill: NewContactPrefill): Node[] {
+  const name = h('input', { name: 'name', maxLength: 200, autocomplete: 'off', value: prefill.name });
+  const email = h('input', { name: 'email', type: 'email', maxLength: 254, autocomplete: 'off', value: prefill.email });
+  const form = h('form', { class: 'c-form', 'data-testid': 'new-form', 'aria-label': 'New contact' },
+    field('n-name', 'Name', name), field('n-email', 'Email (optional)', email),
+    h('div', { class: 'c-actions' }, h('button', { type: 'submit', class: 'c-primary' }, 'Save'), h('button', { type: 'button', onclick: () => back() }, 'Cancel')));
+  form.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    const w = newContactWrites(name.value, email.value);
+    if (!w.ok) return toast(w.error, 'error');
+    let entityId = '';
+    void write(form, async () => {
+      const ent = (await sa.data.create<Record<string, unknown>>(COLLECTIONS.entities, w.entity)).record;
+      entityId = String(ent.id);
+      const person = (await sa.data.create<Record<string, unknown>>(COLLECTIONS.people, w.person(entityId))).record;
+      const point = w.point ? (await sa.data.create<Record<string, unknown>>(COLLECTIONS.points, w.point(entityId))).record : null;
+      applyLocal({ newEntity: ent, newPerson: person, ...(point ? { newPoint: point } : {}) });
+    }, 'Contact added.').then((ok) => ok && go({ name: 'card', id: entityId }, false));
+  });
+  queueMicrotask(() => name.focus());
+  return [heading('New contact'), form];
+}
+
 function renderSettings(m: Model): Node[] {
   const out: Node[] = [heading('Settings'), h('h3', { text: 'Sending accounts' }),
     h('p', { class: 'c-sub', text: 'Choose which account an email comes from on each card. Addresses stay in your Supra data, never in the app or the repo.' })];
@@ -915,7 +958,7 @@ function render(moveFocus: boolean): void {
   const main = $('main');
   const tabs = document.querySelectorAll<HTMLButtonElement>('#tabs button[data-view]');
   tabs.forEach((t) => (t.dataset.view === view.name ? t.setAttribute('aria-current', 'page') : t.removeAttribute('aria-current')));
-  const nodes = view.name === 'today' ? renderToday(model) : view.name === 'people' ? renderPeople(model, moveFocus) : view.name === 'settings' ? renderSettings(model) : renderCard(model, view.id, view.mode);
+  const nodes = view.name === 'today' ? renderToday(model) : view.name === 'people' ? renderPeople(model, moveFocus) : view.name === 'settings' ? renderSettings(model) : view.name === 'new' ? renderNew(view.prefill) : renderCard(model, view.id, view.mode);
   main.replaceChildren(...nodes);
   main.dataset.view = view.name;
   syncBack();

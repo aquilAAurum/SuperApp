@@ -17,7 +17,7 @@ import { fileToBase64, pickWithInput } from './files/picker.ts';
 import { cleanShare, shareTargets, type SharedItem } from './files/rules.ts';
 import { isLauncherApp } from './host/deprecated.ts';
 import { DEFAULT_QUIET_HOURS, deliveryTime, validQuietHours, type QuietHours } from './notify/policy.ts';
-import { routeOfLink, ymd } from './today/agenda.ts';
+import { routeOfLink, ymd, type AgendaItem } from './today/agenda.ts';
 import type { CorePerson, TouchKind } from './today/people.ts';
 import type { Person } from './today/grammar.ts';
 
@@ -111,6 +111,8 @@ export class Shell {
   readonly pendingShare: Writable<SharedItem | null> = writable(null);
   /** Today's contact sheet (ADR-012 #3, #4): which person it is open for, if any. */
   readonly contactSheet: Writable<ContactSheet | null> = writable(null);
+  /** The phone-calendar event whose sheet is open (R3 S1.1). */
+  readonly eventSheet: Writable<AgendaItem | null> = writable(null);
   private shareQueue = new Map<string, SharedItem>();
   /** ADR-015 #3 (Settings → Notifications). */
   readonly quietHours: Writable<QuietHours> = writable(DEFAULT_QUIET_HOURS);
@@ -691,7 +693,9 @@ export class Shell {
     try {
       if (this.state.get().reachability.state !== 'online') throw new Error('offline');
       const rs = await this.server.listSince('core_people', null);
-      const list = rs.filter((r) => !r.deleted && typeof r.displayName === 'string').map((r) => ({ id: r.id, displayName: String(r.displayName) }));
+      const list = rs
+        .filter((r) => !r.deleted && typeof r.displayName === 'string')
+        .map((r) => ({ id: r.id, displayName: String(r.displayName), emails: (Array.isArray(r.emails) ? (r.emails as { address?: unknown }[]) : []).map((e) => String(e?.address ?? '').toLowerCase()).filter(Boolean) }));
       this.quickAddPeopleCache = { at: Date.now(), list };
       return list;
     } catch {

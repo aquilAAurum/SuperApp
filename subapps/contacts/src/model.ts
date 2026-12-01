@@ -1006,3 +1006,46 @@ export function identityFor(m: Model, entityId: string): Identity | null {
   const pref = m.personByEntity.get(entityId)?.preferred_identity;
   return m.identities.find((i) => i.id === pref) ?? m.identities[0] ?? null;
 }
+
+// ------------------------------------------------------------------ new contact from Supra (0.4.3)
+// Supra's calendar event sheet offers "Add to Contacts" for an attendee who is not a contact yet; it
+// opens route `/new?name=…&email=…`, which prefills this form. Nothing is saved until Save.
+
+export interface NewContactPrefill {
+  name: string;
+  email: string;
+}
+
+const EMAIL_OK = /^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]+$/;
+
+/** `/new?name=…&email=…` → the prefill, or null for any other route. Values are trimmed and capped. */
+export function parseNewRoute(route: string): NewContactPrefill | null {
+  const m = /^\/new(?:\?(.*))?$/.exec(route);
+  if (!m) return null;
+  const q = new URLSearchParams(m[1] ?? '');
+  const email = (q.get('email') ?? '').trim().toLowerCase().slice(0, 254);
+  return { name: (q.get('name') ?? '').trim().slice(0, 200), email: EMAIL_OK.test(email) ? email : '' };
+}
+
+/** The entity id of whoever already has this email address, so a second "Add" opens their card instead. */
+export function entityWithEmail(m: Model, email: string): string | null {
+  const e = email.trim().toLowerCase();
+  if (!e) return null;
+  for (const [entity, pts] of m.points) if (pts.some((p) => p.channel === 'email' && (p.value_norm || p.value).toLowerCase() === e)) return entity;
+  return null;
+}
+
+/** Records for a new person: entity, person and (when given) a primary email contact point. */
+export function newContactWrites(name: string, email: string): { ok: false; error: string } | { ok: true; entity: Record<string, unknown>; person: (entityId: string) => Record<string, unknown>; point: ((entityId: string) => Record<string, unknown>) | null } {
+  const title = name.trim().replace(/\s+/g, ' ').slice(0, 200);
+  if (!title) return { ok: false, error: 'Enter a name.' };
+  const e = email.trim().toLowerCase();
+  if (e && !EMAIL_OK.test(e)) return { ok: false, error: 'That email address does not look right.' };
+  return {
+    ok: true,
+    entity: { kind: 'person', kind_source: 'default', title, title_key: title.toLowerCase() },
+    person: (entityId) => ({ entity: entityId, display_name: title }),
+    point: e ? (entityId) => ({ entity: entityId, channel: 'email', value: e, value_norm: e, is_primary: true, is_valid: true, source: 'contacts-app' }) : null,
+  };
+}
+

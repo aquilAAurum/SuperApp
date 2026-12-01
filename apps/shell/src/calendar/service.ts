@@ -8,7 +8,7 @@ import type { Logger } from '../core/logger.ts';
 import type { CalendarPort } from '../native/CapabilityBroker.ts';
 import { ymd, type AgendaItem } from '../today/agenda.ts';
 import { writable, type Writable } from '../ui/store.ts';
-import { DEFAULT_CALENDAR_SETTINGS, PREF_CALENDARS, eventRef, rangeAround, shownCalendars, toAgendaItems, validSettings, type CalendarChoice, type CalendarSettings, type DeviceCalendar } from './device.ts';
+import { DEFAULT_CALENDAR_SETTINGS, MAX_EVENT_CHOICES, PREF_CALENDARS, eventRef, rangeAround, shownCalendars, toAgendaItems, validSettings, type Attendee, type CalendarChoice, type CalendarSettings, type DeviceCalendar } from './device.ts';
 
 export type CalendarState = 'unavailable' | 'off' | 'on' | 'denied';
 
@@ -25,6 +25,8 @@ export class CalendarService {
   readonly state: Writable<CalendarState> = writable('off');
   readonly settings: Writable<CalendarSettings> = writable(DEFAULT_CALENDAR_SETTINGS);
   readonly calendars: Writable<DeviceCalendar[]> = writable([]);
+  /** Event colours seen per calendar in the loaded range (for Settings → Calendars → by colour). */
+  readonly colorsSeen: Writable<Record<string, number[]>> = writable({});
   private lastDay: string | null = null;
   private inited: Promise<void> | null = null;
 
@@ -92,12 +94,47 @@ export class CalendarService {
     try {
       const r = rangeAround(day);
       const events = await this.deps.port.events(r.from, r.to, shown.map((c) => c.id));
+      const seen: Record<string, Set<number>> = {};
+      for (const e of events) if (typeof e.color === 'number') (seen[e.calendarId] ??= new Set()).add(e.color);
+      this.colorsSeen.set(Object.fromEntries(Object.entries(seen).map(([k, v]) => [k, [...v].slice(0, 12)])));
       const items = toAgendaItems(events, this.settings.get());
       this.deps.onItems(items);
       this.deps.logger.info('calendar.loaded', { calendars: shown.length, events: items.length });
     } catch (err) {
       this.deps.logger.warn('calendar.load_failed', { error: (err as Error).message.slice(0, 120) });
       if (!(await this.deps.port.granted().catch(() => false))) this.state.set('denied');
+    }
+  }
+
+  /** Category for one event colour in one calendar (`null` = same as the calendar). */
+  async setColorChoice(calendarId: string, color: number, choice: CalendarChoice | null): Promise<void> {
+    const s = this.settings.get();
+    const forCal = { ...(s.colors[calendarId] ?? {}) };
+    if (choice) forCal[String(color)] = choice;
+    else delete forCal[String(color)];
+    await this.save({ ...s, colors: { ...s.colors, [calendarId]: forCal } });
+    await this.load(this.lastDay ?? this.today());
+  }
+
+  /** Category for one event (`null` = back to its colour / calendar rule). */
+  async setEventChoice(eventId: string, choice: CalendarChoice | null): Promise<void> {
+    const s = this.settings.get();
+    const events = { ...s.events };
+    delete events[eventId];
+    if (choice) events[eventId] = choice;
+    const kept = Object.entries(events).slice(-MAX_EVENT_CHOICES);
+    await this.save({ ...s, events: Object.fromEntries(kept) });
+    await this.load(this.lastDay ?? this.today());
+  }
+
+  /** Who is invited (read when the event sheet opens; never stored or logged). */
+  async attendees(item: AgendaItem): Promise<Attendee[]> {
+    const ref = eventRef(item);
+    if (!ref) return [];
+    try {
+      return (await this.deps.port.attendees(ref.eventId)).filter((a) => a.name || a.email);
+    } catch {
+      return [];
     }
   }
 

@@ -12,6 +12,8 @@ import { addDays, ymd, type AgendaCategory, type AgendaKind } from './agenda.ts'
 export interface Person {
   id: string;
   displayName: string;
+  /** Lower-cased email addresses (calendar attendees are matched on these). */
+  emails?: string[];
 }
 
 export interface Parsed {

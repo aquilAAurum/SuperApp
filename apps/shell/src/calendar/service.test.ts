@@ -23,6 +23,7 @@ function setup(opts: { available?: boolean; grant?: boolean; stored?: string } =
       asked.push(ids);
       return events.filter((e) => ids.includes(e.calendarId));
     },
+    attendees: async () => [{ name: 'Ava Torres', email: 'ava@northwind.example', status: 1, organizer: true }, { name: '', email: '', status: 0, organizer: false }],
     open: async (id) => {
       opened.push(id);
       return true;
@@ -44,11 +45,22 @@ describe('CalendarService (ADR-013 #2)', () => {
     expect(t.items()).toEqual([]);
     expect(await t.svc.enable()).toBe('on');
     expect(t.items().map((i) => i.title)).toEqual(['Dentist', 'Soccer']); // declined one left out
-    expect(JSON.parse(t.prefs.get(PREF_CALENDARS)!)).toEqual({ enabled: true, map: {} });
+    expect(JSON.parse(t.prefs.get(PREF_CALENDARS)!)).toEqual({ enabled: true, map: {}, colors: {}, events: {} });
     await t.svc.setChoice('4', 'kid1');
     await t.svc.setChoice('3', 'hidden');
     expect(t.items().map((i) => [i.title, i.category])).toEqual([['Soccer', 'kid1']]);
     expect(t.asked.at(-1)).toEqual(['4']);
+  });
+
+  it('colour and single-event choices re-categorise events; attendees are read on demand', async () => {
+    const t = setup();
+    await t.svc.enable();
+    const soccer = t.items().find((i) => i.title === 'Soccer')!;
+    await t.svc.setEventChoice('2', 'kid2');
+    expect(t.items().find((i) => i.title === 'Soccer')!.category).toBe('kid2');
+    await t.svc.setEventChoice('2', null);
+    expect(t.items().find((i) => i.title === 'Soccer')!.category).toBe('you');
+    expect(await t.svc.attendees(soccer)).toEqual([{ name: 'Ava Torres', email: 'ava@northwind.example', status: 1, organizer: true }]);
   });
 
   it('logs counts only, never titles', async () => {

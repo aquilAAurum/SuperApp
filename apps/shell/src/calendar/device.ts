@@ -25,6 +25,16 @@ export interface DeviceEvent {
   selfStatus?: number;
   /** CalendarContract.Events.STATUS: 0 tentative, 1 confirmed, 2 cancelled. */
   status?: number;
+  /** DISPLAY_COLOR: the event's own colour, else its calendar's (ARGB int). */
+  color?: number;
+}
+
+export interface Attendee {
+  name: string;
+  email: string;
+  /** CalendarContract.Attendees: 0 none, 1 accepted, 2 declined, 3 invited, 4 tentative. */
+  status: number;
+  organizer: boolean;
 }
 
 export type CalendarChoice = AgendaCategory | 'hidden';
@@ -33,9 +43,17 @@ export interface CalendarSettings {
   enabled: boolean;
   /** Per calendar: the category its events get, or hidden. Unlisted calendars show as `you`. */
   map: Record<string, CalendarChoice>;
+  /**
+   * Per calendar, per event colour (Nick, 2026-12-01: a shared calendar colour-coded by whose
+   * event it is). Overrides the calendar's choice for events of that colour.
+   */
+  colors: Record<string, Record<string, CalendarChoice>>;
+  /** Per event (eventId): overrides everything else. Kept to the most recent MAX_EVENT_CHOICES. */
+  events: Record<string, CalendarChoice>;
 }
 
-export const DEFAULT_CALENDAR_SETTINGS: CalendarSettings = { enabled: false, map: {} };
+export const MAX_EVENT_CHOICES = 300;
+export const DEFAULT_CALENDAR_SETTINGS: CalendarSettings = { enabled: false, map: {}, colors: {}, events: {} };
 export const PREF_CALENDARS = 'calendars.v1';
 export const CALENDAR_SOURCE = 'calendar';
 
@@ -45,12 +63,30 @@ const CANCELLED = 2;
 const MAX_ALL_DAY_SPAN = 14;
 const CHOICES = new Set<CalendarChoice>(['you', 'partner', 'kid1', 'kid2', 'family', 'fyi', 'hidden']);
 
+const ID = /^\d{1,19}$/;
+const COLOR = /^-?\d{1,10}$/;
+
+function choices(raw: unknown, key: RegExp): Record<string, CalendarChoice> {
+  const out: Record<string, CalendarChoice> = {};
+  if (raw && typeof raw === 'object') for (const [k, v] of Object.entries(raw)) if (key.test(k) && CHOICES.has(v as CalendarChoice)) out[k] = v as CalendarChoice;
+  return out;
+}
+
 export function validSettings(raw: unknown): CalendarSettings {
   const r = (raw ?? {}) as Partial<CalendarSettings>;
-  const map: Record<string, CalendarChoice> = {};
-  for (const [k, v] of Object.entries(r.map ?? {})) if (/^\d{1,12}$/.test(k) && CHOICES.has(v as CalendarChoice)) map[k] = v as CalendarChoice;
-  return { enabled: r.enabled === true, map };
+  const colors: Record<string, Record<string, CalendarChoice>> = {};
+  if (r.colors && typeof r.colors === 'object') for (const [cal, m] of Object.entries(r.colors)) if (ID.test(cal)) colors[cal] = choices(m, COLOR);
+  const events = Object.entries(choices(r.events, ID)).slice(-MAX_EVENT_CHOICES);
+  return { enabled: r.enabled === true, map: choices(r.map, ID), colors, events: Object.fromEntries(events) };
 }
+
+/** The category for one event: its own choice, else its colour's within its calendar, else the calendar's. */
+export function choiceFor(e: Pick<DeviceEvent, 'eventId' | 'calendarId' | 'color'>, s: CalendarSettings): CalendarChoice {
+  return s.events?.[e.eventId] ?? (e.color !== undefined ? s.colors?.[e.calendarId]?.[String(e.color)] : undefined) ?? s.map?.[e.calendarId] ?? 'you';
+}
+
+/** `#rrggbb` for an Android ARGB int. */
+export const hexColor = (argb: number) => `#${((argb >>> 0) & 0xffffff).toString(16).padStart(6, '0')}`;
 
 export const shownCalendars = (cals: readonly DeviceCalendar[], s: CalendarSettings) => cals.filter((c) => (s.map[c.id] ?? 'you') !== 'hidden');
 
@@ -69,7 +105,7 @@ const utcDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 export function toAgendaItems(events: readonly DeviceEvent[], s: CalendarSettings): AgendaItem[] {
   const out: AgendaItem[] = [];
   for (const e of events) {
-    const choice = s.map[e.calendarId] ?? 'you';
+    const choice = choiceFor(e, s);
     if (choice === 'hidden' || e.selfStatus === DECLINED || e.status === CANCELLED) continue;
     const fyi = e.selfStatus === TENTATIVE || e.status === 0 || choice === 'fyi';
     const base = {
@@ -79,7 +115,7 @@ export function toAgendaItems(events: readonly DeviceEvent[], s: CalendarSetting
       status: 'open' as const,
       category: choice,
       commitment: fyi ? ('fyi' as const) : ('hard' as const),
-      notes: `${e.eventId}:${e.begin}`,
+      notes: `${e.eventId}:${e.begin}:${e.calendarId}:${e.color ?? ''}`,
     };
     if (e.allDay) {
       const first = utcDay(e.begin);
@@ -102,9 +138,9 @@ export function rangeAround(day: string): { from: number; to: number; key: strin
   return { from, to, key: day };
 }
 
-/** `cal-…` items carry `eventId:begin` in notes so a tap can open the event in the calendar app. */
-export function eventRef(item: AgendaItem): { eventId: string; begin: number } | null {
+/** Calendar items carry `eventId:begin:calendarId:color` in notes (never shown) for the event sheet. */
+export function eventRef(item: AgendaItem): { eventId: string; begin: number; calendarId: string; color: number | null } | null {
   if (item.source_app !== CALENDAR_SOURCE) return null;
-  const m = /^(\d{1,19}):(\d{1,15})$/.exec(item.notes ?? '');
-  return m ? { eventId: m[1]!, begin: Number(m[2]) } : null;
+  const m = /^(\d{1,19}):(\d{1,15})(?::(\d{1,19}):(-?\d{1,10})?)?$/.exec(item.notes ?? '');
+  return m ? { eventId: m[1]!, begin: Number(m[2]), calendarId: m[3] ?? '', color: m[4] ? Number(m[4]) : null } : null;
 }

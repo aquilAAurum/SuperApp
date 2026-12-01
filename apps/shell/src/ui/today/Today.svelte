@@ -177,7 +177,7 @@
 
   function activate(i: AgendaItem) {
     if (i.source_app === 'calendar') {
-      void shell.calendars.open(i).then((ok) => !ok && showToast('Could not open the calendar app.', 'error'));
+      shell.eventSheet.set(i); // R3 S1.1: whose event, who's invited, open in Calendar
       return;
     }
     const app = appOfLink(i.deep_link) ?? (i.source_app !== 'shell' ? i.source_app : null);

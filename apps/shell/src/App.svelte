@@ -13,6 +13,7 @@
   import Permissions from './ui/Permissions.svelte';
   import ShareTarget from './ui/ShareTarget.svelte';
   import ContactSheet from './ui/today/ContactSheet.svelte';
+  import EventSheet from './ui/today/EventSheet.svelte';
   import Toasts from './ui/Toasts.svelte';
   import ConsentSheet from './ui/ConsentSheet.svelte';
   import { showToast } from './ui/store.ts';
@@ -53,6 +54,8 @@
   const pendingShare = shell.pendingShare;
   // svelte-ignore state_referenced_locally
   const contactSheet = shell.contactSheet;
+  // svelte-ignore state_referenced_locally
+  const eventSheet = shell.eventSheet;
 
   $effect(() => {
     const t = $shellState.theme;
@@ -104,6 +107,7 @@
         if (shell.consent.get()) shell.decideConsent('dismiss');
         else if (shell.pendingShare.get()) shell.dismissShare();
         else if (shell.contactSheet.get()) shell.contactSheet.set(null);
+        else if (shell.eventSheet.get()) shell.eventSheet.set(null);
         else if (adding) adding = false;
         else if (view === 'app' && activeApp && shell.backToApp(activeApp)) return; // the app goes back one of its own screens
         else if (view !== 'home') goHome();
@@ -188,6 +192,11 @@
           void open('contacts', `/person/${id}`);
         }}
       />
+    {/key}
+  {/if}
+  {#if $eventSheet}
+    {#key $eventSheet.id}
+      <EventSheet {shell} item={$eventSheet} onOpenApp={(appId, route) => void open(appId, route)} />
     {/key}
   {/if}
   {#if $pendingShare}
