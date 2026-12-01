@@ -153,7 +153,12 @@
     return { text: value === null ? g.title : `${value.toLocaleString()}${g.unit ? ` ${g.unit}` : ''}`, alert: false, testid: `glance-${g.app_id}-${g.key}`, progress: glanceProgress(g), detail: g.detail };
   }
   // Glances from apps that are not installed here (e.g. Weather, News published by the server) still get a tile.
-  const orphanGlances = $derived($glances.filter((g) => !apps.some((a) => a.status.appId === g.app_id)));
+  const orphanGlances = $derived($glances.filter((g) => g.app_id !== 'news' && !apps.some((a) => a.status.appId === g.app_id)));
+  // Local news (ADR-014): headline glances from the mini PC; links open in the browser (T-44).
+  const news = $derived($glances.filter((g) => g.app_id === 'news').sort((a, b) => a.key.localeCompare(b.key)));
+  async function openHeadline(g: Glance) {
+    if (!g.link || !(await shell.handOff(g.link))) showToast('Could not open that story.', 'error');
+  }
 
   /** A reach-out opens the contact sheet (log touch, message) instead of the Contacts app (ADR-012 #3). */
   function reach(e: ReachEntry) {
@@ -409,6 +414,27 @@
       {/if}
     </ol>
   </section>
+
+  <!-- Zone 4a: Local news digest (ADR-014) -->
+  {#if plan.isToday && news.length}
+    <section class="zone" aria-labelledby="news-h" data-testid="news">
+      <div class="zhead"><h2 id="news-h">Local news</h2></div>
+      <ul class="rows">
+        {#each news as g (g.id)}
+          <li class="headline">
+            {#if g.link}
+              <button type="button" class="hl" onclick={() => openHeadline(g)}>
+                <span class="hsrc">{g.title}</span>
+                <span class="htext">{g.detail}</span>
+              </button>
+            {:else}
+              <p class="clear">{g.detail}</p>
+            {/if}
+          </li>
+        {/each}
+      </ul>
+    </section>
+  {/if}
 
   <!-- Zone 4: Apps dock with live metrics -->
   <section class="zone" aria-labelledby="apps-heading">
@@ -859,6 +885,35 @@
   .timeline {
     display: flex;
     flex-direction: column;
+  }
+  /* Local news headlines (ADR-014). */
+  .headline {
+    border-bottom: 1px solid var(--color-border);
+  }
+  .hl {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    padding: var(--space-2) var(--space-3);
+    border: 0;
+    border-radius: 0;
+    background: none;
+    text-align: left;
+  }
+  .hsrc {
+    font-size: var(--font-size-sm);
+    color: var(--color-domain-news);
+    font-weight: var(--weight-semibold);
+  }
+  .htext {
+    color: var(--color-text);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
   }
   /* Suggested blocks (ADR-012 #5): dashed, so they read as not yet on the agenda. */
   .suggest {

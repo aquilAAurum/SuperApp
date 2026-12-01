@@ -80,6 +80,10 @@ Each device has its own secret topic. Keep the address private: anyone on your t
 - Logs are in `C:\superapp\ntfy\logs\ntfy.log`.
 - PocketBase logs `notify.pushed` with device and sent counts, never the message text.
 
+### 1.4 News digest (ADR-014)
+
+Nothing to install: `deploy-server.ps1` adds the `digest_sources` migration and the digest hook. On the phone, **Settings → Digest → Add the Milford starter list**, then **Refresh now**. Each source shows *Working*, *No feed found* or *Failing* with the last error. The mini PC refreshes every 30 minutes from 07:00 to 22:00; PocketBase logs `digest.refreshed` with counts only. If a source keeps failing (Gannett often blocks feed readers), remove it or add another outlet's feed or YouTube channel.
+
 ## 2. Phone
 
 1. Download the APK from the GitHub Release (or the CI `superapp-debug-apk` artifact) and install it (`adb install` or the Android installer).

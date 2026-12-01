@@ -228,6 +228,28 @@ export class ServerClient {
     return this.client().send('/api/sa/contacts/touch', { method: 'POST', body: t });
   }
 
+  // --- News digest (ADR-014): the owner's sources live on the server; the mini PC fetches them.
+  async digestSources(): Promise<DigestSource[]> {
+    return (await this.client().collection('digest_sources').getFullList({ sort: 'sort,created' })) as unknown as DigestSource[];
+  }
+
+  async addDigestSource(s: { name: string; kind: 'feed' | 'youtube'; input: string; sort: number }): Promise<DigestSource> {
+    const owner = this.client().authStore.record?.id ?? '';
+    return (await this.client().collection('digest_sources').create({ ...s, owner, status: 'pending' })) as unknown as DigestSource;
+  }
+
+  async removeDigestSource(id: string): Promise<void> {
+    await this.client().collection('digest_sources').delete(id);
+  }
+
+  async digestStarters(): Promise<{ added: number }> {
+    return this.client().send('/api/sa/digest/starters', { method: 'POST' });
+  }
+
+  async digestRefresh(): Promise<{ sources: number; working: number }> {
+    return this.client().send('/api/sa/digest/refresh', { method: 'POST' });
+  }
+
   /** Asks the server to push a test notification to every device of this user. */
   async sendTestPush(): Promise<{ devices: number; sent: number; error?: string; limited?: boolean }> {
     return this.client().send('/api/sa/notify/test', { method: 'POST' });
@@ -352,4 +374,17 @@ export class ServerClient {
     const unsub = await this.client().collection(collection).subscribe('*', (e) => onRecord(e.record as unknown as SyncRecord));
     return unsub;
   }
+}
+
+export interface DigestSource {
+  id: string;
+  name: string;
+  kind: 'feed' | 'youtube';
+  input: string;
+  feed_url?: string;
+  status?: 'pending' | 'working' | 'no_feed' | 'failing' | '';
+  last_error?: string;
+  last_checked?: string;
+  items?: number;
+  sort?: number;
 }

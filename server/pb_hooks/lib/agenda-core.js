@@ -350,7 +350,13 @@ function rebuildLogged(app, hash, reason) {
   return counts;
 }
 
+/** Upsert (or soft-delete, when `want` is null) one projected glance, including its https link. */
+function upsertGlance(app, hash, owner, key, want) {
+  upsert(app, "core_glances", projectedId(hash, owner, key), owner, want, GLANCE_FIELDS.concat(["link"]));
+}
+
 module.exports = {
+  upsertGlance: upsertGlance,
   ymd: ymd,
   parseYmd: parseYmd,
   nextOccurrence: nextOccurrence,
