@@ -19,6 +19,7 @@ import { isLauncherApp } from './host/deprecated.ts';
 import { DEFAULT_QUIET_HOURS, deliveryTime, validQuietHours, type QuietHours } from './notify/policy.ts';
 import { routeOfLink, ymd } from './today/agenda.ts';
 import type { CorePerson, TouchKind } from './today/people.ts';
+import type { Person } from './today/grammar.ts';
 
 import { EXTERNAL_APPS, parseLaunchTarget, type ExternalApp } from './launcher/external.ts';
 import { SubappLifecycle, type AppStatus } from './host/lifecycle.ts';
@@ -609,6 +610,29 @@ export class Shell {
     const ok = await this.broker.launch(t);
     log.info('launcher.opened', { appId: 'shell', kind: 'package', target: t.app.id, launched: ok });
     return ok;
+  }
+
+  private quickAddPeopleCache: { at: number; list: Person[] } | null = null;
+
+  /**
+   * Names quick add can link ("call Ava"): core_people from the server, kept in memory for 10
+   * minutes and never stored. Offline, the people already on Today's reach-outs.
+   */
+  async quickAddPeople(): Promise<Person[]> {
+    const c = this.quickAddPeopleCache;
+    if (c && Date.now() - c.at < 10 * 60_000) return c.list;
+    try {
+      if (this.state.get().reachability.state !== 'online') throw new Error('offline');
+      const rs = await this.server.listSince('core_people', null);
+      const list = rs.filter((r) => !r.deleted && typeof r.displayName === 'string').map((r) => ({ id: r.id, displayName: String(r.displayName) }));
+      this.quickAddPeopleCache = { at: Date.now(), list };
+      return list;
+    } catch {
+      return this.today.items
+        .get()
+        .filter((i) => i.person && i.title.startsWith('Reach out to '))
+        .map((i) => ({ id: i.person!, displayName: i.title.slice('Reach out to '.length) }));
+    }
   }
 
   /** Today's contact sheet: the core_people twin (local mirror first, then the server). */

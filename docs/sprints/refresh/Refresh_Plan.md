@@ -32,8 +32,16 @@ Three slices, each a PR with an APK:
 | Slice | Items | Ref | State |
 | :-- | :-- | :-- | :-- |
 | **S1** | Contact sheet from People to reach: **Message** hand-off on the preferred channel (Text, Call, WhatsApp, Signal, Email) and **Log touch** through the server route; swipe-to-resolve on your own tasks with a haptic tick, Undo, and the checkbox as the button alternative | ADR-012 #3, #4; spec §6.2; I-19 | Built 2026-11-29 |
-| **S2** | Local suggested blocks (Accept / Dismiss); quick-add grammar (times, durations, `+Nm drive/prep`, calories, "call <name>") + context chips | ADR-012 #5; I-14 | Next |
+| **S2** | Local suggested blocks (Accept / Dismiss); quick-add grammar (times, durations, `+Nm drive/prep`, calories, "call <name>") + context chips | ADR-012 #5; I-14 | Built 2026-11-30 |
 | **S3** | Digest: News headlines (mini PC cron, max 2) and the Weather glance (published by Weather R1; Today already shows a tile for any server glance) | ADR-014 (Accepted 2026-11-29: owner-listed RSS, four Milford sources) | After S2 |
+
+### Build notes (S2)
+
+- **Quick-add grammar** (`src/today/grammar.ts`, deterministic, local): day (`today`, `tomorrow`, weekday names), time (`3pm`, `3:30pm`, `15:30`, `noon`), length (`for 45m`, `for 1h30`), a buffer (`+15m drive`, `+10m prep`, saved as its own block ending when the item starts), category tags (`#partner`, `#kid1`, `#fyi`…), `remind me to …`, `focus 2h`, and `call / text / email <name>`, which links the task to the contact's card when the name matches exactly one person. The form fills in from what you type; a field you set by hand is never overwritten. Chips under the box show what was understood.
+- **Context chips:** with the box empty, quick add offers *Call* for the two people who have waited longest, *Lunch* and *Focus 1 h*.
+- **Names for "call …":** the owner's `core_people` list is read from the server when quick add opens and kept in memory for 10 minutes, never stored. Offline it falls back to the names on Today's reach-outs.
+- **Suggested blocks** (`src/today/suggest.ts`, ADR-012 #5): at most two, in free time still ahead today. *Lunch* (30 min, 12:00–13:30) when EatWell is in use, and *Call ‹First L.›* (15 min, before 20:00) for whoever has waited longest. **Add** creates an ordinary shell item (the call is linked to the contact); **Not today** hides it until tomorrow (local preference `today.suggest.dismissed`). Nothing about suggestions is synced.
+- **Not in S2:** calorie amounts in quick add (I-14). EatWell has no screen Supra can open with a prefilled entry yet; it follows with EatWell R2.
 
 ### Build notes (S1)
 

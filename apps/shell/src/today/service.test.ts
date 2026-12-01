@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { MemoryKv } from '../sync/kv.ts';
 import { SyncEngine } from '../sync/engine.ts';
 import { quietLogger } from '../test-helpers.ts';
-import { TodayService, PREF_TODAY_HEALTH } from './service.ts';
+import { TodayService, PREF_TODAY_HEALTH, PREF_DISMISSED } from './service.ts';
 import type { HealthPort } from '../bridge/device-handlers.ts';
 import type { AgendaItem } from './agenda.ts';
 
@@ -53,6 +53,29 @@ describe('TodayService', () => {
     expect(today.items.get().find((i) => i.title === 'Soccer practice')).toMatchObject({ category: 'kid1', commitment: 'hard' });
     expect(today.items.get().find((i) => i.title === 'Town fair')).toMatchObject({ category: 'family', commitment: 'fyi' });
     await expect(today.quickAdd({ title: '  ', kind: 'task', day: '2026-11-28', timeMin: null, durationMin: 0 })).rejects.toThrow('title');
+  });
+
+  it('adds a drive/prep buffer before a timed item, and links a contact (R2 S2)', async () => {
+    const { today } = setup();
+    await today.quickAdd({ title: 'Dentist', kind: 'event', day: '2026-11-29', timeMin: 15 * 60 + 30, durationMin: 45, category: 'partner', buffer: { minutes: 15, label: 'Drive' } });
+    await today.quickAdd({ title: 'Call Ava Torres', kind: 'task', day: '2026-11-28', timeMin: null, durationMin: 0, person: 'abcdefghij12345', deepLink: 'superapp://contacts/person/abcdefghij12345' });
+    await today.reload();
+    const items = today.items.get();
+    expect(items.find((i) => i.title === 'Drive: Dentist')).toMatchObject({ kind: 'event', start: '2026-11-29T15:15', end: '2026-11-29T15:30', category: 'partner', source_app: 'shell' });
+    expect(items.find((i) => i.title === 'Call Ava Torres')).toMatchObject({ person: 'abcdefghij12345', deep_link: 'superapp://contacts/person/abcdefghij12345' });
+  });
+
+  it('accepting a suggestion adds it and stops suggesting it; dismissals last only for the day (ADR-012 #5)', async () => {
+    const { today, prefs } = setup();
+    await today.acceptSuggestion({ key: 'lunch', title: 'Lunch', kind: 'event', startMin: 720, endMin: 750 });
+    await today.dismissSuggestion('reach:person000000001');
+    await today.reload();
+    expect(today.items.get().find((i) => i.title === 'Lunch')).toMatchObject({ start: '2026-11-28T12:00', end: '2026-11-28T12:30', source_app: 'shell' });
+    expect([...today.dismissed.get()]).toEqual(['lunch', 'reach:person000000001']);
+    expect(JSON.parse(prefs.get(PREF_DISMISSED)!)).toEqual({ day: '2026-11-28', keys: ['lunch', 'reach:person000000001'] });
+    prefs.set(PREF_DISMISSED, JSON.stringify({ day: '2026-11-27', keys: ['lunch'] }));
+    await today.loadDismissed();
+    expect(today.dismissed.get().size).toBe(0);
   });
 
   it('protects a focus window as a focus block today', async () => {
