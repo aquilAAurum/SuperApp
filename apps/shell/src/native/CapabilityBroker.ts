@@ -6,6 +6,7 @@
  *     not assumed (spec principle "device-agnostic contracts").
  */
 import { Capacitor, registerPlugin } from '@capacitor/core';
+import type { DeviceCalendar, DeviceEvent } from '../calendar/device.ts';
 import { App } from '@capacitor/app';
 import { AppLauncher } from '@capacitor/app-launcher';
 import { Device } from '@capacitor/device';
@@ -50,6 +51,27 @@ interface ShareInNative {
   take(): Promise<{ share: { text?: string; subject?: string; files?: { name?: string; mime?: string; dataBase64: string }[] } | null }>;
 }
 const ShareIn = registerPlugin<ShareInNative>('ShareIn');
+
+/** In-repo Kotlin plugin (DeviceCalendarPlugin.kt, ADR-013 #2): read-only phone calendars. */
+interface DeviceCalendarNative {
+  status(): Promise<{ granted: boolean }>;
+  request(): Promise<{ granted: boolean }>;
+  calendars(): Promise<{ calendars: DeviceCalendar[] }>;
+  events(o: { from: number; to: number; calendarIds: string[] }): Promise<{ events: DeviceEvent[] }>;
+  open(o: { eventId: string; begin: number }): Promise<{ opened: boolean }>;
+}
+const DeviceCalendarPlugin = registerPlugin<DeviceCalendarNative>('DeviceCalendar');
+
+export interface CalendarPort {
+  /** False in the browser build: phone calendars exist only in the Android app. */
+  available: boolean;
+  granted(): Promise<boolean>;
+  /** Asks READ_CALENDAR (only from Settings, when the owner turns calendars on). */
+  request(): Promise<boolean>;
+  calendars(): Promise<DeviceCalendar[]>;
+  events(from: number, to: number, calendarIds: string[]): Promise<DeviceEvent[]>;
+  open(eventId: string, begin: number): Promise<boolean>;
+}
 
 export interface DeviceSummary {
   name: string;
@@ -338,6 +360,16 @@ export class CapabilityBroker {
     cancel: async (nid) => {
       if (this.isNative) await LocalNotifications.cancel({ notifications: [{ id: nid }] });
     },
+  };
+
+  // --- phone calendars (ADR-013 #2, R3 S1) ---
+  readonly calendar: CalendarPort = {
+    available: this.isNative,
+    granted: async () => (this.isNative ? (await DeviceCalendarPlugin.status()).granted : false),
+    request: async () => (this.isNative ? (await DeviceCalendarPlugin.request()).granted : false),
+    calendars: async () => (this.isNative ? (await DeviceCalendarPlugin.calendars()).calendars : []),
+    events: async (from, to, calendarIds) => (this.isNative && calendarIds.length ? (await DeviceCalendarPlugin.events({ from, to, calendarIds })).events : []),
+    open: async (eventId, begin) => (this.isNative ? (await DeviceCalendarPlugin.open({ eventId, begin })).opened : false),
   };
 
   // --- share (SA-2026-004 S4) ---

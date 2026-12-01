@@ -44,14 +44,15 @@ check("subapp CSP blocks network (connect-src 'none')", sandbox.includes(`"conne
 const manifestPath = 'apps/shell/android/app/src/main/AndroidManifest.xml';
 if (existsSync(join(ROOT, manifestPath))) {
   const am = read(manifestPath);
-  const allowed = new Set(['INTERNET', 'ACCESS_NETWORK_STATE', 'POST_NOTIFICATIONS', 'ACCESS_FINE_LOCATION', 'ACCESS_COARSE_LOCATION', 'READ_CONTACTS', 'VIBRATE', 'USE_BIOMETRIC']);
+  // READ_CALENDAR: read-only phone calendars (ADR-013 #2, Refresh R3 S1, T-54).
+  const allowed = new Set(['INTERNET', 'ACCESS_NETWORK_STATE', 'POST_NOTIFICATIONS', 'ACCESS_FINE_LOCATION', 'ACCESS_COARSE_LOCATION', 'READ_CONTACTS', 'READ_CALENDAR', 'VIBRATE', 'USE_BIOMETRIC']);
   // Health Connect (ADR-010): exactly the permissions the contract maps to, nothing broader.
   const { HEALTH_READ_PERMISSION, HEALTH_WRITE_PERMISSION } = await import('../packages/contracts/src/health.ts');
   const health = new Set([...Object.values(HEALTH_READ_PERMISSION), ...Object.values(HEALTH_WRITE_PERMISSION)].map((p) => `health.${p}`));
   // Every <uses-permission>, whatever its namespace (android.permission.health.* included).
   const declared = [...am.matchAll(/<uses-permission[^>]*android:name="([^"]+)"/g)].map((m) => m[1].replace(/^android\.permission\./, ''));
   const extra = declared.filter((p) => !allowed.has(p) && !health.has(p));
-  check('AndroidManifest declares only v1 permissions (+ ADR-010 Health Connect)', extra.length === 0, extra.join(', ') || declared.join(', '));
+  check('AndroidManifest declares only v1 permissions (+ ADR-010 Health Connect, ADR-013 calendars)', extra.length === 0, extra.join(', ') || declared.join(', '));
   const missingHealth = [...health].filter((p) => !declared.includes(p));
   check('Health Connect permissions match the contract (ADR-010)', missingHealth.length === 0, missingHealth.join(', '));
   check('Health Connect rationale activity declared (ADR-010)', /androidx\.health\.ACTION_SHOW_PERMISSIONS_RATIONALE/.test(am) && /android\.intent\.category\.HEALTH_PERMISSIONS/.test(am));

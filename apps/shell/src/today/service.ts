@@ -52,7 +52,10 @@ export interface TodayDeps {
 const iso = (day: string, min: number) => `${day}T${fmtClock(min)}`;
 
 export class TodayService {
+  /** Synced core_agenda items plus read-only phone calendar events (ADR-013 #2), merged. */
   readonly items: Writable<AgendaItem[]> = writable([]);
+  private synced: AgendaItem[] = [];
+  private device: AgendaItem[] = [];
   readonly glances: Writable<Glance[]> = writable([]);
   readonly health: Writable<HealthToday | null> = writable(null);
   readonly healthEnabled: Writable<boolean> = writable(false);
@@ -87,9 +90,16 @@ export class TodayService {
       this.deps.sync.data.list('core_agenda', { perPage: 5000 }),
       this.deps.sync.data.list('core_glances', { filter: `date = '${ymd(this.clock())}'`, perPage: 100 }),
     ]);
-    this.items.set(a.items as unknown as AgendaItem[]);
+    this.synced = a.items as unknown as AgendaItem[];
+    this.items.set([...this.synced, ...this.device]);
     this.glances.set(g.items as unknown as Glance[]);
     this.now.set(this.clock());
+  }
+
+  /** Phone calendar events (in memory only; never written to the mirror or synced). */
+  setDeviceItems(items: AgendaItem[]): void {
+    this.device = items;
+    this.items.set([...this.synced, ...this.device]);
   }
 
   async quickAdd(input: QuickAddInput): Promise<void> {

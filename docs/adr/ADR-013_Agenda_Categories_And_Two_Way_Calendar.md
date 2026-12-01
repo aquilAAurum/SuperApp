@@ -38,5 +38,5 @@ The spec colours agenda items by whose commitment they are (you, partner, kids, 
 ## 3. Consequences
 
 - Phase 1: migration adding two fields with defaults (existing items become `you`/`hard`), quick-add chips, Settings palette, filter chips on Week; unit + E2E + axe.
-- Phase 2: new plugin, permission, consent sheet, threat model entry (calendar data on device, lock-screen redaction).
+- Phase 2 (built 2026-12-01, Refresh R3 S1): in-repo `DeviceCalendarPlugin.kt`, `READ_CALENDAR` asked from Settings → Calendars (the shell's own setting, so no subapp consent sheet), threat model T-54. Notifications about calendar events are not part of phase 2.
 - Phase 3: its own ADR before build.

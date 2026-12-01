@@ -10,6 +10,7 @@ public class MainActivity extends BridgeActivity {
         // In-repo plugins must be registered before the bridge starts (ADR-010, SA-2026-004 S4).
         registerPlugin(HealthConnectPlugin.class);
         registerPlugin(ShareInPlugin.class);
+        registerPlugin(DeviceCalendarPlugin.class);
         super.onCreate(savedInstanceState);
         ShareInPlugin.Companion.capture(this, getIntent());
     }

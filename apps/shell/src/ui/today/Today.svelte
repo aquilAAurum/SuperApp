@@ -125,7 +125,7 @@
       .sort((a, b) => a.bundle!.manifest.name.localeCompare(b.bundle!.manifest.name)),
   );
   const catLabel = (c: string) => CATEGORIES.find((x) => x.value === c)?.label ?? c;
-  const sourceName = (app: string) => (app === 'shell' ? 'You' : (shell.bundles.get(app)?.manifest.name ?? app));
+  const sourceName = (app: string) => (app === 'shell' ? 'You' : app === 'calendar' ? 'Calendar' : (shell.bundles.get(app)?.manifest.name ?? app));
   // Reach-outs shown in People to reach are not repeated elsewhere.
   const reachIds = $derived(new Set([...piles.aging, ...piles.stale].map((e) => e.item.id)));
   const attention = $derived(plan.overdue.filter((i) => !reachIds.has(i.id)));
@@ -170,6 +170,10 @@
   }
 
   function activate(i: AgendaItem) {
+    if (i.source_app === 'calendar') {
+      void shell.calendars.open(i).then((ok) => !ok && showToast('Could not open the calendar app.', 'error'));
+      return;
+    }
     const app = appOfLink(i.deep_link) ?? (i.source_app !== 'shell' ? i.source_app : null);
     if (app && shell.bundles.has(app)) onOpen(app, routeOfLink(i.deep_link));
     else if (app) showToast(`${sourceName(app)} is not installed on this phone.`, 'error');

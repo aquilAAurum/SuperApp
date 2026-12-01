@@ -3,6 +3,7 @@
   import { SHELL_VERSION } from '../shell.ts';
   import { showToast } from './store.ts';
   import DigestSettings from './DigestSettings.svelte';
+  import CalendarSettings from './CalendarSettings.svelte';
 
   const { shell, onBack, onSignedOut, onNavigate }: { shell: Shell; onBack: () => void; onSignedOut: () => void; onNavigate: (v: 'sync' | 'diagnostics' | 'permissions') => void } = $props();
   // svelte-ignore state_referenced_locally
@@ -144,6 +145,8 @@
   <p class="muted">Signed in as {$shellState.user?.email ?? '—'}</p>
   <button type="button" onclick={signOut}>Sign out</button>
 </section>
+
+<CalendarSettings {shell} />
 
 <DigestSettings {shell} />
 
