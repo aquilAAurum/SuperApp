@@ -14,6 +14,8 @@ import type { GrantsServer } from '../bridge/grants-mirror.ts';
 
 export const SECRET_TOKEN = 'superapp.server.token';
 export const SECRET_DEVICE = 'superapp.device.id';
+/** The signed-in identity (id, name, email), kept with the token so the app starts without a round trip. */
+export const SECRET_USER = 'superapp.server.user';
 
 export interface SecretStore {
   getSecret(key: string): Promise<string | null>;
@@ -96,34 +98,67 @@ export class ServerClient {
       throw new Error(status === 400 ? 'Email or password is incorrect.' : status === 0 ? 'Server is unreachable.' : `Sign-in failed (HTTP ${status}).`, { cause: err });
     }
     await this.secrets.setSecret(SECRET_TOKEN, this.client().authStore.token);
+    await this.rememberUser();
     this.logger.info('auth.signed_in', { userId: this.user?.id });
     return this.user!;
   }
 
-  /** Silent refresh with the stored token. Returns null if the user must sign in again. */
+  private async rememberUser(): Promise<void> {
+    const u = this.user;
+    if (u) await this.secrets.setSecret(SECRET_USER, JSON.stringify(u));
+  }
+
+  /**
+   * Start-up sign-in (R3 S2). With a stored token and identity, the app starts at once and offline,
+   * and refreshAuth() confirms the session in the background. Only an install from before the
+   * identity was stored waits for the server once; offline it reads the user id from the token.
+   * Returns null when the owner must sign in.
+   */
   async restore(): Promise<SignedInUser | null> {
     const token = await this.secrets.getSecret(SECRET_TOKEN);
     if (!token || !this.pb) return null;
-    this.pb.authStore.save(token, null);
+    let cached: SignedInUser | null = null;
+    try {
+      const raw = JSON.parse((await this.secrets.getSecret(SECRET_USER)) ?? 'null') as SignedInUser | null;
+      if (raw && typeof raw.id === 'string' && /^[a-z0-9]{15}$/.test(raw.id)) cached = { id: raw.id, name: String(raw.name ?? ''), email: String(raw.email ?? '') };
+    } catch {
+      cached = null;
+    }
+    this.pb.authStore.save(token, cached ? ({ ...cached, collectionName: 'users' } as never) : null);
+    if (cached) return cached;
+    const r = await this.refreshAuth();
+    if (r === 'ok') return this.user;
+    if (r === 'expired') return null;
+    const id = tokenUserId(token);
+    return id ? { id, name: '', email: '' } : null;
+  }
+
+  /**
+   * Confirms the stored session with the server. `expired` (401/403/404) signs out locally; any
+   * other failure is `offline` and keeps the session, so the app keeps working without the server.
+   */
+  async refreshAuth(): Promise<'ok' | 'expired' | 'offline'> {
+    if (!this.pb || !this.pb.authStore.token) return 'expired';
     try {
       await this.pb.collection('users').authRefresh();
       await this.secrets.setSecret(SECRET_TOKEN, this.pb.authStore.token);
-      return this.user;
+      await this.rememberUser();
+      return 'ok';
     } catch (err) {
       const status = err instanceof ClientResponseError ? err.status : 0;
       if (status === 401 || status === 403 || status === 404) {
         await this.signOut();
-        return null;
+        return 'expired';
       }
-      // Offline: keep the token and continue in offline mode with the cached identity.
       this.logger.warn('auth.refresh_deferred', { status });
-      return null;
+      return 'offline';
     }
   }
 
   async signOut(): Promise<void> {
     this.pb?.authStore.clear();
     await this.secrets.removeSecret(SECRET_TOKEN);
+    await this.secrets.removeSecret(SECRET_USER);
   }
 
   /** Registers this shell install as a `core_devices` row (first run) and returns its id. */
@@ -387,4 +422,15 @@ export interface DigestSource {
   last_checked?: string;
   items?: number;
   sort?: number;
+}
+
+/** The user id inside a PocketBase auth token (not verified here; the server verifies it). */
+export function tokenUserId(token: string): string | null {
+  try {
+    const part = token.split('.')[1] ?? '';
+    const json = JSON.parse(atob(part.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(part.length / 4) * 4, '='))) as { id?: unknown };
+    return typeof json.id === 'string' && /^[a-z0-9]{15}$/.test(json.id) ? json.id : null;
+  } catch {
+    return null;
+  }
 }

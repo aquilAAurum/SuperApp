@@ -6,7 +6,7 @@ import { TodayService, PREF_TODAY_HEALTH, PREF_DISMISSED } from './service.ts';
 import type { HealthPort } from '../bridge/device-handlers.ts';
 import type { AgendaItem } from './agenda.ts';
 
-function setup(opts: { native?: boolean; granted?: string[] } = {}) {
+function setup(opts: { native?: boolean; granted?: string[]; snaps?: string[] } = {}) {
   const engine = new SyncEngine({
     kv: new MemoryKv(),
     logger: quietLogger().logger,
@@ -34,6 +34,7 @@ function setup(opts: { native?: boolean; granted?: string[] } = {}) {
     setPref: async (k, v) => void prefs.set(k, v),
     logger: quietLogger().logger,
     now: () => new Date(2026, 10, 28, 10, 2),
+    saveSnapshot: async (json) => void opts.snaps?.push(json),
   });
   return { engine, today, prefs, reads };
 }
@@ -76,6 +77,26 @@ describe('TodayService', () => {
     prefs.set(PREF_DISMISSED, JSON.stringify({ day: '2026-11-27', keys: ['lunch'] }));
     await today.loadDismissed();
     expect(today.dismissed.get().size).toBe(0);
+  });
+
+  it('saves a snapshot after live reloads (only when it changes) and paints from one until live data arrives (R3 S2)', async () => {
+    const snaps: string[] = [];
+    const { today } = setup({ snaps });
+    today.paint({ items: [{ id: 'snap00000000001', kind: 'event', title: 'From snapshot', start: '2026-11-28T09:00', source_app: 'shell' }], glances: [] });
+    expect(today.items.get().map((i) => i.title)).toEqual(['From snapshot']);
+    await today.quickAdd({ title: 'Live item', kind: 'event', day: '2026-11-28', timeMin: 600, durationMin: 30 });
+    await today.reload();
+    expect(today.items.get().map((i) => i.title)).toEqual(['Live item']);
+    expect(snaps).toHaveLength(1);
+    expect(JSON.parse(snaps[0]!)).toMatchObject({ v: 1, day: '2026-11-28', items: [expect.objectContaining({ title: 'Live item' })] });
+    await today.reload();
+    expect(snaps).toHaveLength(1); // unchanged, not rewritten
+    today.paint({ items: [], glances: [] }); // too late: live data wins
+    expect(today.items.get().map((i) => i.title)).toEqual(['Live item']);
+    today.setDeviceItems([{ id: 'cal-1-1', kind: 'event', title: 'Phone calendar', start: '2026-11-28T11:00', source_app: 'calendar' }]);
+    await today.quickAdd({ title: 'Second', kind: 'task', day: '2026-11-28', timeMin: null, durationMin: 0 });
+    await today.reload();
+    expect(snaps.at(-1)).not.toContain('Phone calendar'); // calendar events never reach the snapshot (T-54)
   });
 
   it('protects a focus window as a focus block today', async () => {

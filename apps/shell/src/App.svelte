@@ -23,6 +23,10 @@
   type View = 'loading' | 'setup' | 'home' | 'week' | 'apps' | 'app' | 'diagnostics' | 'settings' | 'sync' | 'permissions';
   let view = $state<View>('loading');
   let selectedDay = $state(ymd(new Date()));
+  // First frame of Today (snapshot or live), for Diagnostics → Start-up.
+  $effect(() => {
+    if (view === 'home') requestAnimationFrame(() => shell.markPainted());
+  });
   // Phone calendars (ADR-013 #2): read around the day being viewed, and every 5 minutes.
   $effect(() => {
     void shell.calendars.load(selectedDay);
@@ -111,6 +115,10 @@
         void shell.calendars.load(selectedDay);
       })
       .then((f) => (offResume = f));
+    // R3 S2: paint Today from the snapshot while boot runs; boot's answer still wins (e.g. setup).
+    void shell.paintSnapshot().then((ok) => {
+      if (ok && view === 'loading') view = 'home';
+    });
     shell
       .boot()
       .then((v) => (view = v))

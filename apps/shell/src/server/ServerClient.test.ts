@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { SECRET_DEVICE, SECRET_TOKEN, ServerClient, type SecretStore } from './ServerClient.ts';
+import { SECRET_DEVICE, SECRET_TOKEN, SECRET_USER, ServerClient, tokenUserId, type SecretStore } from './ServerClient.ts';
 import { quietLogger } from '../test-helpers.ts';
 
 class MemorySecrets implements SecretStore {
@@ -16,7 +16,7 @@ class MemorySecrets implements SecretStore {
 }
 
 const exp = Math.floor(Date.now() / 1000) + 3600;
-const TOKEN = `x.${Buffer.from(JSON.stringify({ exp, type: 'auth', collectionId: 'users' })).toString('base64url')}.y`;
+const TOKEN = `x.${Buffer.from(JSON.stringify({ exp, type: 'auth', collectionId: 'users', id: 'user00000000001' })).toString('base64url')}.y`;
 
 function fakeFetch(routes: Record<string, (body: unknown) => { status: number; body: unknown }>) {
   const calls: string[] = [];
@@ -66,6 +66,47 @@ describe('ServerClient', () => {
     c.configure('https://minipc.tail.ts.net');
     await expect(c.signIn('n@x.test', 'bad')).rejects.toThrow('Email or password is incorrect.');
     expect(secrets.map.size).toBe(0);
+  });
+
+  it('starts from the stored identity with no request, then confirms in the background (R3 S2)', async () => {
+    const secrets = new MemorySecrets();
+    await secrets.setSecret(SECRET_TOKEN, TOKEN);
+    await secrets.setSecret(SECRET_USER, JSON.stringify({ id: 'user00000000001', name: 'Nick', email: 'n@x.test' }));
+    const { impl, calls } = fakeFetch({ 'POST /api/collections/users/auth-refresh': () => ({ status: 200, body: { token: TOKEN, record: { id: 'user00000000001', email: 'n@x.test', name: 'Nick', collectionName: 'users' } } }) });
+    const c = new ServerClient(secrets, quietLogger().logger, impl);
+    c.configure('https://minipc.tail.ts.net');
+    expect(await c.restore()).toEqual({ id: 'user00000000001', name: 'Nick', email: 'n@x.test' });
+    expect(calls).toEqual([]);
+    expect(await c.refreshAuth()).toBe('ok');
+    expect(calls).toEqual(['POST /api/collections/users/auth-refresh']);
+  });
+
+  it('starts offline instead of asking to sign in again', async () => {
+    const secrets = new MemorySecrets();
+    await secrets.setSecret(SECRET_TOKEN, TOKEN);
+    const offline = (async () => {
+      throw new TypeError('Failed to fetch');
+    }) as typeof fetch;
+    const c = new ServerClient(secrets, quietLogger().logger, offline);
+    c.configure('https://minipc.tail.ts.net');
+    // An install from before the identity was stored: the user id comes from the token.
+    expect(await c.restore()).toEqual({ id: 'user00000000001', name: '', email: '' });
+    expect(await c.refreshAuth()).toBe('offline');
+    expect(secrets.map.get(SECRET_TOKEN)).toBe(TOKEN);
+    expect(tokenUserId('not.a.token')).toBeNull();
+  });
+
+  it('a rejected session in the background signs out and clears the stored identity', async () => {
+    const secrets = new MemorySecrets();
+    await secrets.setSecret(SECRET_TOKEN, TOKEN);
+    await secrets.setSecret(SECRET_USER, JSON.stringify({ id: 'user00000000001', name: 'Nick', email: 'n@x.test' }));
+    const { impl } = fakeFetch({ 'POST /api/collections/users/auth-refresh': () => ({ status: 401, body: { message: 'expired' } }) });
+    const c = new ServerClient(secrets, quietLogger().logger, impl);
+    c.configure('https://minipc.tail.ts.net');
+    expect(await c.restore()).not.toBeNull();
+    expect(await c.refreshAuth()).toBe('expired');
+    expect(secrets.map.has(SECRET_TOKEN)).toBe(false);
+    expect(secrets.map.has(SECRET_USER)).toBe(false);
   });
 
   it('drops the stored token when refresh says it is invalid', async () => {

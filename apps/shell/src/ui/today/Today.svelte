@@ -76,11 +76,17 @@
   const PILE_CAP = 12;
 
   onMount(() => {
-    void shell.refreshReachability();
-    const stop = shell.today.start();
+    // R3 S2: Today may be painted from the snapshot before boot finishes; go live once it has.
+    let stop: (() => void) | null = null;
+    const offLive = shell.live.subscribe((live) => {
+      if (!live || stop) return;
+      void shell.refreshReachability();
+      stop = shell.today.start();
+    });
     const off = shell.statuses((s) => (statuses = s));
     return () => {
-      stop();
+      offLive();
+      stop?.();
       off();
     };
   });

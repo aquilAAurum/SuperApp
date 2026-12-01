@@ -9,6 +9,7 @@ import type { HealthPort } from '../bridge/device-handlers.ts';
 import type { Logger } from '../core/logger.ts';
 import type { SyncEngine } from '../sync/engine.ts';
 import { writable, type Writable } from '../ui/store.ts';
+import { snapshotOf, type Snapshot } from './snapshot.ts';
 import { fmtClock, isOpen, ymd, type AgendaCategory, type AgendaItem, type AgendaKind, type Commitment, type Glance } from './agenda.ts';
 
 export const PREF_TODAY_HEALTH = 'today.health';
@@ -47,6 +48,8 @@ export interface TodayDeps {
   setPref: (k: string, v: string) => Promise<void>;
   logger: Logger;
   now?: () => Date;
+  /** R3 S2: where the Today snapshot is kept (Keystore-backed secure storage). */
+  saveSnapshot?: (json: string) => Promise<void>;
 }
 
 const iso = (day: string, min: number) => `${day}T${fmtClock(min)}`;
@@ -91,9 +94,32 @@ export class TodayService {
       this.deps.sync.data.list('core_glances', { filter: `date = '${ymd(this.clock())}'`, perPage: 100 }),
     ]);
     this.synced = a.items as unknown as AgendaItem[];
+    this.live = true;
     this.items.set([...this.synced, ...this.device]);
     this.glances.set(g.items as unknown as Glance[]);
     this.now.set(this.clock());
+    this.saveSnapshot();
+  }
+
+  /** True once live data has replaced the snapshot. */
+  private live = false;
+  private lastSnapshot = '';
+
+  /** R3 S2: paint Today from the snapshot at cold start; ignored once live data has arrived. */
+  paint(s: Snapshot): void {
+    if (this.live) return;
+    this.synced = s.items;
+    this.items.set([...this.synced, ...this.device]);
+    this.glances.set(s.glances);
+    this.now.set(this.clock());
+  }
+
+  private saveSnapshot(): void {
+    if (!this.deps.saveSnapshot) return;
+    const json = snapshotOf(this.synced, this.glances.get(), this.clock());
+    if (json === this.lastSnapshot) return;
+    this.lastSnapshot = json;
+    void this.deps.saveSnapshot(json).catch(() => undefined);
   }
 
   /** Phone calendar events (in memory only; never written to the mirror or synced). */
