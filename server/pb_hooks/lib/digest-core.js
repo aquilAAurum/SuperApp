@@ -15,7 +15,7 @@ var STARTERS = [
 ];
 
 /**
- * ADR-014 #4 / T-52: only public https hosts. No IP literals, localhost, single-label names, or
+ * ADR-014 #4 / T-55: only public https hosts. No IP literals, localhost, single-label names, or
  * tailnet / private suffixes, so a typed URL cannot steer the mini PC at itself or the tailnet.
  */
 function safeUrl(u) {

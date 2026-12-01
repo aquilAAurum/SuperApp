@@ -44,6 +44,12 @@ test.describe('EatWell subapp', () => {
     await f.getByRole('button', { name: 'Add food to Lunch' }).click();
     await f.getByLabel('Search foods').fill('eggs');
     await expect(f.getByTestId('food-result').first()).toContainText('Egg');
+    // Database foods with a household portion open on it ("1 cup" of rice = 158 g).
+    await f.getByLabel('Search foods').fill('rice white long grain regular cooked enriched');
+    await f.getByTestId('food-result').first().click();
+    await expect(f.getByLabel('Unit')).toHaveValue('p0');
+    await expect(f.getByTestId('serving-totals')).toContainText('205 cal');
+    await f.getByRole('button', { name: 'Back' }).click();
     await f.getByLabel('Search foods').fill('chobani');
     await f.getByTestId('food-result').first().click();
     await f.getByLabel('Unit').selectOption('g');
@@ -94,6 +100,81 @@ test.describe('EatWell subapp', () => {
     expect(server.ops.liveRecords('eatwell_entries')[0]).toMatchObject({ name: 'Chicken stir-fry', servings: 2, kcal: 1040, meal: 'dinner' });
     await expect.poll(() => server.ops.liveRecords('eatwell_groceries').length).toBe(4);
     expect(server.ops.liveRecords('eatwell_recipes')[0]).toMatchObject({ name: 'Chicken stir-fry', yield_servings: 4, ingredients: [{ qty: 2, unit: 'cup', name: 'brown rice' }, { qty: 1, unit: 'lb', name: 'chicken breast' }, { qty: 2, unit: 'clove', name: 'garlic' }] });
+  });
+
+  test('same as yesterday re-logs an empty meal from yesterday', async ({ page, server }) => {
+    const d = new Date(Date.now() - 864e5);
+    const yesterday = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    server.ops.records.set('eatwell_entries/yest00000000001', { id: 'yest00000000001', owner: 'user00000000001', deleted: false, version: 1, updated: new Date().toISOString(), date: yesterday, meal: 'breakfast', name: 'Oatmeal', servings: 1, serving_label: '1 cup', kcal: 166 } as never);
+    await openEatWell(page);
+    const f = eatwell(page);
+    await f.getByTestId('repeat-breakfast').click();
+    await expect(f.getByTestId('kcal-left')).toHaveText('1,834');
+    await expect.poll(() => server.ops.liveRecords('eatwell_entries').length, { timeout: 15_000 }).toBe(2);
+    await expect(f.getByTestId('repeat-breakfast')).toHaveCount(0);
+  });
+
+  test('imports a backup from the old EatWell app, once', async ({ page, server }) => {
+    const backup = {
+      version: 1,
+      profile: { sex: 'female', birthYear: 1990, heightCm: 165, activity: 'light', targetWeightKg: 60, goal: 'lose', units: 'metric', macroSplit: { protein: 30, carbs: 40, fat: 30 } },
+      logs: [{ id: 'l1', date: '2026-11-20', timestamp: 1, mealType: 'Lunch', servings: 1, food: { name: 'Chili', portion: '1 cup', nutrients: { calories: 300, protein: 20, carbs: 30, fat: 10 } } }],
+      plan: [],
+      weights: [{ id: 'w1', date: '2026-11-20', kg: 64.2, source: 'manual' }],
+      customRecipes: [],
+      water: { '2026-11-20': 1500 },
+      symptoms: [{ id: 's1' }],
+    };
+    await openEatWell(page);
+    const f = eatwell(page);
+    await f.getByTestId('tab-goals').click();
+    const pickOnce = async () => {
+      const chooser = page.waitForEvent('filechooser');
+      await f.getByTestId('import-start').click();
+      return chooser;
+    };
+    const chooserPromise = pickOnce();
+    await page.getByRole('dialog').getByRole('button', { name: 'Allow', exact: true }).click(); // files.read
+    await (await chooserPromise).setFiles({ name: 'eatwell-backup-2026-11-28.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(backup)) });
+    await expect(f.getByTestId('import-summary')).toContainText('1 diary entry, 1 weight, 1 day of water');
+    await axe(page);
+    await f.getByTestId('import-go').click();
+    await expect.poll(() => server.ops.liveRecords('eatwell_entries').length, { timeout: 15_000 }).toBe(1);
+    expect(server.ops.liveRecords('eatwell_weights')).toHaveLength(1);
+    await expect.poll(() => server.ops.liveRecords('eatwell_settings')[0]).toMatchObject({ sex: 'female', units: 'metric', goal_kg: 60 });
+    // The same file again adds nothing.
+    const again = await pickOnce();
+    await again.setFiles({ name: 'eatwell-backup-2026-11-28.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(backup)) });
+    await expect(f.getByTestId('import-summary')).toContainText('already in EatWell');
+  });
+
+  test('gut-health mode: avoid list flags foods, gut check-ins save through ops', async ({ page, server }) => {
+    await openEatWell(page);
+    const f = eatwell(page);
+    await f.getByTestId('tab-goals').click();
+    await f.getByLabel('Gut-health mode').check();
+    await f.locator('input[data-trigger="dairy"]').check();
+    await axe(page);
+    await f.getByTestId('goals-save').click();
+    await expect.poll(() => server.ops.liveRecords('eatwell_settings')[0], { timeout: 15_000 }).toMatchObject({ gentle_mode: true, avoid: ['dairy'] });
+    await f.getByTestId('tab-today').click();
+    await f.getByRole('button', { name: 'Add food to Lunch' }).click();
+    await f.getByLabel('Search foods').fill('mac cheese');
+    await expect(f.getByTestId('avoid-chip').first()).toContainText('dairy');
+    await f.getByTestId('food-result').first().click();
+    await expect(f.getByTestId('avoid-note')).toContainText('Dairy');
+    await f.getByRole('button', { name: 'Back' }).click();
+    await f.getByRole('button', { name: 'Back' }).click();
+    await f.getByRole('button', { name: 'Gut check-in' }).click();
+    await f.getByRole('button', { name: 'Overall right now (0 = great, 10 = worst) 3' }).click();
+    await f.getByRole('button', { name: 'Type 4: Smooth' }).click();
+    await axe(page);
+    await f.getByTestId('symptom-save').click();
+    await expect(f.getByTestId('tile-gut')).toContainText('3/10');
+    await expect.poll(() => server.ops.liveRecords('eatwell_symptoms')[0], { timeout: 15_000 }).toMatchObject({ overall: 3, bristol: 4 });
+    await f.getByTestId('tab-trends').click();
+    await expect(f.getByRole('heading', { name: 'Possible triggers' })).toBeVisible();
+    await axe(page);
   });
 
   test('without Health Connect (browser shell) EatWell explains instead of offering Connect', async ({ page }) => {

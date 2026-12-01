@@ -129,8 +129,8 @@ No new bridge surface: Contacts uses `launcher.open` (`apps.launch`, consent on 
 
 | ID | STRIDE | Threat | L | I | Risk | Mitigation | Verified by |
 | :-- | :-- | :-- | :-- | :-- | :-- | :-- | :-- |
-| T-52 | SSRF / Tampering | A source address typed in Settings steers the mini PC at itself, the tailnet or the home network, or a hostile feed floods or breaks it | L | M | Low | The server fetches only public `https:` hosts on port 443: no IP literals, `localhost`, single-label names, `.local`, `.internal`, `.lan`, `.home`, `.arpa` or `.ts.net`. 10 s timeout, 1 MB cap per response, 100 items per feed; discovered feeds pass the same check. Feed text is parsed as data (tags stripped, entities decoded), never rendered as HTML. Manual refresh is limited to once a minute per owner. Logs carry counts only | unit `digest-core.test.ts` (blocked hosts, parsing, unsafe links dropped); integration "news digest" (failing source recorded, owner-only sources, rate limit) |
-| T-53 | Info disclosure / Spoofing | A headline link opens something other than a web page | L | L | Low | Only `https:` links are kept (`core_glances.link` pattern), and Today opens them through the `launcher.open` allowlist (T-44) | unit `digest-core.test.ts` ("javascript:" link dropped); e2e "open a headline from Today" |
+| T-55 | SSRF / Tampering | A source address typed in Settings steers the mini PC at itself, the tailnet or the home network, or a hostile feed floods or breaks it | L | M | Low | The server fetches only public `https:` hosts on port 443: no IP literals, `localhost`, single-label names, `.local`, `.internal`, `.lan`, `.home`, `.arpa` or `.ts.net`. 10 s timeout, 1 MB cap per response, 100 items per feed; discovered feeds pass the same check. Feed text is parsed as data (tags stripped, entities decoded), never rendered as HTML. Manual refresh is limited to once a minute per owner. Logs carry counts only | unit `digest-core.test.ts` (blocked hosts, parsing, unsafe links dropped); integration "news digest" (failing source recorded, owner-only sources, rate limit) |
+| T-56 | Info disclosure / Spoofing | A headline link opens something other than a web page | L | L | Low | Only `https:` links are kept (`core_glances.link` pattern), and Today opens them through the `launcher.open` allowlist (T-44) | unit `digest-core.test.ts` ("javascript:" link dropped); e2e "open a headline from Today" |
 
 ### C.8 Phone calendars (Refresh R3 S1, ADR-013 #2)
 
@@ -153,3 +153,13 @@ See [`project-profile.md` §5](project-profile.md). New in Refresh R3 S1: phone 
 | PocketBase integration test (T-10–T-12) runs only in CI, not in the authoring environment of Sprint 1. | Kumi Wai | First green CI run |
 | SA-2026-007: Gmail and Outlook compose intents have no documented from-account selector; until the S4 spike results exist, T-21 relies on the guard sheet and a "Sending from" banner rather than a forced account. | Mara | ADR-007 decision (end of R0) |
 | SA-2026-007: the importer's local SQLite file holds the whole network in plain SQLite on the owner's PC during migration. | Priya | Cutover (delete the file afterwards; Supra---Contacts runbook-migration §4) |
+
+### C.7 EatWell gut health (SA-2026-008 R2 slice 3)
+
+New surface: `eatwell_symptoms` (symptom scores, stool type, notes: health data) and the avoid list; on-phone trigger analysis.
+
+| ID | Category | Threat | Likelihood | Impact | Severity | Control | Verifying test |
+| :-- | :-- | :-- | :-- | :-- | :-- | :-- | :-- |
+| T-52 | Info disclosure | Gut check-ins (health data) leak from the server, the phone, logs or another app | L | H | Medium | Owner-only list/view rules, writes only via ops (T-10); app-owned collection, so other subapps get `SCOPE_DENIED` (T-15); SQLCipher mirror (ADR-004); EatWell never logs record contents; not written to Health Connect | Integration "take gut check-ins"; unit `router.test.ts` own-collection rule |
+| T-53 | Safety (misleading output) | The avoid list misses a trigger (unlabelled ingredients), or "Possible triggers" reads as a diagnosis | M | M | Medium | Dish knowledge fills in likely ingredients when no list exists and errs toward warning; UI says the scan can't see unlabelled ingredients and that a pattern is not proof (elimination trial with the care team) | Unit `triggers.test.ts` (ported + dish knowledge), `gut.test.ts` |
+

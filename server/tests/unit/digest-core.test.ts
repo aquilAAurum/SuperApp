@@ -40,7 +40,7 @@ describe('news digest (ADR-014)', () => {
     expect(hostile[0]!.title).toMatch(/^A alert\(1\) B/);
   });
 
-  it('only fetches public https hosts (T-52)', () => {
+  it('only fetches public https hosts (T-55)', () => {
     expect(lib.safeUrl('https://www.milforddailynews.com/section/feed')).toBeTruthy();
     for (const bad of ['http://www.milforddailynews.com/rss', 'https://127.0.0.1/feed', 'https://localhost/x', 'https://minipc.tail1234.ts.net/x', 'https://printer.local/', 'https://intranet/', 'https://user@evil.example/', 'https://a.example:8443/', 'file:///etc/passwd'])
       expect(lib.safeUrl(bad), bad).toBeNull();
