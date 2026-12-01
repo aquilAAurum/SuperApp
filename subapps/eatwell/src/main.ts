@@ -9,6 +9,8 @@ import { watchAll } from './data.ts';
 import { BUILTIN_BY_REF } from './foods.ts';
 import { FOODDB_ATTRIBUTION } from './fooddb.ts';
 import { Health, type DayActivity } from './health.ts';
+import { ImportError, planImport, summary as importSummary, type ImportPlan } from './importer.ts';
+import { nextReminder, REMINDER_ID, REMINDER_MEALS, reminderTime } from './reminders.ts';
 import {
   aisleFor,
   copyWeek,
@@ -122,10 +124,11 @@ type Sheet =
   /** `plan` set: picking puts the food on the meal plan for that date instead of the diary. */
   | { kind: 'add'; meal: Meal; list: 'recent' | 'favorites' | 'mine'; query: string; plan?: string }
   /** `servings` is a serving count, or for by-weight foods (per 100 g) an amount in `unit`. */
-  | { kind: 'serving'; food: Loggable; meal: Meal; servings: string; unit?: 'g' | 'oz'; entry?: Entry; plan?: string; planItem?: PlanItem }
+  | { kind: 'serving'; food: Loggable; meal: Meal; servings: string; unit?: string; entry?: Entry; plan?: string; planItem?: PlanItem }
   | { kind: 'quick'; meal: Meal }
   | { kind: 'food'; food?: OwnFood; draft: FoodDraft; errors: Partial<Record<keyof FoodDraft, string>>; thenLog?: Meal }
   | { kind: 'weight' }
+  | { kind: 'import'; plan: ImportPlan; file: string; busy: boolean }
   | { kind: 'recipe'; recipe?: Recipe; draft: RecipeDraft; error: string };
 
 let raw: Raw = emptyRaw();
@@ -389,8 +392,28 @@ function mealCard(meal: Meal, kcal: number, entries: Entry[]): HTMLElement {
     'section',
     { class: 'card meal', 'aria-labelledby': `meal-${meal}`, 'data-meal': meal },
     h('div', { class: 'meal-head' }, h('h2', { id: `meal-${meal}` }, MEAL_LABEL[meal]), h('span', { class: 'muted' }, kcal ? `${fmtNum(kcal)} cal` : ''), btn('Add', () => openSheet({ kind: 'add', meal, list: 'recent', query: '' }), 'add', { 'aria-label': `Add food to ${MEAL_LABEL[meal]}` })),
-    entries.length ? list : null,
+    entries.length ? list : repeatButton(meal),
   );
+}
+
+/** "Same as yesterday": one tap re-logs yesterday's version of an empty meal. */
+function repeatButton(meal: Meal): HTMLElement | null {
+  const prev = dayTotals(raw, addDays(date, -1)).byMeal[meal];
+  if (!prev.entries.length) return null;
+  return btn(`Same as yesterday · ${fmtNum(prev.kcal)} cal`, () => run(copyMeal(prev.entries, meal), `${MEAL_LABEL[meal]} copied from yesterday`), 'ghost wide repeat', { 'data-testid': `repeat-${meal}` });
+}
+
+async function copyMeal(entries: Entry[], meal: Meal): Promise<void> {
+  const copies: Entry[] = [];
+  const at = date === localToday() ? new Date().toISOString() : '';
+  for (const e of entries) {
+    const { id: _id, version: _v, deleted: _d, logged_at: _l, ...rest } = e;
+    const data = { ...rest, date, meal, logged_at: at };
+    const id = await save(COLLECTIONS.entries, data as Record<string, unknown>);
+    copies.push({ ...data, id } as Entry);
+  }
+  if (settings().hc_write) void health.writeEntries(copies);
+  void sa.device.haptics('light').catch(() => undefined);
 }
 
 function editEntry(e: Entry): void {
@@ -483,9 +506,19 @@ function addSheet(s: Extract<Sheet, { kind: 'add' }>): HTMLElement {
 
 function openServing(food: Loggable, meal: Meal, plan?: string): void {
   if (isByWeight(food)) {
+    // Household measure first ("1 cup, chopped"), else a typical weight.
+    if (food.portions?.length) return openSheet({ kind: 'serving', food, meal, servings: '1', unit: 'p0', plan });
     const oz = units() === 'imperial';
     openSheet({ kind: 'serving', food, meal, servings: oz ? '4' : '100', unit: oz ? 'oz' : 'g', plan });
   } else openSheet({ kind: 'serving', food, meal, servings: '1', plan });
+}
+
+/** Grams in one of the sheet's units: g, oz, or a household portion p0..p2. */
+function gramsPerUnit(food: Loggable, unit: string | undefined): number {
+  if (unit === 'oz') return G_PER_OZ;
+  const m = /^p(\d)$/.exec(unit ?? '');
+  const portion = m ? food.portions?.[Number(m[1])] : undefined;
+  return portion ? portion[1] : 1;
 }
 
 const G_PER_OZ = 28.3495;
@@ -495,7 +528,7 @@ const fmtAmount = (grams: number) => (units() === 'imperial' ? `${round(grams / 
 function servingsOf(s: Extract<Sheet, { kind: 'serving' }>): number | null {
   if (!isByWeight(s.food)) return parseServings(s.servings);
   const v = Number(s.servings.replace(',', '.'));
-  const grams = s.unit === 'oz' ? v * G_PER_OZ : v;
+  const grams = v * gramsPerUnit(s.food, s.unit);
   if (!Number.isFinite(grams) || grams <= 0 || grams > 5000) return null;
   return round(grams / 100, 3);
 }
@@ -515,7 +548,7 @@ function servingSheet(s: Extract<Sheet, { kind: 'serving' }>): HTMLElement {
     const x = scale(s.food, n);
     totals.replaceChildren(h('b', null, `${fmtNum(x.kcal)} cal`), ` · Protein ${round(x.protein_g ?? 0, 1)} g · Carbs ${round(x.carbs_g ?? 0, 1)} g · Fat ${round(x.fat_g ?? 0, 1)} g`);
   };
-  const step = byWeight ? (s.unit === 'oz' ? 1 : 25) : 0.25;
+  const step = byWeight ? (s.unit === 'g' || !s.unit ? 25 : s.unit === 'oz' ? 1 : 0.25) : 0.25;
   const input = h('input', {
     id: 'servings',
     type: 'number',
@@ -552,17 +585,17 @@ function servingSheet(s: Extract<Sheet, { kind: 'serving' }>): HTMLElement {
         'select',
         {
           id: 'serving-unit',
-          'aria-label': 'Unit',
-          class: 'unit',
           onchange: (ev: Event) => {
-            const next = (ev.currentTarget as HTMLSelectElement).value as 'g' | 'oz';
-            const v = Number(s.servings.replace(',', '.')) || 0;
-            s.servings = String(next === s.unit ? v : next === 'oz' ? round(v / G_PER_OZ, 1) : Math.round(v * G_PER_OZ));
+            const next = (ev.currentTarget as HTMLSelectElement).value;
+            const grams = (Number(s.servings.replace(',', '.')) || 0) * gramsPerUnit(s.food, s.unit);
+            const v = grams / gramsPerUnit(s.food, next);
+            s.servings = String(next === 'g' ? Math.round(v) : round(v, next === 'oz' ? 1 : 2));
             s.unit = next;
             render();
           },
         },
-        h('option', { value: 'g', selected: s.unit !== 'oz' }, 'g'),
+        ...(s.food.portions ?? []).map(([label, g], i) => h('option', { value: `p${i}`, selected: s.unit === `p${i}` }, `× ${label} (${Math.round(g)} g)`)),
+        h('option', { value: 'g', selected: s.unit === 'g' || !s.unit }, 'g'),
         h('option', { value: 'oz', selected: s.unit === 'oz' }, 'oz'),
       )
     : null;
@@ -575,8 +608,9 @@ function servingSheet(s: Extract<Sheet, { kind: 'serving' }>): HTMLElement {
       'div',
       { class: 'row' },
       h('label', { for: 'servings' }, byWeight ? 'Amount' : 'Servings'),
-      h('div', { class: 'stepper' }, btn('−', () => bump(-step), 'icon', { 'aria-label': byWeight ? 'Less' : 'Fewer servings' }), input, unitSelect, btn('+', () => bump(step), 'icon', { 'aria-label': byWeight ? 'More' : 'More servings' })),
+      h('div', { class: 'stepper' }, btn('−', () => bump(-step), 'icon', { 'aria-label': byWeight ? 'Less' : 'Fewer servings' }), input, btn('+', () => bump(step), 'icon', { 'aria-label': byWeight ? 'More' : 'More servings' })),
     ),
+    unitSelect ? h('div', { class: 'field' }, h('label', { for: 'serving-unit' }, 'Unit'), unitSelect) : null,
     h('div', { class: 'row' }, h('label', { for: 'serving-meal' }, 'Meal'), mealSelect(s.meal, (m) => (s.meal = m), 'serving-meal')),
     h('p', { class: 'muted small' }, `${s.plan || s.planItem ? 'Plan · ' : ''}${dayLabel(s.planItem?.date ?? s.plan ?? s.entry?.date ?? date, localToday())}`),
     totals,
@@ -959,12 +993,113 @@ function goalsView(): HTMLElement {
         : null,
       toggle('g-exercise', 'Add exercise calories to my budget', s.exercise_adds, (v) => set('exercise_adds', v), 'Uses active calories from your watch or phone.'),
       toggle('g-hcwrite', 'Save meals, weight and water to Health Connect', s.hc_write, (v) => set('hc_write', v), 'So your watch and other health apps see them.'),
+      h('h2', null, 'Reminders'),
+      toggle('g-remind', 'Remind me to log meals', Boolean(s.remind_meals), (v) => set('remind_meals', v), 'One gentle reminder for the next meal you have not logged. Never during quiet hours.'),
+      h(
+        'div',
+        { class: 'grid3' },
+        ...REMINDER_MEALS.map((m) =>
+          h(
+            'div',
+            { class: 'field' },
+            h('label', { for: `g-remind-${m}` }, MEAL_LABEL[m]),
+            h('input', {
+              id: `g-remind-${m}`,
+              type: 'time',
+              value: reminderTime(s, m) ?? '',
+              oninput: (ev: Event) => {
+                goalsDirty = true;
+                (draft as Record<string, unknown>)[`remind_${m}`] = (ev.currentTarget as HTMLInputElement).value;
+              },
+            }),
+          ),
+        ),
+      ),
       h('h2', null, 'Food list'),
       toggle('g-gentle', 'Gentle mode', s.gentle_mode, (v) => set('gentle_mode', v), 'Shows low-residue, easy-to-digest choices first in search, marked "Gentle".'),
       err,
       h('button', { type: 'submit', class: 'primary wide', 'data-testid': 'goals-save' }, 'Save goals'),
     ),
+    h(
+      'section',
+      { class: 'card', 'aria-labelledby': 'imp-h' },
+      h('h2', { id: 'imp-h' }, 'Bring over the old EatWell app'),
+      h('p', { class: 'muted small' }, 'Pick a backup file (eatwell-backup-YYYY-MM-DD.json, saved daily in Documents/EatWell by the old app). Meals, weights, water, recipes, the meal plan and your profile are added; nothing here is overwritten, and importing the same file twice adds nothing new.'),
+      btn('Import a backup', () => run(startImport()), 'ghost wide', { 'data-testid': 'import-start' }),
+    ),
   );
+}
+
+// ------------------------------------------------------------------ Import from the old app (R2)
+
+async function startImport(): Promise<void> {
+  const { files } = await sa.files.pick({ accept: ['application/json', '.json'] });
+  const f = files[0];
+  if (!f) return;
+  const bytes = Uint8Array.from(atob(f.dataBase64), (c) => c.charCodeAt(0));
+  try {
+    const plan = planImport(new TextDecoder().decode(bytes), raw);
+    openSheet({ kind: 'import', plan, file: f.name, busy: false });
+  } catch (err) {
+    if (err instanceof ImportError) return toast(err.message, 'error');
+    throw err;
+  }
+}
+
+function importSheet(s: Extract<Sheet, { kind: 'import' }>): HTMLElement {
+  const p = s.plan;
+  const nothing = importSummary(p) === 'nothing new' && !p.settings;
+  const go = () => {
+    s.busy = true;
+    render();
+    run(
+      runImport(p).then(() => closeSheet(true)),
+      `Imported ${importSummary(p)}.`,
+    );
+  };
+  return h(
+    'div',
+    { class: 'sheet', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'sheet-title' },
+    sheetHeader('Import backup'),
+    h('p', { class: 'muted small' }, s.file),
+    h('p', { 'data-testid': 'import-summary' }, nothing ? 'Everything in this backup is already in EatWell.' : `Ready to add ${importSummary(p)}${p.settings ? ', and fill in your profile' : ''}.`),
+    p.skipped ? h('p', { class: 'muted small' }, `${p.skipped.toLocaleString()} already here from an earlier import.`) : null,
+    p.notImported.symptoms ? h('p', { class: 'muted small' }, `${p.notImported.symptoms} symptom logs stay in the backup file for now; EatWell will read them when symptom tracking arrives.`) : null,
+    nothing ? null : btn(s.busy ? 'Importing…' : 'Import', go, 'primary wide', { disabled: s.busy, 'data-testid': 'import-go' }),
+  );
+}
+
+async function runImport(p: ImportPlan): Promise<void> {
+  const put = async (collection: string, rows: { id: string }[]) => {
+    for (const { id, ...data } of rows) await sa.data.create(collection, data as Record<string, unknown>, id);
+  };
+  await put(COLLECTIONS.recipes, p.recipes);
+  await put(COLLECTIONS.entries, p.entries);
+  await put(COLLECTIONS.weights, p.weights);
+  await put(COLLECTIONS.water, p.water);
+  await put(COLLECTIONS.plan, p.plan);
+  if (p.settings) await saveSettings(p.settings);
+}
+
+// ------------------------------------------------------------------ Meal reminders (R2)
+
+let reminderKey = '';
+/** Keeps the one pending "eatwell-meal" reminder aimed at the next meal not yet logged. */
+function aimReminder(): void {
+  const s = settings();
+  const next = nextReminder(s, raw, new Date());
+  const key = next ? `${next.meal}@${next.at}` : 'none';
+  if (key === reminderKey) return;
+  const wasOn = reminderKey !== '' && reminderKey !== 'none';
+  reminderKey = key;
+  if (next) {
+    void sa.notify
+      .post({ id: REMINDER_ID, channel: 'nudges', title: next.title, body: next.body, at: next.at, deepLink: 'superapp://eatwell/' })
+      .catch((err) => {
+        reminderKey = '';
+        if (err instanceof BridgeError && err.code === 'SCOPE_DENIED') toast('Reminders need notification permission. You can allow it in Supra → Settings → Permissions.', 'error');
+      });
+  } else if (wasOn || s.remind_meals === false) void sa.notify.cancel(REMINDER_ID).catch(() => undefined);
 }
 
 // ------------------------------------------------------------------ Plan (meal plan for a week)
@@ -1288,7 +1423,7 @@ function render(): void {
   const focusId = active?.id;
   if (top) {
     const body =
-      top.kind === 'add' ? addSheet(top) : top.kind === 'serving' ? servingSheet(top) : top.kind === 'quick' ? quickSheet(top) : top.kind === 'food' ? foodSheet(top) : top.kind === 'recipe' ? recipeSheet(top) : weightSheet();
+      top.kind === 'add' ? addSheet(top) : top.kind === 'serving' ? servingSheet(top) : top.kind === 'quick' ? quickSheet(top) : top.kind === 'food' ? foodSheet(top) : top.kind === 'recipe' ? recipeSheet(top) : top.kind === 'import' ? importSheet(top) : weightSheet();
     main.replaceChildren(body);
     $('nav').replaceChildren();
   } else {
@@ -1315,6 +1450,7 @@ async function main(): Promise<void> {
     // throw away something the owner is typing: open forms keep their state until they close.
     const top = sheet();
     if (first || (!top && !(tab === 'goals' && goalsDirty)) || top?.kind === 'add') render();
+    aimReminder();
   });
   await sa.app.ready();
   void loadActivity();

@@ -79,6 +79,10 @@ export interface Settings extends Synced {
   exercise_adds?: boolean;
   hc_write?: boolean;
   gentle_mode?: boolean;
+  remind_meals?: boolean;
+  remind_breakfast?: string;
+  remind_lunch?: string;
+  remind_dinner?: string;
 }
 
 export interface Raw {
@@ -338,6 +342,8 @@ export interface Loggable extends Nutrients {
   source: 'builtin' | 'db' | 'own' | 'recipe' | 'recent';
   favorite: boolean;
   gentle?: boolean;
+  /** Household measures for by-weight foods (per 100 g), e.g. ["1 cup, chopped", 91]. */
+  portions?: [string, number][];
 }
 
 export const builtinRef = (f: BuiltinFood) => `b:${f.key}`;
@@ -392,7 +398,7 @@ export function catalog(raw: Raw): Loggable[] {
   const favs = favoriteRefs(raw);
   const own = raw.foods.filter((f) => !f.deleted && !f.builtin_ref).map(loggableFromOwn);
   const builtin = BUILTIN_FOODS.map((f) => loggableFromBuiltin(f, Boolean(favs.get(builtinRef(f))?.favorite)));
-  const db = dbFoods().map((f): Loggable => ({ ref: f.ref, name: f.name, serving_label: PER_100G, source: 'db', favorite: Boolean(favs.get(f.ref)?.favorite), ...f.n }));
+  const db = dbFoods().map((f): Loggable => ({ ref: f.ref, name: f.name, serving_label: PER_100G, source: 'db', favorite: Boolean(favs.get(f.ref)?.favorite), portions: f.portions, ...f.n }));
   const recipes = raw.recipes.filter((r) => !r.deleted).map(loggableFromRecipe);
   return [...recipes, ...own, ...builtin, ...db];
 }

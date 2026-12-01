@@ -210,6 +210,14 @@ describe('eatwell subapp collections (SA-2026-008)', () => {
     expect((await op('eatwell_plan', rid(), 'create', { date: '2026-11-30', meal: 'second breakfast', name: 'x' })).status).toBe(400);
   });
 
+  it('settings take meal reminder times (R2) and reject bad ones', async () => {
+    const id = rid();
+    const ok = await op('eatwell_settings', id, 'create', { remind_meals: true, remind_breakfast: '07:30', remind_lunch: '', remind_dinner: '19:00' });
+    expect(ok.status).toBe(200);
+    expect(ok.body.record).toMatchObject({ remind_meals: true, remind_breakfast: '07:30', remind_lunch: '' });
+    expect((await op('eatwell_settings', rid(), 'create', { remind_dinner: '7pm' })).status).toBe(400);
+  });
+
   it('reject malformed diary records', async () => {
     expect((await op('eatwell_entries', rid(), 'create', { date: '28/11/2026', meal: 'breakfast', name: 'Bad date' })).status).toBe(400);
     expect((await op('eatwell_entries', rid(), 'create', { date: '2026-11-28', meal: 'brunch', name: 'Bad meal' })).status).toBe(400);

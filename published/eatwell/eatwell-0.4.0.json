@@ -1,7 +1,7 @@
 {
   "id": "eatwell",
   "name": "EatWell",
-  "version": "0.2.0",
+  "version": "0.4.0",
   "sdk": ">=1.1 <2.0",
   "entry": "index.html",
   "formFactors": [
@@ -15,7 +15,9 @@
     "optional": [
       "device.health.read",
       "device.health.write",
-      "device.haptics"
+      "device.haptics",
+      "notify.post",
+      "files.read"
     ]
   },
   "collections": [
@@ -23,7 +25,10 @@
     "eatwell_foods",
     "eatwell_weights",
     "eatwell_water",
-    "eatwell_settings"
+    "eatwell_settings",
+    "eatwell_recipes",
+    "eatwell_plan",
+    "eatwell_groceries"
   ],
   "events": {
     "emits": [],
