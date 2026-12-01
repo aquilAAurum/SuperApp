@@ -6,7 +6,7 @@
  *     not assumed (spec principle "device-agnostic contracts").
  */
 import { Capacitor, registerPlugin } from '@capacitor/core';
-import type { DeviceCalendar, DeviceEvent } from '../calendar/device.ts';
+import type { Attendee, DeviceCalendar, DeviceEvent } from '../calendar/device.ts';
 import { App } from '@capacitor/app';
 import { AppLauncher } from '@capacitor/app-launcher';
 import { Device } from '@capacitor/device';
@@ -59,6 +59,7 @@ interface DeviceCalendarNative {
   calendars(): Promise<{ calendars: DeviceCalendar[] }>;
   events(o: { from: number; to: number; calendarIds: string[] }): Promise<{ events: DeviceEvent[] }>;
   open(o: { eventId: string; begin: number }): Promise<{ opened: boolean }>;
+  attendees(o: { eventId: string }): Promise<{ attendees: Attendee[] }>;
 }
 const DeviceCalendarPlugin = registerPlugin<DeviceCalendarNative>('DeviceCalendar');
 
@@ -71,6 +72,8 @@ export interface CalendarPort {
   calendars(): Promise<DeviceCalendar[]>;
   events(from: number, to: number, calendarIds: string[]): Promise<DeviceEvent[]>;
   open(eventId: string, begin: number): Promise<boolean>;
+  /** Who is invited to one event (read on demand, never stored). */
+  attendees(eventId: string): Promise<Attendee[]>;
 }
 
 export interface DeviceSummary {
@@ -370,6 +373,7 @@ export class CapabilityBroker {
     calendars: async () => (this.isNative ? (await DeviceCalendarPlugin.calendars()).calendars : []),
     events: async (from, to, calendarIds) => (this.isNative && calendarIds.length ? (await DeviceCalendarPlugin.events({ from, to, calendarIds })).events : []),
     open: async (eventId, begin) => (this.isNative ? (await DeviceCalendarPlugin.open({ eventId, begin })).opened : false),
+    attendees: async (eventId) => (this.isNative ? (await DeviceCalendarPlugin.attendees({ eventId })).attendees : []),
   };
 
   // --- share (SA-2026-004 S4) ---

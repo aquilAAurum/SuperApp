@@ -35,6 +35,12 @@ Three slices, each a PR with an APK:
 | **S2** | Local suggested blocks (Accept / Dismiss); quick-add grammar (times, durations, `+Nm drive/prep`, calories, "call <name>") + context chips | ADR-012 #5; I-14 | Built 2026-11-30 |
 | **S3** | Digest: News headlines (mini PC cron, max 2) and the Weather glance (published by Weather R1; Today already shows a tile for any server glance) | ADR-014 (Accepted 2026-11-29: owner-listed RSS, four Milford sources) | Built 2026-11-30 (news); Weather glance waits for Weather R1 |
 
+### Build notes (S1.1)
+
+- **Layout:** the shell's base styles make inputs and selects full width, so the checkbox grew into a large square and each calendar name was squeezed to one letter per line beside a full-width select. Each calendar is now a stacked block (name, account, then *Events are…*), with a normal checkbox.
+- **Colours:** `DeviceCalendarPlugin.events` returns `DISPLAY_COLOR` (the event's own colour, else its calendar's). When a calendar shows more than one colour, Settings lists each one with *Same as calendar* or a category. Precedence: the event's own choice, then its colour's, then its calendar's.
+- **Event sheet:** a tap on a calendar event opens it. It shows *Whose event* chips (stored per event id, last 300), the attendees (`attendees(eventId)`, read on open), and *Open in Calendar*. Attendees match contacts on email (the owner's own address is left out). Matched contacts get **Card** and **Log meeting** (touch route, kind Meeting, the event title as the note); others get **Add to Contacts**, which opens Contacts 0.4.3 at `/new?name=…&email=…`. If that email already belongs to a contact, Contacts opens their card instead.
+
 ### Build notes (S2)
 
 - **Quick-add grammar** (`src/today/grammar.ts`, deterministic, local): day (`today`, `tomorrow`, weekday names), time (`3pm`, `3:30pm`, `15:30`, `noon`), length (`for 45m`, `for 1h30`), a buffer (`+15m drive`, `+10m prep`, saved as its own block ending when the item starts), category tags (`#partner`, `#kid1`, `#fyi`…), `remind me to …`, `focus 2h`, and `call / text / email <name>`, which links the task to the contact's card when the name matches exactly one person. The form fills in from what you type; a field you set by hand is never overwritten. Chips under the box show what was understood.
@@ -55,6 +61,7 @@ Three slices, each a PR with an APK:
 | Slice | Items | Ref | State |
 | :-- | :-- | :-- | :-- |
 | **S1** | Read-only phone calendars on Today and Week: in-repo CalendarProvider plugin, `READ_CALENDAR` asked from Settings, per-calendar category or hidden, declined hidden, tentative as FYI, tap opens the event in the calendar app | ADR-013 #2, §2.1; T-54 | Built 2026-12-01 |
+| **S1.1** | After the phone check (Nick, 2026-12-01): Settings → Calendars layout fixed; categories per **event colour** within a calendar (a shared calendar colour-coded by person) and per **single event**; an event sheet on Today with attendees linked to Contacts (Open card, Log meeting, Add to Contacts → Contacts 0.4.3 prefilled form) | ADR-013 §2.1; T-54 | Built 2026-12-01 |
 | **S2** | Cached Today snapshot painted on cold start (baseline ~3 s, D10 2026-11-29 #14) | I-9; T-57, T-58 | Built 2026-12-01 |
 | **S3** | WorkManager unmetered background sync and subapp update checks | I-8, I-11 | |
 | **S4** | Actionable EatWell / Contacts nudges (channels, quiet hours and lock-screen policy exist since M4 S3) | ADR-015 | After EatWell R2 |

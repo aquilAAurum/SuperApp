@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { addDays, alumniOf, buildModel, cadenceLabel, reachTargets, launchUrl, identityFor, fromReminder, openerApp, departmentOf, withDepartment, sharedBackground, seniorityOf, vaultAttributes, cardView, consolidatedLinks, sharedWork, dueList, emptyRaw, graphData, healthOf, linkGroups, nextScheduled, search, sharedContext, touchWrites, upcomingDates, validatePersonEdit, type Raw } from './model.ts';
+import { entityWithEmail, newContactWrites, parseNewRoute, addDays, alumniOf, buildModel, cadenceLabel, reachTargets, launchUrl, identityFor, fromReminder, openerApp, departmentOf, withDepartment, sharedBackground, seniorityOf, vaultAttributes, cardView, consolidatedLinks, sharedWork, dueList, emptyRaw, graphData, healthOf, linkGroups, nextScheduled, search, sharedContext, touchWrites, upcomingDates, validatePersonEdit, type Raw } from './model.ts';
 
 // Fictional people and organisations only (Supra---Contacts AGENTS.md rule 5).
 const id = (s: string) => s.padEnd(15, '0').slice(0, 15);
@@ -344,3 +344,30 @@ describe('0.4.0 reach', () => {
     expect(identityFor(m, E.ben)?.label).toBe('Milford');
   });
 });
+
+describe('0.4.3 new contact from a calendar attendee', () => {
+  it('reads the prefill route, trimming and refusing a bad email', () => {
+    expect(parseNewRoute('/new?name=%20Ava%20Torres%20&email=AVA%40Northwind.example')).toEqual({ name: 'Ava Torres', email: 'ava@northwind.example' });
+    expect(parseNewRoute('/new?name=Bob&email=not-an-email')).toEqual({ name: 'Bob', email: '' });
+    expect(parseNewRoute('/new')).toEqual({ name: '', email: '' });
+    expect(parseNewRoute('/person/abc')).toBeNull();
+  });
+
+  it('builds entity, person and primary email records; finds an existing email first', () => {
+    const w = newContactWrites('  Mia   Lund ', 'Mia@Example.com');
+    if (!w.ok) throw new Error(w.error);
+    expect(w.entity).toEqual({ kind: 'person', kind_source: 'default', title: 'Mia Lund', title_key: 'mia lund' });
+    expect(w.person('e1')).toEqual({ entity: 'e1', display_name: 'Mia Lund' });
+    expect(w.point!('e1')).toMatchObject({ entity: 'e1', channel: 'email', value_norm: 'mia@example.com', is_primary: true, is_valid: true });
+    expect(newContactWrites('', 'x@y.z')).toEqual({ ok: false, error: 'Enter a name.' });
+    expect(newContactWrites('X', 'bad')).toMatchObject({ ok: false });
+    const ok = newContactWrites('No Email', '');
+    expect(ok.ok && ok.point).toBeNull();
+    const raw = fixture();
+    raw.points.push({ id: 'cpx000000000001', entity: E.ava, channel: 'email', value: 'Ava@Home.example', value_norm: 'ava@home.example', is_valid: true });
+    const m = buildModel(raw, TODAY);
+    expect(entityWithEmail(m, 'AVA@home.example')).toBe(E.ava);
+    expect(entityWithEmail(m, 'nobody@x.example')).toBeNull();
+  });
+});
+

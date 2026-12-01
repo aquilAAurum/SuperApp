@@ -96,6 +96,7 @@ class DeviceCalendarPlugin : Plugin() {
             CalendarContract.Instances.CALENDAR_ID,
             CalendarContract.Instances.SELF_ATTENDEE_STATUS,
             CalendarContract.Instances.STATUS,
+            CalendarContract.Instances.DISPLAY_COLOR,
         )
         val selection = "${CalendarContract.Instances.CALENDAR_ID} IN (${ids.joinToString(",") { "?" }})"
         val out = JSArray()
@@ -110,11 +111,48 @@ class DeviceCalendarPlugin : Plugin() {
                         .put("allDay", c.getInt(4) == 1)
                         .put("calendarId", c.getLong(5).toString())
                         .put("selfStatus", c.getInt(6))
-                        .put("status", c.getInt(7)),
+                        .put("status", c.getInt(7))
+                        // The event's own colour when it has one, else its calendar's (how shared calendars are colour-coded).
+                        .put("color", c.getInt(8)),
                 )
             }
         }
         call.resolve(JSObject().put("events", out))
+    }
+
+    /**
+     * Who is invited to one event: name, email, response and whether they organise it. Read when the
+     * owner opens the event on Today; never stored by the shell.
+     */
+    @PluginMethod
+    fun attendees(call: PluginCall) {
+        if (!granted()) return call.reject("Calendar permission not granted", "PERMISSION_DENIED")
+        val id = call.getString("eventId")?.toLongOrNull() ?: return call.reject("eventId required", "INVALID_PARAMS")
+        val projection = arrayOf(
+            CalendarContract.Attendees.ATTENDEE_NAME,
+            CalendarContract.Attendees.ATTENDEE_EMAIL,
+            CalendarContract.Attendees.ATTENDEE_STATUS,
+            CalendarContract.Attendees.ATTENDEE_RELATIONSHIP,
+        )
+        val out = JSArray()
+        context.contentResolver.query(
+            CalendarContract.Attendees.CONTENT_URI,
+            projection,
+            "${CalendarContract.Attendees.EVENT_ID} = ?",
+            arrayOf(id.toString()),
+            null,
+        )?.use { c ->
+            while (c.moveToNext() && out.length() < 100) {
+                out.put(
+                    JSObject()
+                        .put("name", (c.getString(0) ?: "").take(200))
+                        .put("email", (c.getString(1) ?: "").take(254))
+                        .put("status", c.getInt(2))
+                        .put("organizer", c.getInt(3) == CalendarContract.Attendees.RELATIONSHIP_ORGANIZER),
+                )
+            }
+        }
+        call.resolve(JSObject().put("attendees", out))
     }
 
     /** Opens one event in the phone's calendar app (read-only hand-off; no data comes back). */
