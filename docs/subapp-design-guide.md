@@ -41,20 +41,22 @@ Methods come from `packages/contracts/src/methods.ts`. `since` is the milestone 
 
 | Namespace | Methods | Scope | Since | Status | SDK helper |
 | :-- | :-- | :-- | :-- | :-- | :-- |
-| `app` | `ready`, `setTitle`, `close`, `getContext` | none | M2 | **Implemented** | `sa.app.*` |
+| `app` | `ready`, `setTitle`, `close`, `getContext`, `handleBack` | none | M2/M4 | **Implemented** | `sa.app.*` |
 | `sys` | `capabilities`, `log` | none | M2 | **Implemented** | `sa.sys.*` |
 | `data` | `list`, `get`, `create`, `update`, `delete`, `subscribe`, `unsubscribe` | `data.own` or `core.<x>.read\|write` | M3 | **Implemented** | `sa.data.*` |
-| `nav` | `share` | `nav.open` | M4 | Planned | `sa.call` |
-| `launcher` | `open` | `apps.launch` (consent) | M4 | Planned | `sa.call` |
-| `files` | `pick`, `upload`, `getUrl` | `files.read`/`files.write` (consent) | M4 | Planned | `sa.call` |
-| `notify` | `post`, `cancel`, `badge` | `notify.post` (consent) | M4 | Planned | `sa.call` |
-| `device` | `info`, `battery`, `network`, `haptics` | `device.<x>` | M4 | Planned | `sa.call` |
-| `device` | `location`, `contacts.list` | `device.location`, `device.contacts.read` (consent) | M4 | Planned | `sa.call` |
-| `nav` | `open`, `back` | `nav.open` / none | M5 | Planned | `sa.call` |
+| `files` | `pick`, `upload`, `get`, `getUrl` | `files.read`/`files.write` (consent) | M4 | **Implemented** | `sa.files.*` |
+| `nav` | `share` | `nav.open` | M4 | **Implemented** | `sa.nav.share`; share-in via `sa.onShare` |
+| `notify` | `post`, `cancel`, `badge` (channels, actions, quiet hours per ADR-015) | `notify.post` (consent); `notify.alerts` for the `alerts` channel | M4 | **Implemented** | `sa.notify.*` |
+| `launcher` | `open` (allowlisted links and packages) | `apps.launch` (consent) | M4 | **Implemented** | `sa.call` |
+| `device` | `info`, `battery`, `network`, `location`, `contacts.list`, `haptics` | `device.<x>`; location and contacts need consent | M4 | **Implemented** | `sa.device.haptics`, else `sa.call` |
+| `device.health` | `status`, `request`, `read` (daily aggregates), `write`, `delete` | `device.health.read`/`.write` (consent, ADR-010) | M4 | **Implemented** | `sa.device.health.*` |
+| `nav` | `open` (another app's `superapp://` link), `back` | `nav.open` / none | M5 | Planned | `sa.call` |
 | `bus` | `emit`, `on`, `off`, `request` | `bus.emit:<topic>`, `bus.listen:<topic>` | M5 | Planned | `sa.call`, `sa.on` |
 | `ha` | `states`, `call`, `subscribe` | `home.read`, `home.control` (consent) | M6 | Planned | `sa.call` |
 | `media` | `search`, `item`, `streamUrl`, `playOn` | `media.read`, `media.play` | M6 | Planned | `sa.call` |
 | `ai` | `chat` | `ai.chat` (consent) | M6 | Planned | `sa.call` |
+
+The bridge API is at **1.4** on `main` (`packages/contracts/src/version.ts`); check `sys.capabilities().methods` rather than this table at runtime. `hello` is deprecated (ADR-012) and kept only as a bridge test fixture; `subapps/contacts` and `subapps/eatwell` are the fuller real examples.
 
 Pushed events (subscribe with `sa.on(topic, fn)`): `data.changed` (used by `sa.data.subscribe`) and `data.sync_failed` (wrapped by `sa.data.onSyncFailed`). Bus topics arrive the same way from M5.
 
@@ -63,7 +65,7 @@ The welcome you get from `await sa.ready` carries: `apiVersion`, `grantedScopes`
 ## 3. Scopes and permissions
 
 - **Declare every scope you call** in `app.json` (`scopes.required` or `scopes.optional`). An undeclared call returns `SCOPE_DENIED` and is logged against your app id in Diagnostics.
-- **Consent scopes** need the owner's yes on a consent sheet before first use: `device.location`, `device.contacts.read`, `files.read`, `files.write`, `notify.post`, `home.control`, `apps.launch`, `ai.chat`. Consent sheets arrive in M4; until then these calls are denied.
+- **Consent scopes** need the owner's yes on a consent sheet before first use: `device.location`, `device.contacts.read`, `files.read`, `files.write`, `notify.post`, `home.control`, `apps.launch`, `ai.chat`. The shell shows its consent sheet on first use (Allow / Allow once / Don't allow); the owner can reset decisions in Settings → Permissions, which ends the app's session. `device.health.read`/`.write` (ADR-010) and `notify.alerts` (ADR-015) are consent scopes too.
 - **Data scopes are worked out per call from the collection name:**
   - `<yourid>_*` → `data.own`, and the collection must also be listed in `app.json` `collections`.
   - `core_<x>` → `core.<x>.read` or `core.<x>.write` (shared collections like `core_people`).
@@ -89,6 +91,8 @@ The shell loads your `index.html` with `sandbox="allow-scripts allow-forms"` (op
 | `base-uri` | `'none'` | Don't add `<base>`; the shell sets it |
 
 Also blocked by the opaque origin and Permissions Policy: `localStorage`, `sessionStorage`, IndexedDB and cookies (they throw or return nothing); camera, microphone, geolocation, USB, Bluetooth, clipboard read, screen capture; popups and top-level navigation. The `hello` app's isolation check (`subapps/hello/src/isolation.ts`) proves these in E2E.
+
+WebAssembly is also unavailable: `script-src` has no `'wasm-unsafe-eval'`, and `worker-src 'none'` blocks the workers most WASM libraries (for example OCR or audio codecs) rely on. Heavy processing belongs in the shell (a native plugin) or on the mini PC.
 
 Code-level rules (ESLint, CI-enforced): import only `@superapp/sdk`; no `innerHTML`, `outerHTML`, `insertAdjacentHTML` or `{@html}`; no `alert`/`confirm`/`prompt`.
 

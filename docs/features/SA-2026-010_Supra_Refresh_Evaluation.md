@@ -1,7 +1,7 @@
 # Feature Name: Supra refresh (evaluation of the UI & Architecture Redesign Specification)
 
 - **Feature ID:** SA-2026-010
-- **Version:** 0.5   · **Status:** Approved   · **Date:** 2026-11-28
+- **Version:** 0.6   · **Status:** Approved   · **Date:** 2026-11-28
 - **Owner(s):** Qz (product), Jane (design), Russ (shell/server), Priya (security)   · **T-Shirt Size:** XL (whole spec) / M (Option A)
 - **Source:** *Supra Super App: UI & Architecture Redesign Specification* (11 pages, Nick, 2026-11-28)
 - **Sequencing:** starts after the current Contacts, Weather and EatWell work is completed
@@ -186,7 +186,62 @@ Source: `aquilAAurum/weather` `docs/SA-2026-009_Weather_And_Sky.md` v0.6 (planni
 | W-5 | Weather R1 depends on M4 (`device.location`, `notify.post`) and self-hosted ntfy, none of which are built. | **Decided (Nick, 2026-11-28): no Weather code until M4.** Build M4's location and notifications **before** Weather R1. ADR-015 (notification policy, Refresh R3) adopts ntfy and the Weather PRD's quiet hours and budget, so there is one policy for all apps. |
 | W-6 | Weather says "same token set as EatWell" and puts outlier lists in Diagnostics. | Inherits tokens v2 (ADR-012 #2). Diagnostics is reached from Settings. No conflict. |
 
+## 9. Re-check against revisions 0–7 of the spec, and what is left (2026-12-02)
+
+Nick shared all eight drafts of the redesign specification (four to eleven pages; revisions 5 and 6 are identical). Revision 7 is the 11-page document this evaluation was written against, and it contains every item from the earlier drafts except two that it deliberately reversed: the **live time needle** on a timeline (revision 7 drops timeline bars on Today) and a **visible "Synced" pill** (revision 7 hides sync when healthy). Both reversals match what was built. **No new requirement** appears in the drafts, so §6's decisions stand.
+
+### 9.1 Disposition of every revision 7 item
+
+**Built** means on `main` as of PR #52. **Verify** means believed built but not yet confirmed on the Pixel. Items marked **P2-n** are scheduled in [`Phase_2_Plan.md`](../sprints/phase-2/Phase_2_Plan.md).
+
+| Spec § | Item | Disposition |
+| :-- | :-- | :-- |
+| 1 | Continuous scroll, contained people carousel, four zones | Built (R1) |
+| 2 | 5S: utilities moved to Settings, open hours collapsed, thumb-zone actions, fixed domain colours, "First L." names, one threshold header, standard tile anatomy, auto-surfacing and auto-collapse, pull-only news, neutral surfaces until a breach | Built (R1, R2) |
+| 3 | Tokens (canvas, card, elevated, hairline, text, cobalt, domain hues), translucent badges | Built: tokens v2.0.0 with the I-17 contrast fixes |
+| 3.1 | Two-channel encoding (category colour + subapp glyph; solid vs dashed for commitment vs FYI) | Built for self-tagged categories (ADR-013 #1); multi-person family data **Later** (I-5 phase 2) |
+| 4.1 | 44 dp header, silent sync indicator, slim week strip | Built (R1); week paging added after the phone check |
+| 4.2 | Free time card, *Block 2h focus* split | Built (R1) |
+| 4.3 | People to reach, de-duplicated header, bottom sheet with Log touch and Message | Built (R1, R2 S1); Hello banner **dropped** (Hello deprecated, §6 #1) |
+| 4.4 | Dense chronological stack, collapsed open window, suggested blocks with Accept/Dismiss, Week filter chips | Built (R1, R2 S2) |
+| 4.4 | Week view **parallel lanes** for simultaneous commitments; FYI as top-of-hour strips | **P2-4** (Week is a list today) |
+| 4.5 | `+25m drive +10m prep` parsing | Built (R2 S2, saved as a buffer block) |
+| 4.5 | Leave-by lead-in, preset chips, prep-start traffic pull, Navigate at departure | **P2-4** (routing provider decision first, I-6) |
+| 4.6 | Capped news card (2 headlines), live tiles | Built (R2 S3); Weather tile waits for Weather R1 (**P2-3**) |
+| 5 | Five-slot dock, Settings relocation, inbox-zero collapse | Built (R1) |
+| 6.1 | Local-first writes, exception-only sync telemetry | Built (ADR-004, R1); one-frame write budget **P2-1** (measure) |
+| 6.2 | Swipe-to-resolve with haptic tick | Built for own tasks (R2 S1); people strip uses the sheet instead (scroll conflict) |
+| 6.2 | Tile → subapp shared-element transition (200–250 ms) | **P2-4** (polish; Reduce motion respected) |
+| 6.3 | Actionable notifications (Log, Mark reached, Snooze) | Built (R3 S4) |
+| 6.3 | Home and lock-screen widgets | **P2-4**, needs an ADR (plaintext snapshot, I-15) and an ADR-016 revisit (widgets are a listed trigger) |
+| 6.4 | Command bar grammar and context chips | Built (R2 S2) |
+| 6.4 | "550 cal chicken & rice" → EatWell | **P2-2** (needs a prefilled EatWell route; cross-app `nav.open` is M5) |
+| 6.5 | Collapse states, tabular numerals, line clamping | Built (R1) |
+| 7.1 | Viewport lock, contained carousel, 24 px edge dead zones | Built (R1, R2 S1; E2E asserts no document scroll) |
+| 7.2 | Subapp fault isolation and cached fallback | Satisfied by design (glances are data; ADR-011) |
+| 7.2 | < 400 ms cold start; atomic updates on resume | Snapshot paint built (R3 S2); real numbers **P2-1** (Pixel trace); updates apply on next launch (ADR-009) |
+| 7.3 | LWW merges | **Rejected** (§6 #5; ADR-004 kept); append-only ledgers already how EatWell logs |
+| 7.3 / 8.1 | Reachability fast-fail (500 ms) and VPN pre-check | **P2-1**: the health probe waits up to 4 s today (`ServerClient.health`); add a `ConnectivityManager` VPN/Tailscale check and a short first timeout |
+| 8.1 | WorkManager unmetered jobs, push wake-ups | **Deferred** (ADR-016); push is ntfy, not FCM (ADR-015) |
+| 8.1 | 3 s write debounce, binary payloads | Not adopted: 250 ms debounce kept; Protobuf rejected (I-12) |
+| 8.2 | Health Connect change tokens | With **Stride R2** (SA-2026-012), where session reads make it worthwhile |
+| 8.3 | Pure black status bar and margins; no idle animations | **P2-1** (status bar colour is not set today; only the consent sheet animates) |
+| 8.4 | Baseline Profiles/R8, D2D transfer | Not adopted (I-9, I-13); on-device LLM parsing **Later** |
+| 9 | Type scale, 48 dp targets, 130% font scale, contrast floor | Built (R1) |
+| 10.1 | Status-bar tray chip | **P2-4** (opt-in) |
+| 10.2–10.3 | Interruption hierarchy, channels, contextual permission, quiet hours | Built (ADR-015, M4 S3); lock-screen redaction left to Android (ADR-015 #5); `setTimeoutAfter` for departure alerts with **P2-4** |
+| 11 | Google/Outlook calendars | Built read-only via CalendarProvider (R3 S1); write-back **Later** (ADR-013 #3) |
+| 11 | Subapp summary contracts | Done: `core_glances`, `core_agenda` (ADR-011) |
+| 11 | Routing provider | Decision in **P2-4** |
+| 11 | Release QA benchmarks (cold start, frame budget, overflow, cellular data) | Overflow automated; the rest **P2-1** |
+| 11 | Cross-app notification capture with priority whitelist | **Later** (Phase 3), own ADR and threat model (reads every app's notifications) |
+
+### 9.2 Related input: Stride
+
+The same consultant supplied a DevOps handoff for a training subapp. It is turned into a PRD in [SA-2026-012](SA-2026-012_Stride.md), with its conflicts against Supra's contracts listed there (§9).
+
 ## Appendix: Change Log
+- 0.6 (2026-12-02): §9 re-check of spec revisions 0–7 (no new requirements) and disposition of every revision 7 item; Stride handoff routed to SA-2026-012.
 - 0.1 (2026-11-28): first evaluation of the redesign spec against `main` at db8030e.
 - 0.5 (2026-11-28): W-3 decided (option b, phone-only calendars); Weather renumbered SA-2026-011; Weather coding held until M4.
 - 0.4 (2026-11-28): §8 alignment with the Weather & Sky PRD (W-1..W-6).
