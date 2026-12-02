@@ -177,6 +177,60 @@ test.describe('EatWell subapp', () => {
     await axe(page);
   });
 
+  test('packaged foods: barcode entry, online search, avoid check, save to My foods', async ({ page, server }) => {
+    await openEatWell(page);
+    const f = eatwell(page);
+    // Dairy on the avoid list: the product's label ingredients must trigger it.
+    await f.getByTestId('tab-goals').click();
+    await f.getByLabel('Gut-health mode').check();
+    await f.locator('input[data-trigger="dairy"]').check();
+    await f.getByTestId('goals-save').click();
+    await expect.poll(() => server.ops.liveRecords('eatwell_settings').length, { timeout: 15_000 }).toBe(1);
+    await f.getByTestId('tab-today').click();
+    await f.getByRole('button', { name: 'Add food to Breakfast' }).click();
+    await f.getByTestId('enter-barcode').click();
+    await f.getByLabel('Numbers under the barcode').fill('0 81829-00115 65');
+    await axe(page);
+    await f.getByTestId('barcode-go').click();
+    await expect(f.getByRole('heading', { name: 'Greek Yogurt, Strawberry' })).toBeVisible();
+    await expect(f.getByLabel('Unit')).toHaveValue('p0');
+    await expect(f.getByTestId('serving-totals')).toContainText('120 cal');
+    await expect(f.getByTestId('avoid-note')).toContainText('Dairy');
+    await f.getByTestId('off-save').click();
+    await expect.poll(() => server.ops.liveRecords('eatwell_foods').length, { timeout: 15_000 }).toBe(1);
+    expect(server.ops.liveRecords('eatwell_foods')[0]).toMatchObject({ name: 'Greek Yogurt, Strawberry', serving_label: '1 container (150 g)', kcal: 120 });
+    await f.getByTestId('serving-submit').click();
+    await expect.poll(() => server.ops.liveRecords('eatwell_entries')[0], { timeout: 15_000 }).toMatchObject({ food_ref: 'off:0818290011565', kcal: 120, meal: 'breakfast' });
+    // Unknown barcode → create it as your own food.
+    await f.getByRole('button', { name: 'Add food to Lunch' }).click();
+    await f.getByTestId('enter-barcode').click();
+    await f.getByLabel('Numbers under the barcode').fill('12345670');
+    await f.getByTestId('barcode-go').click();
+    await expect(f.getByRole('heading', { name: 'Create a food' })).toBeVisible();
+    await f.getByRole('button', { name: 'Back' }).click();
+    // Online search.
+    await f.getByLabel('Search foods').fill('strawberry yogurt');
+    await f.getByTestId('off-search').click();
+    await expect(f.getByTestId('off-results')).toContainText('Greek Yogurt, Strawberry');
+    await axe(page);
+  });
+
+  test('scan barcode asks the shell for a camera photo, and falls back to typing the number', async ({ page }) => {
+    await openEatWell(page);
+    const f = eatwell(page);
+    await f.getByRole('button', { name: 'Add food to Snacks' }).click();
+    const chooser = page.waitForEvent('filechooser');
+    await f.getByTestId('scan-barcode').click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Allow', exact: true }).click(); // files.read
+    const fc = await chooser;
+    expect(await fc.element().getAttribute('capture')).toBe('environment');
+    expect(await fc.element().getAttribute('accept')).toBe('image/*');
+    // A photo with no readable barcode (and no BarcodeDetector in desktop Chromium) → manual entry.
+    await fc.setFiles({ name: 'photo.jpg', mimeType: 'image/jpeg', buffer: Buffer.from([0xff, 0xd8, 0xff, 0xd9]) });
+    await expect(f.getByRole('heading', { name: 'Enter barcode' })).toBeVisible();
+    await expect(f.getByText("Couldn't read a barcode")).toBeVisible();
+  });
+
   test('without Health Connect (browser shell) EatWell explains instead of offering Connect', async ({ page }) => {
     await openEatWell(page);
     const f = eatwell(page);

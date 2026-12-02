@@ -10,6 +10,15 @@ type Handler = (params: Record<string, unknown>) => unknown;
  * server) there is no shell. Calls are answered by an in-memory dev mock so the app is usable.
  * `sa.isHosted === false` tells the app which mode it is in.
  */
+const DEMO_PRODUCT = {
+  barcode: '0000000000000',
+  name: 'Demo yogurt, strawberry',
+  brand: 'Demo',
+  per100: { kcal: 80, protein_g: 7.3, carbs_g: 10, fat_g: 1.3, sugar_g: 8.7, sodium_mg: 30 },
+  serving: { label: '1 container (150 g)', grams: 150 },
+  ingredients: ['Cultured nonfat milk', 'Cane sugar', 'Strawberries'],
+};
+
 export class StandaloneTransport implements Transport {
   readonly hosted = false;
   private listeners: ((msg: unknown) => void)[] = [];
@@ -57,6 +66,9 @@ export class StandaloneTransport implements Transport {
       'data.subscribe': () => ({ subscriptionId: 'standalone' }),
       'data.unsubscribe': () => ({ ok: true }),
       'device.haptics': () => ({}),
+      // Dev mock for packaged foods (no network): one fixed product for any barcode or search.
+      'food.lookup': (p) => ({ product: { ...DEMO_PRODUCT, barcode: String(p.barcode) }, cached: false }),
+      'food.search': (p) => ({ products: [{ ...DEMO_PRODUCT, name: `${String(p.query)} (demo product)` }], cached: false }),
       // Dev mock for Health Connect: stable fake activity per day so screens are usable in a browser.
       'device.health.status': () => ({ available: true, granted: { read: this.hcRead, write: this.hcWrite } }),
       'device.health.request': (p) => {

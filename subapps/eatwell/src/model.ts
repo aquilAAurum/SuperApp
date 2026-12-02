@@ -344,11 +344,14 @@ export interface Loggable extends Nutrients {
   brand?: string;
   serving_label: string;
   /** builtin: curated with real servings; db: reference database, per 100 g (logged by weight). */
-  source: 'builtin' | 'db' | 'own' | 'recipe' | 'recent';
+  /** off: a packaged food from Open Food Facts (via the owner's server), per 100 g. */
+  source: 'builtin' | 'db' | 'own' | 'recipe' | 'recent' | 'off';
   favorite: boolean;
   gentle?: boolean;
   /** Household measures for by-weight foods (per 100 g), e.g. ["1 cup, chopped", 91]. */
   portions?: [string, number][];
+  /** Label ingredients (packaged foods), used for avoid-list checks. */
+  ingredients?: string[];
 }
 
 export const builtinRef = (f: BuiltinFood) => `b:${f.key}`;

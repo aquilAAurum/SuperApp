@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Only the app cache is shareable through the FileProvider (share-out arrives in M4). -->
+<!-- Only the app cache (share-out) and the app's own Pictures folder are shareable through the FileProvider.
+     Pictures/: where Capacitor's WebView puts a camera photo for <input capture> (ADR-017, barcode scans),
+     so Android's camera app can write it back. No CAMERA permission is declared or needed. -->
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
     <cache-path name="shared_cache" path="share/" />
+    <external-files-path name="captures" path="Pictures/" />
 </paths>

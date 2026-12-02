@@ -24,7 +24,7 @@ export interface FileRecord {
 
 export interface FilesPort {
   /** Empty array = the owner cancelled. */
-  pick(accept: string[], multiple: boolean): Promise<PickedFile[]>;
+  pick(accept: string[], multiple: boolean, capture?: 'environment' | 'user'): Promise<PickedFile[]>;
   upload(appId: string, f: { name: string; mime: string; dataBase64: string; tags: string[] }): Promise<{ id: string; name: string; mime: string; size: number }>;
   /** null when it does not exist (or is not the owner's). */
   record(id: string): Promise<FileRecord | null>;
@@ -50,7 +50,9 @@ export function filesHandlers(port: FilesPort, logger: Logger): Partial<Record<M
       const accept = validAccept(p.accept as string[] | undefined);
       if (!accept) throw new ShellError('INVALID_PARAMS', 'accept takes mime types (image/*, application/pdf) or extensions (.csv).');
       const multiple = p.multiple === true;
-      const picked = await port.pick(accept, multiple);
+      const capture = p.capture as 'environment' | 'user' | undefined;
+      if (capture && !accept.every((a) => a.startsWith('image/'))) throw new ShellError('INVALID_PARAMS', 'capture takes photos: accept must be image types.');
+      const picked = await port.pick(accept, multiple, capture);
       const ok = picked.filter((f) => f.size <= MAX_FILE_BYTES).slice(0, multiple ? MAX_PICK_FILES : 1);
       logger.info('files.picked', { appId, count: ok.length, skipped: picked.length - ok.length });
       return { files: ok, skipped: picked.length - ok.length };

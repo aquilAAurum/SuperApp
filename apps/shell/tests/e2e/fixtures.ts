@@ -46,6 +46,15 @@ function parseMultipart(body: Buffer, contentType: string): { name: string; file
 }
 
 /** Mocks the PocketBase routes the shell uses in M2. Nothing leaves the machine. */
+export const DEMO_FOOD = {
+  barcode: '0818290011565',
+  name: 'Greek Yogurt, Strawberry',
+  brand: 'Demo Dairy',
+  per100: { kcal: 80, protein_g: 7.3, carbs_g: 10, fat_g: 1.3, sugar_g: 8.7, sodium_mg: 30 },
+  serving: { label: '1 container (150 g)', grams: 150 },
+  ingredients: ['Cultured nonfat milk', 'Cane sugar', 'Strawberries'],
+};
+
 export async function mockPocketBase(page: Page): Promise<MockServer> {
   const state: MockServer = { devicesCreated: [], requests: [], ops: new FakeOpsServer(), offline: false, opsDelayMs: 0, files: new Map(), fileRecords: new Map(), touches: [], digest: [] };
   const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' };
@@ -108,6 +117,10 @@ export async function mockPocketBase(page: Page): Promise<MockServer> {
       if (!body) return json(404, { status: 404, message: 'Not found (mock)', data: {} });
       return route.fulfill({ status: 200, headers: { ...cors, 'content-type': 'application/zip' }, body }).catch(() => undefined);
     }
+    // Packaged-food lookup (ADR-017): a fixed demo product stands in for Open Food Facts.
+    const barcode = /^\/api\/sa\/food\/barcode\/(\d+)$/.exec(url.pathname);
+    if (barcode && req.method() === 'GET') return barcode[1] === DEMO_FOOD.barcode ? json(200, { product: DEMO_FOOD, cached: false }) : json(404, { code: 'NOT_FOUND', message: "Open Food Facts doesn't know this barcode yet." });
+    if (url.pathname === '/api/sa/food/search' && req.method() === 'GET') return json(200, { products: (url.searchParams.get('q') ?? '').toLowerCase().includes('yogurt') ? [DEMO_FOOD] : [], cached: false });
     if (url.pathname === '/api/health') return json(200, { code: 200, message: 'API is healthy.' });
     if (url.pathname === '/api/collections/users/auth-with-password') {
       const body = req.postDataJSON() as { identity: string; password: string };
