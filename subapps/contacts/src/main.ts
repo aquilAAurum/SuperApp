@@ -11,6 +11,20 @@ import {
   dueList,
   graphData,
   cardView,
+  ALL_LENS,
+  NETWORK_LABEL,
+  SEED_CONTEXTS,
+  contextLabel,
+  primaryContext,
+  suggestContext,
+  inLens,
+  matchPhoneContact,
+  exportCsv,
+  exportMarkdown,
+  type Lens,
+  type Context,
+  type PhoneContact,
+  type PhoneMatch,
   emptyRaw,
   reachTargets,
   launchUrl,
@@ -71,7 +85,7 @@ function h<K extends keyof HTMLElementTagNameMap>(tag: K, props: Record<string, 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
 // ------------------------------------------------------------------ state
-type CardMode = 'edit' | 'log' | 'departments';
+type CardMode = 'edit' | 'log' | 'departments' | 'contexts' | 'phone';
 type View = { name: 'today' } | { name: 'people' } | { name: 'settings' } | { name: 'new'; prefill: NewContactPrefill } | { name: 'card'; id: string; mode?: CardMode };
 /** Touch kind to preselect in the log form (set after launching a call, message or email). */
 let logKind: string | null = null;
@@ -85,6 +99,8 @@ let watch: Watch | null = null;
 /** Last records from the mirror: local writes are applied here at once so the card updates instantly. */
 let lastRaw: Raw | null = null;
 let backWanted = false;
+/** Network lens (PRD §2.2): All · Work · Professional · Personal, or one context. In memory for the session. */
+let lens: Lens = ALL_LENS;
 
 function toast(text: string, kind: 'ok' | 'error' = 'ok'): void {
   const t = $('toast');
@@ -169,9 +185,11 @@ function banner(m: Model): HTMLElement | null {
 
 // ------------------------------------------------------------------ screens
 function renderToday(m: Model): Node[] {
-  const due = dueList(m);
+  const due = dueList(m).filter((r) => inLens(m, r.entity, lens));
   const overdue = due.filter((r) => r.health === 'overdue').length;
   const out: Node[] = [heading('Today')];
+  const lc = lensControl(m);
+  if (lc) out.push(lc);
   const b = banner(m);
   if (b) out.push(b);
   if (loadState.phase === 'error' && m.entities.size === 0) {
@@ -206,7 +224,7 @@ function renderToday(m: Model): Node[] {
       ),
     );
   }
-  const dates = upcomingDates(m, 30);
+  const dates = upcomingDates(m, 30).filter((d) => { const e = m.entities.get(d.entityId); return !!e && (e.kind !== 'person' || inLens(m, e, lens)); });
   out.push(h('h3', { text: 'Dates (next 30 days)' }));
   if (dates.length === 0) out.push(h('p', { class: 'c-empty', text: 'No birthdays or anniversaries in the next 30 days.' }));
   else
@@ -238,7 +256,7 @@ function renderPeople(m: Model, focusSearch: boolean): Node[] {
   const fill = () => {
     const t0 = performance.now();
     // No cap: browsing shows everyone (with an A–Z bar); a search shows every match, best first.
-    const hits = search(m, query, { kinds, limit: Number.MAX_SAFE_INTEGER });
+    const hits = search(m, query, { kinds, limit: Number.MAX_SAFE_INTEGER }).filter((x) => inLens(m, x.entity, lens));
     if (query.trim()) {
       results.replaceChildren(h('ul', { class: 'c-list' }, ...hits.map((x) => cardButton(x.entity, x.subtitle))));
       letters.replaceChildren();
@@ -286,6 +304,7 @@ function renderPeople(m: Model, focusSearch: boolean): Node[] {
   if (focusSearch) queueMicrotask(() => input.focus());
   return [
     heading('People'),
+    ...[lensControl(m)].filter((x): x is HTMLElement => !!x),
     h('div', { class: 'c-people-top' },
       h('label', { for: 'search', class: 'c-label c-sr', text: 'Search' }),
       input,
@@ -328,6 +347,9 @@ function renderCard(m: Model, id: string, mode?: CardMode): Node[] {
     );
   }
   if (r) out.push(h('p', { class: 'c-health-line', 'data-testid': 'card-health' }, healthChip(r), r.lastTouch ? ` · last touch ${r.lastTouch}` : ' · never touched'));
+  if (e.kind === 'person' && !mode) out.push(...contextNotice(m, id));
+  if (e.kind === 'person' && mode === 'contexts') out.push(contextsForm(m, id));
+  if (e.kind === 'person' && mode === 'phone') out.push(phonePanel(m, e.title, id));
 
   const isPerson = e.kind === 'person';
   if (!mode) out.push(...reachBar(m, id));
@@ -785,6 +807,12 @@ function applyLocal(change: {
   newOrg?: Record<string, unknown>;
   newIdentity?: Record<string, unknown>;
   deleteIdentity?: string;
+  newContext?: Record<string, unknown>;
+  context?: { id: string; patch: Record<string, unknown> };
+  newMembership?: Record<string, unknown>;
+  membership?: { id: string; patch: Record<string, unknown> };
+  deleteMembership?: string;
+  newImport?: Record<string, unknown>;
 }): void {
   if (!lastRaw) return;
   const raw: Raw = { ...lastRaw };
@@ -792,6 +820,12 @@ function applyLocal(change: {
   if (change.newEntity) raw.entities = [...raw.entities, change.newEntity as unknown as Raw['entities'][number]];
   if (change.newPerson) raw.people = [...raw.people, change.newPerson as unknown as Raw['people'][number]];
   if (change.newPoint) raw.points = [...raw.points, change.newPoint as unknown as Raw['points'][number]];
+  if (change.newContext) raw.contexts = [...(raw.contexts ?? []), change.newContext as unknown as Raw['contexts'][number]];
+  if (change.context) raw.contexts = (raw.contexts ?? []).map((x) => (x.id === change.context!.id ? { ...x, ...change.context!.patch } : x));
+  if (change.newMembership) raw.memberships = [...(raw.memberships ?? []), change.newMembership as unknown as Raw['memberships'][number]];
+  if (change.membership) raw.memberships = (raw.memberships ?? []).map((x) => (x.id === change.membership!.id ? { ...x, ...change.membership!.patch } : x));
+  if (change.deleteMembership) raw.memberships = (raw.memberships ?? []).filter((x) => x.id !== change.deleteMembership);
+  if (change.newImport) raw.imports = [...raw.imports, change.newImport as unknown as Raw['imports'][number]];
   if (change.newIdentity) raw.identities = [...(raw.identities ?? []), change.newIdentity as unknown as Raw['identities'][number]];
   if (change.deleteIdentity) raw.identities = (raw.identities ?? []).filter((x) => x.id !== change.deleteIdentity);
   if (change.deletePerson) raw.people = raw.people.filter((x) => x.id !== change.deletePerson);
@@ -916,6 +950,314 @@ function renderNew(prefill: NewContactPrefill): Node[] {
   return [heading('New contact'), form];
 }
 
+// ------------------------------------------------------------------ networks and contexts (0.5.0)
+/** The lens: All · Work · Professional · Personal, or one context. Hidden until contexts exist. */
+function lensControl(m: Model): HTMLElement | null {
+  if (!m.contexts.length) return null;
+  const value = lens.context ? `c:${lens.context}` : lens.network ? `n:${lens.network}` : '';
+  const sel = h('select', { id: 'lens', class: 'c-inline-select', 'data-testid': 'lens' },
+    h('option', { value: '', text: 'All networks', selected: !value }),
+    ...(['work', 'professional', 'personal'] as const).map((n) => h('option', { value: `n:${n}`, text: NETWORK_LABEL[n], selected: value === `n:${n}` })),
+    ...m.contexts.map((c) => h('option', { value: `c:${c.id}`, text: `  ${contextLabel(c)}`, selected: value === `c:${c.id}` })));
+  sel.addEventListener('change', () => {
+    const v = sel.value;
+    lens = v.startsWith('c:') ? { network: null, context: v.slice(2) } : v.startsWith('n:') ? { network: v.slice(2) as Lens['network'], context: null } : ALL_LENS;
+    render(false);
+  });
+  return h('div', { class: 'c-lens' }, h('label', { for: 'lens', class: 'c-label c-sr', text: 'Network' }), sel);
+}
+
+/** The notice on a person's card: their context, and which account and channel to use. Nothing is chosen for you (ADR-007 §2.1). */
+function contextNotice(m: Model, id: string): Node[] {
+  if (!m.contexts.length) return [];
+  const ctx = primaryContext(m, id);
+  const edit = h('button', { type: 'button', class: 'c-link', onclick: () => go({ name: 'card', id, mode: 'contexts' }, false) }, ctx ? 'Change' : 'Set context');
+  if (!ctx) {
+    const s = suggestContext(m, id);
+    return [h('div', { class: 'c-notice', 'data-testid': 'context-notice' },
+      h('span', { text: s ? `Suggested context: ${contextLabel(s)}. ` : 'No context yet. ' }),
+      s ? h('button', { type: 'button', class: 'c-link', onclick: () => void setMemberships(m, id, [s.id], s.id) }, 'Use it') : null,
+      s ? ' · ' : null, edit)];
+  }
+  const acct = ctx.identity ? m.identities.find((i) => i.id === ctx.identity) : null;
+  const others = (m.memberships.get(id) ?? []).filter((x) => x.context !== ctx.id).map((x) => m.contexts.find((c) => c.id === x.context)).filter((c): c is Context => !!c);
+  return [h('div', { class: 'c-notice', 'data-testid': 'context-notice' },
+    h('strong', { text: contextLabel(ctx) }),
+    ctx.guidance ? h('span', { text: ` · ${ctx.guidance}` }) : null,
+    acct ? h('span', { text: ` · Use: ${acct.label}` }) : null,
+    others.length ? h('span', { class: 'c-row-sub', text: ` Also: ${others.map(contextLabel).join(', ')}` }) : null,
+    ' ', edit)];
+}
+
+async function setMemberships(m: Model, personId: string, contextIds: string[], primaryId: string | null): Promise<boolean> {
+  const current = m.memberships.get(personId) ?? [];
+  try {
+    for (const x of current) if (!contextIds.includes(x.context)) {
+      await sa.data.delete(COLLECTIONS.memberships, x.id);
+      applyLocal({ deleteMembership: x.id });
+    }
+    for (const cid of contextIds) {
+      const primary = cid === (primaryId ?? contextIds[0]);
+      const have = current.find((x) => x.context === cid);
+      if (!have) {
+        const res = await sa.data.create<Record<string, unknown>>(COLLECTIONS.memberships, { person: personId, context: cid, primary });
+        applyLocal({ newMembership: res.record });
+      } else if (!!have.primary !== primary) {
+        await sa.data.update(COLLECTIONS.memberships, have.id, { primary });
+        applyLocal({ membership: { id: have.id, patch: { primary } } });
+      }
+    }
+    toast('Contexts saved.');
+    render(false);
+    return true;
+  } catch (err) {
+    const code = err instanceof BridgeError ? err.code : 'UNKNOWN';
+    toast(`Couldn't save contexts (${code}). ${(err as Error).message}`, 'error');
+    return false;
+  }
+}
+
+function contextsForm(m: Model, personId: string): HTMLElement {
+  const mine = m.memberships.get(personId) ?? [];
+  const primary = (mine.find((x) => x.primary) ?? mine[0])?.context ?? null;
+  const rows = m.contexts.map((c) => {
+    const box = h('input', { type: 'checkbox', id: `ctx-${c.id}`, checked: mine.some((x) => x.context === c.id) });
+    const radio = h('input', { type: 'radio', name: 'primary', value: c.id, 'aria-label': `Primary: ${contextLabel(c)}`, checked: c.id === primary });
+    return { c, box, radio, row: h('div', { class: 'c-ctx-row' }, box, h('label', { for: `ctx-${c.id}`, text: contextLabel(c) }), h('span', { class: 'c-row-sub', text: 'primary' }), radio) };
+  });
+  const form = h('form', { class: 'c-form', 'data-testid': 'contexts-form', 'aria-label': 'Contexts' },
+    h('p', { class: 'c-sub', text: 'Tick every context this person belongs to; the primary one is shown on the card.' }),
+    ...rows.map((r) => r.row),
+    h('div', { class: 'c-actions' }, h('button', { type: 'submit', class: 'c-primary' }, 'Save'), h('button', { type: 'button', onclick: () => go({ name: 'card', id: personId }, false) }, 'Cancel')));
+  form.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    const ids = rows.filter((r) => r.box.checked).map((r) => r.c.id);
+    const p = rows.find((r) => r.radio.checked && r.box.checked)?.c.id ?? ids[0] ?? null;
+    void setMemberships(m, personId, ids, p).then((ok) => ok && go({ name: 'card', id: personId }, false));
+  });
+  return form;
+}
+
+/** Settings → Contexts: set up the plan's seven, rename, guidance, suggested account, linked organizations. */
+function contextsSettings(m: Model): Node[] {
+  const out: Node[] = [h('h3', { text: 'Contexts' })];
+  if (!m.contexts.length) {
+    const btn = h('button', { type: 'button', class: 'c-primary', 'data-testid': 'seed-contexts' }, 'Set up contexts');
+    btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      try {
+        for (const c of SEED_CONTEXTS) applyLocal({ newContext: (await sa.data.create<Record<string, unknown>>(COLLECTIONS.contexts, { ...c, orgs: [] })).record });
+        toast('Contexts set up. Link each one to its organizations below.');
+        render(false);
+      } catch (err) {
+        btn.disabled = false;
+        toast(`Couldn't set up contexts. ${(err as Error).message}`, 'error');
+      }
+    });
+    out.push(h('p', { class: 'c-sub', text: 'Work › USCD, Professional › FMCG, Job search, Baypath, Milford and General, and Personal (from the plan). You can rename them after.' }), btn);
+    return out;
+  }
+  for (const c of m.contexts) {
+    const orgs = (c.orgs ?? []).map((o) => m.entities.get(o)).filter((e): e is Entity => !!e);
+    const guidance = h('input', { value: c.guidance ?? '', maxLength: 300, 'aria-label': `Notice for ${contextLabel(c)}` });
+    const acct = h('select', { class: 'c-inline-select', 'aria-label': `Account to name for ${contextLabel(c)}` },
+      h('option', { value: '', text: 'No account named', selected: !c.identity }),
+      ...m.identities.map((i) => h('option', { value: i.id, text: i.label, selected: i.id === c.identity })));
+    const orgInput = h('input', { type: 'search', placeholder: 'Add an organization…', 'aria-label': `Add an organization to ${contextLabel(c)}`, autocomplete: 'off' });
+    const orgResults = h('ul', { class: 'c-list c-compact' });
+    const save = async (patch: Record<string, unknown>, msg: string) => {
+      try {
+        await sa.data.update(COLLECTIONS.contexts, c.id, patch);
+        applyLocal({ context: { id: c.id, patch } });
+        toast(msg);
+        render(false);
+      } catch (err) {
+        toast(`Couldn't save (${(err as Error).message}).`, 'error');
+      }
+    };
+    orgInput.addEventListener('input', () => {
+      const q = orgInput.value.trim();
+      orgResults.replaceChildren(...(q ? search(m, q, { kinds: ['organization'], limit: 6 }) : []).filter((x) => !(c.orgs ?? []).includes(x.entity.id)).map((x) =>
+        h('li', null, h('button', { type: 'button', class: 'c-row', onclick: () => void save({ orgs: [...(c.orgs ?? []), x.entity.id] }, `${x.entity.title} added to ${c.name}.`) }, h('span', { class: 'c-row-title', text: x.entity.title }), h('span', { class: 'c-row-sub', text: 'Add' })))));
+    });
+    out.push(h('details', { class: 'c-form', 'data-context': c.id },
+      h('summary', null, h('strong', { text: contextLabel(c) }), h('span', { class: 'c-row-sub', text: ` · ${orgs.length} organization${orgs.length === 1 ? '' : 's'}` })),
+      h('div', { class: 'c-field' }, h('p', { class: 'c-label', text: 'Notice on the card' }), guidance, h('button', { type: 'button', onclick: () => void save({ guidance: guidance.value.trim() }, 'Notice saved.') }, 'Save notice')),
+      h('div', { class: 'c-field' }, h('p', { class: 'c-label', text: 'Account to name in the notice' }), acct),
+      h('div', { class: 'c-field' }, h('p', { class: 'c-label', text: 'Organizations (their people are suggested for this context)' }),
+        h('ul', { class: 'c-list c-compact' }, ...orgs.map((o) => h('li', null, h('div', { class: 'c-row c-static' }, h('span', { class: 'c-row-title', text: o.title })),
+          h('button', { type: 'button', class: 'c-link', 'aria-label': `Remove ${o.title} from ${c.name}`, onclick: () => void save({ orgs: (c.orgs ?? []).filter((x) => x !== o.id) }, `${o.title} removed.`) }, 'Remove')))),
+        orgInput, orgResults)));
+    acct.addEventListener('change', () => void save({ identity: acct.value }, 'Account saved.'));
+  }
+  return out;
+}
+
+/** People with no context yet and what the plan's rules suggest (§2.3); Nick confirms (E1.2). */
+function suggestionsSection(m: Model): Node[] {
+  if (!m.contexts.length) return [];
+  const rows = [...m.entities.values()].filter((e) => e.kind === 'person' && !e.is_ghost && !(m.memberships.get(e.id) ?? []).length).map((e) => ({ e, s: suggestContext(m, e.id) })).filter((x) => x.s);
+  const out: Node[] = [h('h3', { text: `Suggested contexts (${rows.length})` })];
+  if (!rows.length) return [...out, h('p', { class: 'c-sub', text: 'Everyone with a suggestion has a context.' })];
+  const all = h('button', { type: 'button', class: 'c-primary', 'data-testid': 'accept-all' }, `Accept all ${rows.length}`);
+  all.addEventListener('click', async () => {
+    all.disabled = true;
+    let done = 0;
+    for (const x of rows) {
+      try {
+        applyLocal({ newMembership: (await sa.data.create<Record<string, unknown>>(COLLECTIONS.memberships, { person: x.e.id, context: x.s!.id, primary: true })).record });
+        done++;
+        if (done % 25 === 0) all.textContent = `Saving… ${done} of ${rows.length}`;
+      } catch {
+        break;
+      }
+    }
+    toast(`${done} of ${rows.length} contexts saved.`, done === rows.length ? 'ok' : 'error');
+    render(false);
+  });
+  out.push(all, h('ul', { class: 'c-list c-compact', 'data-testid': 'suggestions' }, ...rows.slice(0, 200).map((x) => cardButton(x.e, `→ ${contextLabel(x.s!)}`))));
+  if (rows.length > 200) out.push(h('p', { class: 'c-sub', text: `…and ${rows.length - 200} more (Accept all covers them).` }));
+  return out;
+}
+
+// ------------------------------------------------------------------ phone contacts (0.5.0)
+/** Search the phone's address book (consent once) and add a contact or the details Contacts lacks. */
+function phonePanel(m: Model, initial: string, forPerson: string | null): HTMLElement {
+  const input = h('input', { type: 'search', value: initial, placeholder: 'Name, number or email', 'aria-label': 'Search your phone contacts', autocomplete: 'off' });
+  const results = h('ul', { class: 'c-list', 'data-testid': 'phone-results' });
+  const status = h('p', { class: 'c-sub', 'aria-live': 'polite' });
+  const run = async () => {
+    const q = input.value.trim();
+    if (q.length < 2) {
+      status.textContent = 'Type at least two letters or digits.';
+      return;
+    }
+    status.textContent = 'Searching your phone…';
+    try {
+      const r = await sa.call<{ contacts: PhoneContact[]; total: number; truncated: boolean }>('device.contacts.list', { query: q.slice(0, 100) }, { timeoutMs: 120_000 });
+      const matches = r.contacts.map((c) => matchPhoneContact(m, c));
+      status.textContent = r.total ? `${r.total} on your phone${r.truncated ? ` (first ${r.contacts.length})` : ''}.` : 'Nothing on your phone matches.';
+      results.replaceChildren(...matches.map((x) => phoneRow(m, x, forPerson)));
+    } catch (err) {
+      const code = err instanceof BridgeError ? err.code : 'UNKNOWN';
+      status.textContent = code === 'UNKNOWN_METHOD' ? 'This version of Supra can’t read phone contacts; install the latest APK.' : `Couldn't read your phone contacts (${code}). ${(err as Error).message}`;
+    }
+  };
+  const form = h('form', { class: 'c-phone-search', 'aria-label': 'Search your phone' }, input, h('button', { type: 'submit' }, 'Search'));
+  form.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    void run();
+  });
+  const wrap = h('div', { class: 'c-form', 'data-testid': 'phone-panel' }, form, status, results);
+  if (forPerson) wrap.append(h('div', { class: 'c-actions' }, h('button', { type: 'button', onclick: () => go({ name: 'card', id: forPerson }, false) }, 'Done')));
+  return wrap;
+}
+
+function phoneRow(m: Model, x: PhoneMatch, forPerson: string | null): HTMLElement {
+  const target = forPerson ?? x.person?.id ?? null;
+  const targetEntity = target ? m.entities.get(target) : null;
+  const pts = (eid: string) => {
+    const has = (ch: string[], v: string) => (m.points.get(eid) ?? []).some((p) => ch.includes(p.channel) && p.value_norm === v);
+    return { phones: x.newPhones.filter((p) => !has(['phone', 'google_voice', 'whatsapp'], p)), emails: x.newEmails.filter((e) => !has(['email'], e)) };
+  };
+  const addDetails = async (eid: string, btn: HTMLButtonElement) => {
+    btn.disabled = true;
+    const { phones, emails } = pts(eid);
+    try {
+      for (const v of phones) applyLocal({ newPoint: (await sa.data.create<Record<string, unknown>>(COLLECTIONS.points, { entity: eid, channel: 'phone', value: v, value_norm: v, is_valid: true, source: 'phone' })).record });
+      for (const v of emails) applyLocal({ newPoint: (await sa.data.create<Record<string, unknown>>(COLLECTIONS.points, { entity: eid, channel: 'email', value: v, value_norm: v, is_valid: true, source: 'phone' })).record });
+      toast(`Added ${phones.length + emails.length} detail${phones.length + emails.length === 1 ? '' : 's'} to ${m.entities.get(eid)?.title ?? 'the contact'}.`);
+      render(false);
+    } catch (err) {
+      btn.disabled = false;
+      toast(`Couldn't add (${(err as Error).message}).`, 'error');
+    }
+  };
+  const addNew = async (btn: HTMLButtonElement) => {
+    btn.disabled = true;
+    const title = x.contact.name.trim().slice(0, 300) || x.newEmails[0] || x.newPhones[0] || 'Unnamed';
+    try {
+      const ent = (await sa.data.create<Record<string, unknown>>(COLLECTIONS.entities, { kind: 'person', title, title_key: title.toLowerCase() })).record;
+      applyLocal({ newEntity: ent });
+      applyLocal({ newPerson: (await sa.data.create<Record<string, unknown>>(COLLECTIONS.people, { entity: ent.id, display_name: title.slice(0, 200) })).record });
+      await addDetails(String(ent.id), btn);
+      go({ name: 'card', id: String(ent.id) });
+    } catch (err) {
+      btn.disabled = false;
+      toast(`Couldn't add the contact (${(err as Error).message}).`, 'error');
+    }
+  };
+  const details = [...x.contact.phones, ...x.contact.emails].join(' · ');
+  const li = h('li', { class: 'c-phone-row' }, h('div', { class: 'c-row c-static' }, h('span', { class: 'c-row-title', text: x.contact.name || '(no name)' }), h('span', { class: 'c-row-sub', text: details })));
+  if (targetEntity) {
+    const { phones, emails } = pts(targetEntity.id);
+    const n = phones.length + emails.length;
+    const how = x.person?.id === targetEntity.id && x.matchedBy ? `matches ${targetEntity.title} by ${x.matchedBy}` : `for ${targetEntity.title}`;
+    li.append(h('p', { class: 'c-row-sub', text: n ? `${how}: ${n} new detail${n === 1 ? '' : 's'}` : `${how}: nothing new` }));
+    if (n) {
+      const b = h('button', { type: 'button', class: 'c-primary' }, `Add ${n} to ${targetEntity.title}`);
+      b.addEventListener('click', () => void addDetails(targetEntity.id, b));
+      li.append(b);
+    }
+  } else {
+    const b = h('button', { type: 'button', class: 'c-primary' }, 'Add as a new contact');
+    b.addEventListener('click', () => void addNew(b));
+    li.append(h('p', { class: 'c-row-sub', text: 'Not in Contacts yet.' }), b);
+  }
+  return li;
+}
+
+// ------------------------------------------------------------------ export and vault (0.5.0)
+function base64Utf8(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
+function exportSection(m: Model): Node[] {
+  const run = async (btn: HTMLButtonElement, kind: 'csv' | 'md') => {
+    btn.disabled = true;
+    try {
+      const name = `contacts-${m.today}.${kind}`;
+      const text = kind === 'csv' ? exportCsv(m) : exportMarkdown(m);
+      const f = await sa.files.upload({ name, mime: kind === 'csv' ? 'text/csv' : 'text/markdown', dataBase64: base64Utf8(text), tags: ['contacts-export'] });
+      const link = await sa.files.getUrl(f.id);
+      await sa.nav.share({ title: name, url: link.url });
+      toast(`${name} saved to your Supra files and shared.`);
+    } catch (err) {
+      const code = err instanceof BridgeError ? err.code : 'UNKNOWN';
+      toast(`Couldn't export (${code}). ${code === 'UNKNOWN_METHOD' ? 'Install the latest APK.' : (err as Error).message}`, 'error');
+    } finally {
+      btn.disabled = false;
+    }
+  };
+  const csv = h('button', { type: 'button' }, 'Export CSV');
+  const md = h('button', { type: 'button' }, 'Export Markdown');
+  csv.addEventListener('click', () => void run(csv, 'csv'));
+  md.addEventListener('click', () => void run(md, 'md'));
+  return [h('h3', { text: 'Export' }), h('p', { class: 'c-sub', text: 'Everyone in Contacts as a spreadsheet (CSV) or a readable file (Markdown). Saved to your Supra files, then the share sheet opens with a link that works for a short while.' }), h('div', { class: 'c-actions' }, csv, md)];
+}
+
+/** Obsidian retired (Nick, 2026-12-02): record the cutover so the banner goes and the importer refuses old pushes. */
+function vaultSection(m: Model): Node[] {
+  const out: Node[] = [h('h3', { text: 'Obsidian vault' })];
+  if (m.cutover) return [...out, h('p', { class: 'c-sub', 'data-testid': 'vault-status', text: 'Retired. Contacts is the source of truth; the importer refuses further pushes.' })];
+  const btn = h('button', { type: 'button', 'data-testid': 'retire-vault' }, 'Mark the vault as retired');
+  btn.addEventListener('click', async () => {
+    btn.disabled = true;
+    try {
+      applyLocal({ newImport: (await sa.data.create<Record<string, unknown>>(COLLECTIONS.imports, { source: 'contacts-app', status: 'cutover', vault: 'Obsidian (retired, recorded in the app)' })).record });
+      toast('The vault is recorded as retired.');
+      render(false);
+    } catch (err) {
+      btn.disabled = false;
+      toast(`Couldn't record it (${(err as Error).message}).`, 'error');
+    }
+  });
+  return [...out, h('p', { class: 'c-sub', 'data-testid': 'vault-status', text: 'Not recorded as retired yet. Until it is, a push from the vault would replace edits made here.' }), btn];
+}
+
 function renderSettings(m: Model): Node[] {
   const out: Node[] = [heading('Settings'), h('h3', { text: 'Sending accounts' }),
     h('p', { class: 'c-sub', text: 'Choose which account an email comes from on each card. Addresses stay in your Supra data, never in the app or the repo.' })];
@@ -950,6 +1292,9 @@ function renderSettings(m: Model): Node[] {
     }, `Added ${rec.label}.`).then((ok) => ok && render(false));
   });
   out.push(h('h3', { text: 'Add an account' }), form);
+  out.push(...contextsSettings(m), ...suggestionsSection(m));
+  out.push(h('h3', { text: 'Import from your phone' }), h('p', { class: 'c-sub', text: 'Search your phone\u2019s address book, then add a contact or the details Contacts doesn\u2019t have yet.' }), phonePanel(m, '', null));
+  out.push(...exportSection(m), ...vaultSection(m));
   return out;
 }
 
