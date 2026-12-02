@@ -31,6 +31,8 @@ Several apps will notify: Weather warnings and the 7 pm brief, EatWell check-ins
 | 7 | **Actions and deep links:** a notification may carry up to 2 inline actions and one `superapp://` deep link. Tapping opens the shell, which routes the link (SA-2026-010 route plumbing). Actions call back into the owning app only while it can run, otherwise they open it. | Spec §10.2: actionable only. |
 | 8 | **ntfy specifics:**<br>• one secret topic per device, generated at enrolment and stored on the device record;<br>• messages carry a title, a short body and a `superapp://` click URL, never personal details beyond what a lock screen may show;<br>• the server rate-limits as in #4;<br>• the owner installs the ntfy app and subscribes from Settings → Notifications ("Copy subscription"). | Delivery while Supra is closed, without Firebase. |
 
+**Amendment (Nick, 2026-12-02; SA-2026-010 W-7):** NWS warnings and watches from Weather are exempt from the #4 budget, so a watch is never suppressed by an earlier notice. Warnings already use `alerts`; watches stay on `nudges` and are pushed by the server. The exemption is implemented in `server/pb_hooks/lib/notify-core.js` with Weather R1.
+
 ## 3. Consequences
 
 - Refresh R3 S4 (2026-12-02): actions for an app that is not running are queued, the app is opened on its deep link, and `notify.action` is delivered once it is active. The shell posts one opt-in nudge of its own (daily reach-out reminder) under the same rules (nudges channel, quiet hours, app-name prefix).

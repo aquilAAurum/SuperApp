@@ -3,7 +3,7 @@
 // Foods (own foods and favorites) and Goals. No ads, no coaching, no streak nagging.
 // Data: eatwell_* through @superapp/sdk (works offline from the shell's mirror). Activity: Health
 // Connect through the shell's device.health.* bridge (ADR-010). DOM via createElement/textContent only.
-import { connect, BridgeError } from '@superapp/sdk';
+import { connect, BridgeError, type FoodProduct } from '@superapp/sdk';
 import { bars, line, ring } from './charts.ts';
 import { watchAll } from './data.ts';
 import { BUILTIN_BY_REF } from './foods.ts';
@@ -45,6 +45,7 @@ import {
   favorites,
   fmtNum,
   isByWeight,
+  PER_100G,
   loggableFromRecipe,
   fmtWater,
   fmtWeight,
@@ -124,7 +125,8 @@ type Tab = 'today' | 'plan' | 'list' | 'trends' | 'goals' | 'foods' | 'recipes';
 type RecipeDraft = { name: string; yield_servings: string; ingredients: string; kcal: string; protein_g: string; carbs_g: string; fat_g: string; notes: string };
 type Sheet =
   /** `plan` set: picking puts the food on the meal plan for that date instead of the diary. */
-  | { kind: 'add'; meal: Meal; list: 'recent' | 'favorites' | 'mine'; query: string; plan?: string }
+  | { kind: 'add'; meal: Meal; list: 'recent' | 'favorites' | 'mine'; query: string; plan?: string; online?: { query: string; items?: Loggable[]; error?: string } }
+  | { kind: 'barcode'; meal: Meal; plan?: string; code: string; note: string; busy: boolean }
   /** `servings` is a serving count, or for by-weight foods (per 100 g) an amount in `unit`. */
   | { kind: 'serving'; food: Loggable; meal: Meal; servings: string; unit?: string; entry?: Entry; plan?: string; planItem?: PlanItem }
   | { kind: 'quick'; meal: Meal }
@@ -469,7 +471,7 @@ function foodRow(f: Loggable, onPick: () => void): HTMLElement {
       gentle && !hits.length ? h('span', { class: 'chip', title: 'Gentle choice' }, 'Gentle') : null,
       h('span', { class: 'entry-kcal' }, fmtNum(f.kcal)),
     ),
-    f.source !== 'recent'
+    f.source !== 'recent' && f.source !== 'off'
       ? btn(f.favorite ? '★' : '☆', () => run(toggleFavorite(f), f.favorite ? 'Removed from favorites' : 'Added to favorites'), 'icon star', { 'aria-label': `${f.favorite ? 'Remove' : 'Add'} ${f.name} ${f.favorite ? 'from' : 'to'} favorites`, 'aria-pressed': String(f.favorite) })
       : null,
   );
@@ -512,15 +514,25 @@ function addSheet(s: Extract<Sheet, { kind: 'add' }>): HTMLElement {
   const chip = (k: typeof s.list, label: string) => btn(label, () => ((s.list = k), render()), `seg${s.list === k ? ' on' : ''}`, { 'aria-pressed': String(s.list === k) });
   const lists = h('div', { class: 'segs', role: 'group', 'aria-label': 'Lists' }, chip('recent', 'Recent'), chip('favorites', 'Favorites'), chip('mine', 'My foods'));
   lists.hidden = Boolean(s.query.trim());
-  fill();
+  const online = h('div', { class: 'online', 'data-testid': 'online' });
+  const fillOnline = () => online.replaceChildren(...onlineSection(s));
+  const baseFill = fill;
+  const fillAll = () => {
+    baseFill();
+    fillOnline();
+  };
+  input.addEventListener('input', fillOnline);
+  fillAll();
   return h(
     'div',
     { class: 'sheet', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'sheet-title' },
     sheetHeader(s.plan ? `Plan ${MEAL_LABEL[s.meal].toLowerCase()}, ${dayLabel(s.plan, localToday())}` : `Add to ${MEAL_LABEL[s.meal]}`),
     h('div', { class: 'row' }, h('label', { for: 'add-meal' }, 'Meal'), mealSelect(s.meal, (m) => ((s.meal = m), render()), 'add-meal')),
+    canLookup ? h('div', { class: 'row gap' }, btn('Scan barcode', () => run(scanBarcode(s.meal, s.plan)), 'ghost', { 'data-testid': 'scan-barcode' }), btn('Enter barcode', () => openSheet({ kind: 'barcode', meal: s.meal, plan: s.plan, code: '', note: '', busy: false }), 'ghost', { 'data-testid': 'enter-barcode' })) : null,
     input,
     lists,
     results,
+    online,
     s.plan
       ? h('div', { class: 'row gap' }, btn('Create a recipe', () => openSheet({ kind: 'recipe', draft: blankRecipe(s.query), error: '' }), 'ghost'))
       : h('div', { class: 'row gap' }, btn('Quick add calories', () => openSheet({ kind: 'quick', meal: s.meal }), 'ghost'), btn('Create a food', () => openSheet({ kind: 'food', draft: blankDraft(s.query), errors: {}, thenLog: s.meal }), 'ghost')),
@@ -643,6 +655,7 @@ function servingSheet(s: Extract<Sheet, { kind: 'serving' }>): HTMLElement {
     s.planItem && !s.planItem.logged_entry ? btn('Log it to the diary', () => run(logPlanItem(s.planItem!, s.meal, servingsOf(s)).then(() => closeSheet(true)), `Logged to ${MEAL_LABEL[s.meal]}`), 'ghost wide', { 'data-testid': 'plan-log' }) : null,
     s.planItem ? btn('Remove from plan', () => run(sa.data.delete(COLLECTIONS.plan, s.planItem!.id).then(() => closeSheet(true)), 'Removed from the plan'), 'danger wide') : null,
     s.entry ? btn('Delete entry', () => run(deleteEntry(s.entry!).then(() => closeSheet(true)), 'Entry deleted'), 'danger wide') : null,
+    s.food.source === 'off' && !s.entry ? btn('Save to My foods', () => run(saveOffFood(s.food), 'Saved to My foods'), 'ghost wide', { 'data-testid': 'off-save' }) : null,
   );
 }
 
@@ -1055,6 +1068,134 @@ function goalsView(): HTMLElement {
   );
 }
 
+// ------------------------------------------------------------------ Packaged foods (R2 slice 2, ADR-017)
+
+/** True when this Supra shell can look foods up through the owner's server (API 1.5). */
+let canLookup = false;
+
+/** An Open Food Facts product as something loggable: per 100 g, its label serving as a portion. */
+function offLoggable(p: FoodProduct): Loggable {
+  const ref = `off:${p.barcode ?? p.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 30)}`;
+  return {
+    ref,
+    name: p.name,
+    brand: p.brand || undefined,
+    serving_label: PER_100G,
+    source: 'off',
+    favorite: false,
+    portions: p.serving ? [[p.serving.label, p.serving.grams]] : [],
+    ingredients: p.ingredients,
+    ...p.per100,
+  };
+}
+
+function onlineSection(s: Extract<Sheet, { kind: 'add' }>): HTMLElement[] {
+  const q = s.query.trim();
+  if (!canLookup || q.length < 2) return [];
+  const o = s.online?.query === q ? s.online : undefined;
+  const search = () => {
+    s.online = { query: q };
+    render();
+    sa.food
+      .search(q)
+      .then((r) => (s.online = { query: q, items: r.products.map(offLoggable) }))
+      .catch((err) => (s.online = { query: q, error: errorText(err) }))
+      .finally(() => sheet() === s && render());
+  };
+  if (!o) return [btn(`Search packaged foods for “${q}”`, search, 'ghost wide', { 'data-testid': 'off-search' })];
+  if (o.error) return [h('p', { class: 'error', role: 'alert' }, o.error), btn('Try again', search, 'ghost wide')];
+  if (!o.items) return [h('p', { class: 'muted', role: 'status' }, 'Searching Open Food Facts…')];
+  return [
+    h('h2', { class: 'sub' }, 'Packaged foods'),
+    o.items.length
+      ? h('ul', { class: 'foods', 'data-testid': 'off-results' }, ...o.items.map((f) => foodRow(f, () => openServing(f, s.meal, s.plan))))
+      : h('p', { class: 'muted' }, `Open Food Facts has nothing for “${q}”. Scan the barcode, or create it as your own food.`),
+    h('p', { class: 'muted small' }, 'From Open Food Facts (open data, ODbL), looked up by your server.'),
+  ];
+}
+
+/** Reads an EAN/UPC barcode from a photo with the browser's built-in detector (Android Chrome). */
+async function readBarcode(f: { mime: string; dataBase64: string }): Promise<string | null> {
+  const Detector = (globalThis as unknown as { BarcodeDetector?: new (o: { formats: string[] }) => { detect(i: ImageBitmap): Promise<{ rawValue: string }[]> } }).BarcodeDetector;
+  if (!Detector) return null;
+  try {
+    const bytes = Uint8Array.from(atob(f.dataBase64), (c) => c.charCodeAt(0));
+    const bitmap = await createImageBitmap(new Blob([bytes], { type: f.mime || 'image/jpeg' }));
+    const found = await new Detector({ formats: ['ean_13', 'ean_8', 'upc_a', 'upc_e'] }).detect(bitmap);
+    const code = found.map((b) => b.rawValue.replace(/\D/g, '')).find((c) => c.length >= 8 && c.length <= 14);
+    return code ?? null;
+  } catch {
+    return null;
+  }
+}
+
+async function scanBarcode(meal: Meal, plan?: string): Promise<void> {
+  const { files } = await sa.files.pick({ accept: ['image/*'], capture: 'environment' });
+  const photo = files[0];
+  if (!photo) return;
+  const code = await readBarcode(photo);
+  if (!code) return openSheet({ kind: 'barcode', meal, plan, code: '', note: "Couldn't read a barcode in that photo. Type the numbers printed under it.", busy: false });
+  await lookupAndOpen(code, meal, plan);
+}
+
+async function lookupAndOpen(code: string, meal: Meal, plan?: string): Promise<void> {
+  try {
+    const { product } = await sa.food.lookup(code);
+    if (sheet()?.kind === 'barcode') sheets.pop();
+    openServing(offLoggable(product), meal, plan);
+  } catch (err) {
+    if (err instanceof BridgeError && err.code === 'NOT_FOUND') {
+      if (sheet()?.kind === 'barcode') sheets.pop();
+      toast(`${err.message} Create it as your own food from the label.`, 'error');
+      openSheet({ kind: 'food', draft: blankDraft(), errors: {}, thenLog: plan ? undefined : meal });
+      return;
+    }
+    throw err;
+  }
+}
+
+function barcodeSheet(s: Extract<Sheet, { kind: 'barcode' }>): HTMLElement {
+  const err = h('p', { class: 'error', role: 'alert' }, s.note && !s.note.startsWith("Couldn't") ? s.note : '');
+  const go = () => {
+    const code = s.code.replace(/[\s-]/g, '');
+    if (!/^\d{8,14}$/.test(code)) {
+      err.textContent = 'A barcode is 8 to 14 digits.';
+      return;
+    }
+    s.busy = true;
+    render();
+    lookupAndOpen(code, s.meal, s.plan)
+      .catch((e) => toast(errorText(e), 'error'))
+      .finally(() => {
+        s.busy = false;
+        if (sheet() === s) render();
+      });
+  };
+  return h(
+    'div',
+    { class: 'sheet', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'sheet-title' },
+    sheetHeader('Enter barcode'),
+    s.note.startsWith("Couldn't") ? h('p', { class: 'muted' }, s.note) : null,
+    h(
+      'form',
+      { class: 'form', novalidate: true, onsubmit: (ev: Event) => (ev.preventDefault(), go()) },
+      h('label', { for: 'barcode-code' }, 'Numbers under the barcode'),
+      h('input', { id: 'barcode-code', inputMode: 'numeric', autocomplete: 'off', maxLength: 20, value: s.code, placeholder: '0 12345 67890 5', oninput: (ev: Event) => (s.code = (ev.currentTarget as HTMLInputElement).value) }),
+      err,
+      h('button', { type: 'submit', class: 'primary wide', disabled: s.busy, 'data-testid': 'barcode-go' }, s.busy ? 'Looking up…' : 'Look up'),
+    ),
+    h('p', { class: 'muted small' }, 'Looked up on Open Food Facts by your server; the barcode is all that is sent.'),
+  );
+}
+
+/** Keeps a packaged food as an own food: per label serving when known, else per 100 g. */
+async function saveOffFood(f: Loggable): Promise<void> {
+  const portion = f.portions?.[0];
+  const factor = portion ? portion[1] / 100 : 1;
+  const n = scale(f, factor);
+  await save(COLLECTIONS.foods, { name: f.name.slice(0, 120), brand: (f.brand ?? '').slice(0, 80), serving_label: (portion ? portion[0] : '100 g').slice(0, 60), favorite: true, ...n });
+}
+
 // ------------------------------------------------------------------ Gut health (R2 slice 3)
 
 /** What the trigger engine scans for a catalog food: recipes add their ingredient names. */
@@ -1063,7 +1204,7 @@ function scannableFood(f: Loggable): { name: string; ingredients?: string[] } {
     const r = raw.recipes.find((x) => x.id === f.ref.slice(2));
     return { name: f.name, ingredients: r?.ingredients?.map((i) => i.name) };
   }
-  return { name: [f.name, f.brand].filter(Boolean).join(' ') };
+  return { name: [f.name, f.brand].filter(Boolean).join(' '), ingredients: f.ingredients };
 }
 
 /** Curated foods keep their hand-set flag; everything else is estimated from its ingredients. */
@@ -1634,7 +1775,7 @@ function render(): void {
   const focusId = active?.id;
   if (top) {
     const body =
-      top.kind === 'add' ? addSheet(top) : top.kind === 'serving' ? servingSheet(top) : top.kind === 'quick' ? quickSheet(top) : top.kind === 'food' ? foodSheet(top) : top.kind === 'recipe' ? recipeSheet(top) : top.kind === 'import' ? importSheet(top) : top.kind === 'symptom' ? symptomSheet(top) : weightSheet();
+      top.kind === 'add' ? addSheet(top) : top.kind === 'serving' ? servingSheet(top) : top.kind === 'quick' ? quickSheet(top) : top.kind === 'food' ? foodSheet(top) : top.kind === 'recipe' ? recipeSheet(top) : top.kind === 'import' ? importSheet(top) : top.kind === 'symptom' ? symptomSheet(top) : top.kind === 'barcode' ? barcodeSheet(top) : weightSheet();
     main.replaceChildren(body);
     $('nav').replaceChildren();
   } else {
@@ -1653,6 +1794,11 @@ async function main(): Promise<void> {
   document.documentElement.dataset.theme = ctx.theme;
   await sa.app.setTitle('EatWell');
   await health.refresh();
+  // Packaged-food lookup needs shell API 1.5 (ADR-017); older shells simply don't show it.
+  canLookup = await sa.sys
+    .capabilities()
+    .then((c) => c.methods.includes('food.lookup'))
+    .catch(() => false);
   await watchAll(sa, (r) => {
     raw = r;
     const first = !loaded;

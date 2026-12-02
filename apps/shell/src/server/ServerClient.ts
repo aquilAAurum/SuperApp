@@ -4,7 +4,7 @@
  * Keystore-backed secret storage.
  */
 import PocketBase, { BaseAuthStore, ClientResponseError } from 'pocketbase';
-import type { Capabilities, FormFactor } from '@superapp/contracts';
+import type { Capabilities, FoodLookupResult, FoodSearchResult, FormFactor } from '@superapp/contracts';
 import type { Logger } from '../core/logger.ts';
 import type { OutboxRow, SyncRecord } from '../sync/store.ts';
 import type { SendResult } from '../sync/worker.ts';
@@ -283,6 +283,15 @@ export class ServerClient {
 
   async digestRefresh(): Promise<{ sources: number; working: number }> {
     return this.client().send('/api/sa/digest/refresh', { method: 'POST' });
+  }
+
+  // --- Packaged-food lookup (ADR-017): the mini PC asks Open Food Facts and caches.
+  async foodBarcode(code: string): Promise<FoodLookupResult> {
+    return this.client().send(`/api/sa/food/barcode/${encodeURIComponent(code)}`, { method: 'GET', requestKey: null });
+  }
+
+  async foodSearch(q: string): Promise<FoodSearchResult> {
+    return this.client().send('/api/sa/food/search', { method: 'GET', query: { q }, requestKey: null });
   }
 
   /** Asks the server to push a test notification to every device of this user. */

@@ -1,5 +1,6 @@
 import type { Capabilities } from '@superapp/contracts/capabilities';
 import type { WelcomeMessage } from '@superapp/contracts/envelope';
+import type { FoodLookupResult, FoodSearchResult } from '@superapp/contracts/food';
 import type { HealthReadMetric, HealthReadResult, HealthStatus, HealthWriteRecord, HealthWriteResult, HealthWriteType } from '@superapp/contracts/health';
 import { BridgeClient, PortTransport, type CallOptions, type HostWindow, type Transport } from './client.ts';
 import { StandaloneTransport } from './standalone.ts';
@@ -7,6 +8,7 @@ import { StandaloneTransport } from './standalone.ts';
 export { BridgeClient, BridgeError, PortTransport, SDK_VERSION, type CallOptions, type Transport } from './client.ts';
 export { StandaloneTransport } from './standalone.ts';
 export type { Capabilities, WelcomeMessage };
+export type { FoodLookupResult, FoodProduct, FoodSearchResult } from '@superapp/contracts/food';
 export type { HealthBucket, HealthReadMetric, HealthReadResult, HealthStatus, HealthWriteRecord, HealthWriteResult, HealthWriteType, HealthMealType } from '@superapp/contracts/health';
 
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
@@ -97,7 +99,8 @@ export interface SuperApp {
   /** API 1.4 (SA-2026-004 S4). Declare files.read / files.write; each asks for consent once. */
   files: {
     /** Opens the phone's picker (photo picker or files). Up to 10 files, 25 MB each. */
-    pick(opts?: { accept?: string[]; multiple?: boolean }): Promise<{ files: PickedFile[] }>;
+    /** `capture: 'environment'` opens the camera for a new photo (API 1.5). */
+    pick(opts?: { accept?: string[]; multiple?: boolean; capture?: 'environment' | 'user' }): Promise<{ files: PickedFile[] }>;
     /** Stores a file on your server (25 MB max). Apps only ever see their own files. */
     upload(f: { name: string; mime: string; dataBase64: string; tags?: string[] }): Promise<{ id: string; name: string; mime: string; size: number }>;
     get(id: string): Promise<PickedFile & { id: string }>;
@@ -110,6 +113,11 @@ export interface SuperApp {
   };
   /** Something was shared to this app from Android (declare intents: [{ action: "share.receive", types }]). */
   onShare(handler: (s: SharedContent) => void): () => void;
+  /** Packaged foods via your server (Open Food Facts, cached there). Declare `food.lookup` (API 1.5). */
+  food: {
+    lookup(barcode: string): Promise<FoodLookupResult>;
+    search(query: string): Promise<FoodSearchResult>;
+  };
   notify: {
     post(n: NotifyInput): Promise<NotifyResult>;
     cancel(id: string): Promise<void>;
@@ -217,6 +225,10 @@ export function connect(opts: ConnectOptions): SuperApp {
       share: (s) => call('nav.share', { ...s }, { timeoutMs: 120_000 }),
     },
     onShare: (handler) => client.onEvent('share.received', (p) => handler(p as SharedContent)),
+    food: {
+      lookup: (barcode) => call('food.lookup', { barcode }, { timeoutMs: 20_000 }),
+      search: (query) => call('food.search', { query }, { timeoutMs: 20_000 }),
+    },
     notify: {
       post: (n) => call('notify.post', { ...n }),
       cancel: (id) => done(call('notify.cancel', { id })),

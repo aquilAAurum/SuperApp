@@ -8,7 +8,17 @@ const lib = require('../../pb_hooks/lib/notify-core.js') as {
   isTopic(t: unknown): boolean;
   subscriptionUrl(base: string, topic: string): string | null;
   NUDGE_INTERVAL_MS: number;
+  pushToOwner(app: unknown, owner: string, msg: Record<string, unknown>): { devices: number; sent: number; limited?: boolean };
 };
+
+/** A PocketBase stand-in with an in-memory store and no devices (nothing is published). */
+function fakeApp() {
+  const store = new Map<string, unknown>();
+  return {
+    store: () => ({ get: (k: string) => store.get(k), set: (k: string, v: unknown) => store.set(k, v) }),
+    findRecordsByFilter: () => [],
+  };
+}
 
 describe('server push messages (ADR-015)', () => {
   it('prefixes the app name, maps channel to ntfy priority, and allows only superapp:// taps', () => {
@@ -38,5 +48,25 @@ describe('server push messages (ADR-015)', () => {
     expect(lib.isTopic('supra-short')).toBe(false);
     expect(lib.subscriptionUrl('https://pc.tailnet.ts.net:8443/', 'supra-abcdefghijklmnopqrstuvwx')).toBe('https://pc.tailnet.ts.net:8443/supra-abcdefghijklmnopqrstuvwx');
     expect(lib.subscriptionUrl('', 'supra-abcdefghijklmnopqrstuvwx')).toBeNull();
+  });
+
+  it('lets Weather warnings and watches skip the nudge budget, and nothing else (ADR-015 #4 amendment)', () => {
+    const quiet = () => undefined;
+    const log = console.log;
+    console.log = quiet;
+    try {
+      const app = fakeApp();
+      const nudge = (id: string, extra: Record<string, unknown> = {}) => lib.pushToOwner(app, 'u1', { app: 'weather', title: id, id, channel: 'nudges', ...extra });
+      expect(nudge('advisory').limited).toBeUndefined();
+      expect(nudge('shift').limited).toBe(true);
+      expect(nudge('watch', { exempt: true }).limited).toBeUndefined();
+      expect(nudge('watch2', { exempt: true }).limited).toBeUndefined();
+      // Another app cannot claim the exemption.
+      const other = fakeApp();
+      expect(lib.pushToOwner(other, 'u1', { app: 'eatwell', title: 'a', id: 'a' }).limited).toBeUndefined();
+      expect(lib.pushToOwner(other, 'u1', { app: 'eatwell', title: 'b', id: 'b', exempt: true }).limited).toBe(true);
+    } finally {
+      console.log = log;
+    }
   });
 });

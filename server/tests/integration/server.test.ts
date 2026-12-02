@@ -177,6 +177,22 @@ describe('contacts sending accounts (contacts_identities, ADR-007)', () => {
   });
 });
 
+describe('contacts contexts and memberships (PRD SA-2026-007 §2.2)', () => {
+  it('sync through ops, owner-only, network allow-list, memberships point at real contexts and people', async () => {
+    const op = (collection: string, recordId: string, o: string, payload?: Record<string, unknown>) =>
+      api('/api/sa/ops', { token: user, body: { opId: opId(), collection, recordId, op: o, ...(payload ? { payload } : {}) } });
+    const ctx = rid();
+    expect((await op('contacts_contexts', ctx, 'create', { name: 'USCD', network: 'work', guidance: 'Email from USCD', orgs: [] })).status).toBe(200);
+    expect((await op('contacts_contexts', rid(), 'create', { name: 'Bad', network: 'friends' })).status).toBe(400);
+    const pid = rid();
+    await op('contacts_entities', pid, 'create', { kind: 'person', title: 'Mem Ber', title_key: 'mem ber' });
+    expect((await op('contacts_memberships', rid(), 'create', { person: pid, context: ctx, primary: true })).status).toBe(200);
+    expect((await op('contacts_memberships', rid(), 'create', { person: pid, context: 'aaaaaaaaaaaaaaa', primary: false })).status).toBe(400);
+    expect((await api(`/api/collections/contacts_contexts/records/${ctx}`)).status).toBeGreaterThanOrEqual(400);
+    expect((await api('/api/collections/contacts_memberships/records', { token: user, body: { person: pid, context: ctx } })).status).toBeGreaterThanOrEqual(400);
+  });
+});
+
 describe('eatwell subapp collections (SA-2026-008)', () => {
   const op = (collection: string, recordId: string, o: string, payload?: Record<string, unknown>, baseVersion?: number) =>
     api('/api/sa/ops', { token: user, body: { opId: opId(), collection, recordId, op: o, ...(payload ? { payload } : {}), ...(baseVersion ? { baseVersion } : {}) } });
@@ -234,6 +250,36 @@ describe('eatwell subapp collections (SA-2026-008)', () => {
     expect((await op('eatwell_entries', rid(), 'create', { date: '28/11/2026', meal: 'breakfast', name: 'Bad date' })).status).toBe(400);
     expect((await op('eatwell_entries', rid(), 'create', { date: '2026-11-28', meal: 'brunch', name: 'Bad meal' })).status).toBe(400);
     expect((await op('eatwell_weights', rid(), 'create', { date: '2026-11-28', kg: 5000 })).status).toBe(400);
+  });
+});
+
+describe('packaged-food lookup (ADR-017)', () => {
+  const product = { barcode: '0818290011565', name: 'Greek Yogurt, Strawberry', brand: 'Chobani', per100: { kcal: 80, protein_g: 7.3, carbs_g: 10, fat_g: 1.3 }, serving: { label: '1 container (150 g)', grams: 150 }, ingredients: ['Cultured Nonfat Milk'] };
+  const seed = async (key: string, data: unknown) => {
+    const r = await api('/api/collections/food_cache/records', { token: su, body: { key, data: JSON.stringify(data), fetched: new Date().toISOString().replace('T', ' ') } });
+    expect(r.status).toBe(200);
+  };
+
+  it('needs a signed-in owner and validates input before any outbound call', async () => {
+    expect((await api('/api/sa/food/barcode/0818290011565')).status).toBe(401);
+    expect((await api('/api/sa/food/barcode/12ab', { token: user })).status).toBe(400);
+    expect((await api(`/api/sa/food/search?q=${encodeURIComponent('a')}`, { token: user })).status).toBe(400);
+  });
+
+  it('answers from the cache (hits, misses and searches)', async () => {
+    await seed('b:0818290011565', product);
+    await seed('b:00000000', null);
+    await seed('q:chobani greek', [product]);
+    const hit = await api('/api/sa/food/barcode/0818290011565', { token: user });
+    expect(hit.status).toBe(200);
+    expect(hit.body).toMatchObject({ cached: true, product: { name: 'Greek Yogurt, Strawberry', per100: { kcal: 80 } } });
+    expect((await api('/api/sa/food/barcode/00000000', { token: user })).status).toBe(404);
+    const s = await api(`/api/sa/food/search?q=${encodeURIComponent('  Chobani  GREEK ')}`, { token: user });
+    expect(s.body).toMatchObject({ cached: true, products: [{ barcode: '0818290011565' }] });
+  });
+
+  it('keeps the cache server-only', async () => {
+    expect((await api('/api/collections/food_cache/records', { token: user })).status).toBeGreaterThanOrEqual(400);
   });
 });
 
@@ -541,6 +587,21 @@ describe('Today projections (SA-2026-009, ADR-011)', () => {
     const ok = await op('core_agenda', rid(), 'create', { kind: 'focus', title: 'Deep work', start: '2030-03-01T09:00', end: '2030-03-01T10:30', source_app: 'shell', status: 'open' });
     expect(ok.status).toBe(200);
     const bad = await op('core_agenda', rid(), 'create', { kind: 'event', title: 'x', start: 'tomorrow', source_app: 'shell' });
+    expect(bad.status).toBe(400);
+  });
+});
+
+describe('weather collections (SA-2026-011)', () => {
+  it('take the place through ops (rounded by the phone) and refuse direct writes to server-derived records', async () => {
+    const id = rid();
+    const r = await api('/api/sa/ops', { token: user, body: { opId: opId(), collection: 'weather_places', recordId: id, op: 'create', payload: { name: 'Current location', lat: 42.14, lon: -71.52, current: true, source: 'gps', located_at: new Date().toISOString() } } });
+    expect(r.status).toBe(200);
+    expect(r.body.record).toMatchObject({ id, version: 1, lat: 42.14 });
+    for (const c of ['weather_snapshots', 'weather_alerts', 'weather_briefs', 'core_forecast']) {
+      const direct = await api(`/api/collections/${c}/records`, { token: user, body: { owner: userId, version: 1 } });
+      expect(direct.status).toBe(403);
+    }
+    const bad = await api('/api/sa/ops', { token: user, body: { opId: opId(), collection: 'weather_settings', recordId: rid(), op: 'create', payload: { brief_time: '25:00' } } });
     expect(bad.status).toBe(400);
   });
 });

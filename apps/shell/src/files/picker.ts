@@ -4,12 +4,14 @@
  * normal file dialog. The subapp's tap counts as user activation for the shell (it propagates to
  * ancestor frames), so the picker can open from a bridge call.
  */
-export function pickWithInput(accept: string[], multiple: boolean): Promise<File[]> {
+/** `capture` (API 1.5) asks for a new photo: Android opens the camera app; no CAMERA permission is declared, so none is requested (ADR-017). */
+export function pickWithInput(accept: string[], multiple: boolean, capture?: 'environment' | 'user'): Promise<File[]> {
   return new Promise((resolve) => {
     const input = document.createElement('input');
     input.type = 'file';
     if (accept.length) input.accept = accept.join(',');
     input.multiple = multiple;
+    if (capture) input.setAttribute('capture', capture);
     input.hidden = true;
     input.setAttribute('data-testid', 'shell-file-input');
     document.body.appendChild(input);

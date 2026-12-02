@@ -1,0 +1,20 @@
+{
+  "name": "@superapp/subapp-weather",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Weather & Sky R1: NWS forecast, warnings, the 7 pm brief and the Today glance (SA-2026-011).",
+  "license": "UNLICENSED",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build && node ../../tools/pack.mjs . --builtin ../../apps/shell/public",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@superapp/sdk": "workspace:*"
+  },
+  "devDependencies": {
+    "vite": "^8.3.8",
+    "vite-plugin-singlefile": "^2.3.4"
+  }
+}
