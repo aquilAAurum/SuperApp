@@ -2,7 +2,7 @@
 
 - **Feature ID:** SA-2026-012
 - **Doc ID:** D02 (PRD)   · **Producer:** Qz   · **Consumers:** Anansi (D03), Mara (D04), Priya (D18), Jules, Russ, Kumi Wai
-- **Version:** 0.1   · **Status:** Proposal (for Nick's decisions in §11)   · **Date:** 2026-12-02
+- **Version:** 0.2   · **Status:** Proposal (**deferred**: Nick, 2026-12-02, not built now; N-2..N-5 open until it is scheduled)   · **Date:** 2026-12-02
 - **Owner(s):** Qz (content), Nick (approval)
 - **Subapp id:** `stride`
 - **Source:** *Stride — Activity Tracker & Progressive Trainer: DevOps PRD* (consultant handoff, 5 pages, received 2026-12-02). The handoff is treated as input, not as a decision: §9 lists where it conflicts with Supra's contracts and accepted ADRs.
@@ -160,7 +160,7 @@ Import flow: *Log → Import* → picker (or share from Garmin/Peloton) → "Fou
 | S-2 | High | Health Connect reads of sessions, HRV, VO2 max, body fat, sleep efficiency, running dynamics | ADR-010 #3: **daily aggregates only, 10 metrics, no raw records**; #8: health readings are **never stored** on the server | Needs **ADR-010 amendment** (Nick): add metrics and a bounded session-list read for exercise sessions, and allow Stride to store *its own canonical training records* derived from them. Priya D18 + Mara threat rows first. R1 works without it. |
 | S-3 | Med | Garmin and Peloton activities arrive through Health Connect | Not verified for this phone and these app versions | Verify on the Pixel before R2 (Russ D10). File import (R1) is the guaranteed path either way. |
 | S-4 | High | OCR "inline/on-device OCR bundle" inside the subapp, or a shell vision bridge | Subapp CSP has `worker-src 'none'` and no `'wasm-unsafe-eval'`, so Tesseract-style WASM OCR cannot run; no vision bridge exists | R1: manual entry with the image attached. R4 (optional): native **ML Kit text recognition** plugin behind a `vision.text` bridge method (on-device; no image leaves the phone), new ADR. Rejected: sending scale images to a cloud vision API. |
-| S-5 | Low | 25 MB per-file bridge limit | Shell enforces 25 MB, but the `files.upload` schema caps `dataBase64` at 20,000,000 chars (≈ 15 MB of file) | Scale images are well under either. Platform bug logged for Phase 2 Sprint 1 (contract vs shell mismatch). |
+| S-5 | Low | 25 MB per-file bridge limit | Shell enforces 25 MB, but the `files.upload` schema caps `dataBase64` at 20,000,000 chars (≈ 15 MB of file) | Scale images are well under either. Platform bug scheduled in Sprint P2-1 (contract vs shell mismatch). |
 | S-6 | High | EatWell loop via `superapp://eatwell/...` with parameters, and EatWell data flowing back | Cross-app `nav.open` and the bus are M5 (not built); subapps cannot read each other's collections | Server-projected core collections (§6), new ADR. Bus events added in R5 once M5 exists. |
 | S-7 | Med | `stride.*` events emitted on save | `bus.emit` answers `NOT_IMPLEMENTED` before M5 | Emits omitted from the R1 manifest; R5 adds them. |
 | S-8 | Med | "Lock out aggravating movements", "graded return-to-load" as automated actions | Health and injury advice is a legal/privacy matter; EatWell's principle is "facts, not advice" | Proposals with reasons, owner accepts; clinician wording; Priya D18 before R1 ships the pain rules. |
@@ -181,7 +181,7 @@ Import flow: *Log → Import* → picker (or share from Garmin/Peloton) → "Fou
 
 | # | Question | Qz recommendation |
 | :-- | :-- | :-- |
-| N-1 | Build Stride as a Supra subapp now (R1 needs no platform work)? | Yes, after Phase 2 Sprint 1 (stabilise), in parallel with M5 |
+| N-1 | Build Stride as a Supra subapp now (R1 needs no platform work)? | **Decided (Nick, 2026-12-02): not now.** Kept as a Proposal for a later phase |
 | N-2 | Amend ADR-010 to allow exercise-session and physiology reads and storing Stride's own training records on the server (S-2)? | Yes, scoped to Stride's declared metrics; aggregates-only stays the default for other apps |
 | N-3 | EatWell loop through server-projected core collections (S-6) rather than waiting for the M5 bus? | Yes |
 | N-4 | Scale OCR: manual entry first, native ML Kit later (S-4)? | Yes; R4 only if manual entry proves tedious after 4 weeks |
@@ -201,4 +201,5 @@ Import flow: *Log → Import* → picker (or share from Garmin/Peloton) → "Fou
 | ST-8 | Time-to-exit: open Supra → check in → lock in < 15 s on the Pixel | Manual D10 |
 
 ## Appendix: Change Log
+- 0.2 (2026-12-02): N-1 decided: not built now; removed from Phase 2.
 - 0.1 (2026-12-02): first PRD from the consultant DevOps handoff; issues S-1..S-11; releases R1–R5; decisions N-1..N-5.

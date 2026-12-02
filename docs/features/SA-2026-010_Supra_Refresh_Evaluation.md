@@ -206,7 +206,7 @@ Nick shared all eight drafts of the redesign specification (four to eleven pages
 | 4.4 | Dense chronological stack, collapsed open window, suggested blocks with Accept/Dismiss, Week filter chips | Built (R1, R2 S2) |
 | 4.4 | Week view **parallel lanes** for simultaneous commitments; FYI as top-of-hour strips | **P2-4** (Week is a list today) |
 | 4.5 | `+25m drive +10m prep` parsing | Built (R2 S2, saved as a buffer block) |
-| 4.5 | Leave-by lead-in, preset chips, prep-start traffic pull, Navigate at departure | **P2-4** (routing provider decision first, I-6) |
+| 4.5 | Leave-by lead-in, preset chips, prep-start traffic pull, Navigate at departure | **P2-4** with **fixed** drive and prep times (Nick, 2026-12-02); no prep-start traffic pull |
 | 4.6 | Capped news card (2 headlines), live tiles | Built (R2 S3); Weather tile waits for Weather R1 (**P2-3**) |
 | 5 | Five-slot dock, Settings relocation, inbox-zero collapse | Built (R1) |
 | 6.1 | Local-first writes, exception-only sync telemetry | Built (ADR-004, R1); one-frame write budget **P2-1** (measure) |
@@ -224,7 +224,7 @@ Nick shared all eight drafts of the redesign specification (four to eleven pages
 | 7.3 / 8.1 | Reachability fast-fail (500 ms) and VPN pre-check | **P2-1**: the health probe waits up to 4 s today (`ServerClient.health`); add a `ConnectivityManager` VPN/Tailscale check and a short first timeout |
 | 8.1 | WorkManager unmetered jobs, push wake-ups | **Deferred** (ADR-016); push is ntfy, not FCM (ADR-015) |
 | 8.1 | 3 s write debounce, binary payloads | Not adopted: 250 ms debounce kept; Protobuf rejected (I-12) |
-| 8.2 | Health Connect change tokens | With **Stride R2** (SA-2026-012), where session reads make it worthwhile |
+| 8.2 | Health Connect change tokens | **Later**: only worthwhile with session reads, which come with Stride R2 (deferred) |
 | 8.3 | Pure black status bar and margins; no idle animations | **P2-1** (status bar colour is not set today; only the consent sheet animates) |
 | 8.4 | Baseline Profiles/R8, D2D transfer | Not adopted (I-9, I-13); on-device LLM parsing **Later** |
 | 9 | Type scale, 48 dp targets, 130% font scale, contrast floor | Built (R1) |
@@ -232,7 +232,7 @@ Nick shared all eight drafts of the redesign specification (four to eleven pages
 | 10.2–10.3 | Interruption hierarchy, channels, contextual permission, quiet hours | Built (ADR-015, M4 S3); lock-screen redaction left to Android (ADR-015 #5); `setTimeoutAfter` for departure alerts with **P2-4** |
 | 11 | Google/Outlook calendars | Built read-only via CalendarProvider (R3 S1); write-back **Later** (ADR-013 #3) |
 | 11 | Subapp summary contracts | Done: `core_glances`, `core_agenda` (ADR-011) |
-| 11 | Routing provider | Decision in **P2-4** |
+| 11 | Routing provider | **None for now**: fixed times (Nick, 2026-12-02); live traffic is a Later item |
 | 11 | Release QA benchmarks (cold start, frame budget, overflow, cellular data) | Overflow automated; the rest **P2-1** |
 | 11 | Cross-app notification capture with priority whitelist | **Later** (Phase 3), own ADR and threat model (reads every app's notifications) |
 
