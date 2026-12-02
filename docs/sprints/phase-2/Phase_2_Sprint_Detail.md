@@ -1,6 +1,6 @@
 # Supra Phase 2: sprint detail and deliverables
 
-- **From:** Qz (Product Manager)   · **To:** Nick   · **Date:** 2026-12-02   · **Status:** Proposal. P2-1 and P2-2 restate approved D01s; P2-3 onward is the scope check for their D01s and needs Nick's answers to §6 (E-1..E-4) before those D01s are written
+- **From:** Qz (Product Manager)   · **To:** Nick   · **Date:** 2026-12-02   · **Status:** Approved (Nick, 2026-12-02: E-1..E-4 as recommended). P2-1 and P2-2 restate approved D01s; this document is the scope check for the P2-3, P2-4 and P2-5 D01s
 - **How this was made:** Qz drafted it from the [Phase 2 Plan](Phase_2_Plan.md) and the repository; the base agent (Claude, no persona) reviewed it against the code; Qz revised. Findings and changes are in the [Appendix](#appendix-planning-record). No other persona was used; rows that need one say so.
 - **Pace assumed:** Phase 1's, a few days per sprint, two or three slices each, one PR and one APK per slice. Nick runs every Pixel check (D10).
 
@@ -10,12 +10,12 @@
 | :-- | :-- | :-- | :-- | :-- | :-- |
 | **P2-1** Stabilise and release | What is built is checked, measured and released | S1 fixes · S2 Pixel checks and numbers · S3 release · S4 M5 PRD | None | v0.1.0 installed from a signed APK; offline state in < 1 s | [Approved](Sprint_P2-1_Plan.md) |
 | **P2-2** Links and owner view | Apps open each other with context; the owner sees and rolls back | S1 links · S2 owner view | P2-1 done; M5 PRD approved | "550 cal …" opens EatWell prefilled; a link from another app opens a Contacts card; manual rollback | [Approved](Sprint_P2-2_Plan.md) |
-| **P2-3** Weather close-out | Weather R1 is checked on the Pixel and Today shows weather on calendar events | S1 Pixel checks and fixes · S2 forecast slots on Today | M4 D10 PASS (P2-1) | Tomorrow's 3 pm dentist shows "Rain 70%" on Today | To write after E-2 |
-| **P2-4** Leave on time | Time-critical items need no app open | S1 leave-by · S2 departure alert and Navigate | ADR-020 accepted; E-1, E-3 | Leave-by alert fires on time with the phone locked; one tap opens Maps | To write after E-1, E-3 |
-| **P2-5** Glanceable | The next block is visible without opening Supra | S1 home-screen widget · S2 opt-in status-bar chip | ADR-021 accepted; E-1, E-4 | Widget shows the next block; lock screen shows nothing private | To write after E-1, E-4 |
+| **P2-3** Weather close-out | Weather R1 is checked on the Pixel and Today shows weather on calendar events | S1 Pixel checks and fixes · S2 forecast slots on Today | M4 D10 PASS (P2-1) | Tomorrow's 3 pm dentist shows "Rain 70%" on Today | [Proposal](Sprint_P2-3_Plan.md) |
+| **P2-4** Leave on time | Time-critical items need no app open | S1 leave-by · S2 departure alert and Navigate | ADR-020 accepted; E-1, E-3 | Leave-by alert fires on time with the phone locked; one tap opens Maps | After P2-3 |
+| **P2-5** Glanceable | The next block is visible without opening Supra | S1 home-screen widget · S2 opt-in status-bar chip | ADR-021 accepted; E-1, E-4 | Widget shows the next block; lock screen shows nothing private | After P2-4 |
 | **Next** | Decided after P2-5 (Q-3) | M6, Stride, the Later list, or Week lanes and transitions (E-1) | Nick | — | — |
 
-Change from the approved sequence: P2-4 is split into P2-4 and P2-5, and Week lanes and tile transitions move to "Next" (decision E-1, finding R-1).
+Change from the original sequence (Nick, 2026-12-02, E-1): P2-4 is split into P2-4 and P2-5, and Week lanes and tile transitions move to "Next".
 
 ## 2. P2-1 Stabilise and release (approved)
 
@@ -54,7 +54,7 @@ Change from the approved sequence: P2-4 is split into P2-4 and P2-5, and Week la
 | S2 Forecast on Today (APK) | Shell mirrors `core_forecast` read-only and matches **phone-calendar** events and timed Supra items to their slots; shows a one-line condition on the row (outdoor verdict; drive verdict when the item has a drive buffer); matching happens on the phone only (T-54, T-59) | `apps/shell/src/today/agenda.ts`, sync config, `Today.svelte` | An event at 3 pm tomorrow shows its slot's condition; no event data leaves the phone (test) | Jules |
 | S2 | ADR-012 #7 amendment text (phone matching) and the T-59 "planned" note closed | `docs/adr/ADR-012…`, `THREAT_MODEL.md` | Janus validates | Qz, Mara (row update only) |
 
-**Out unless E-2 says otherwise:** UV and air quality (AirNow): needs an API key, a new outbound host and a threat row. Radar stays in Weather R2.
+**Out (E-2, deferred to Weather R2):** UV and air quality (AirNow): needs an API key, a new outbound host and a threat row. Radar stays in Weather R2.
 
 **Documents out of P2-3:** Weather D10, D09 for S2, ADR-012 amendment, roadmap Weather row (R1 closed), D14.
 
@@ -86,9 +86,9 @@ Change from the approved sequence: P2-4 is split into P2-4 and P2-5, and Week la
 
 **Exit:** widget shows the next block without opening Supra; nothing private on the lock screen.
 
-## 6. Decisions for Nick
+## 6. Decisions (Nick, 2026-12-02: all approved as recommended)
 
-| # | Question | Options | Qz recommendation | Cost of yes |
+| # | Question | Options | Qz recommendation (**approved**) | Cost of yes |
 | :-- | :-- | :-- | :-- | :-- |
 | E-1 | P2-4 as approved holds nine items (leave-by, chips, verdict, alert, Navigate, widget, chip, lanes, transitions) and two ADRs | (a) keep as one sprint; (b) **split** into P2-4 Leave on time and P2-5 Glanceable, with Week lanes and transitions moved to "Next"; (c) split, and also defer widgets | **(b)**. Week lanes and transitions are polish and optional | (a) a sprint three times Phase 1's size; (b) one more sprint; (c) the widget exit criterion moves out of Phase 2 |
 | E-2 | UV and air quality in P2-3 | (a) add AirNow now (key, host, threat row); (b) **defer** to Weather R2 | **(b) defer** | (a) a credential, a new external host and a third slice |

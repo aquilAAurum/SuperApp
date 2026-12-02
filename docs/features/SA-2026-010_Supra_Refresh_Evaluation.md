@@ -207,16 +207,16 @@ Nick shared all eight drafts of the redesign specification (four to eleven pages
 | 4.2 | Free time card, *Block 2h focus* split | Built (R1) |
 | 4.3 | People to reach, de-duplicated header, bottom sheet with Log touch and Message | Built (R1, R2 S1); Hello banner **dropped** (Hello deprecated, §6 #1) |
 | 4.4 | Dense chronological stack, collapsed open window, suggested blocks with Accept/Dismiss, Week filter chips | Built (R1, R2 S2) |
-| 4.4 | Week view **parallel lanes** for simultaneous commitments; FYI as top-of-hour strips | **P2-4** (Week is a list today) |
+| 4.4 | Week view **parallel lanes** for simultaneous commitments; FYI as top-of-hour strips | **Next**, after P2-5 (Nick, 2026-12-02, E-1; Week is a list today) |
 | 4.5 | `+25m drive +10m prep` parsing | Built (R2 S2, saved as a buffer block) |
 | 4.5 | Leave-by lead-in, preset chips, prep-start traffic pull, Navigate at departure | **P2-4** with **fixed** drive and prep times (Nick, 2026-12-02); no prep-start traffic pull |
 | 4.6 | Capped news card (2 headlines), live tiles | Built (R2 S3); Weather tile built with Weather R1 (PR #55) |
 | 5 | Five-slot dock, Settings relocation, inbox-zero collapse | Built (R1) |
 | 6.1 | Local-first writes, exception-only sync telemetry | Built (ADR-004, R1); one-frame write budget **P2-1** (measure) |
 | 6.2 | Swipe-to-resolve with haptic tick | Built for own tasks (R2 S1); people strip uses the sheet instead (scroll conflict) |
-| 6.2 | Tile → subapp shared-element transition (200–250 ms) | **P2-4** (polish; Reduce motion respected) |
+| 6.2 | Tile → subapp shared-element transition (200–250 ms) | **Next**, after P2-5 (polish, E-1; Reduce motion respected) |
 | 6.3 | Actionable notifications (Log, Mark reached, Snooze) | Built (R3 S4) |
-| 6.3 | Home and lock-screen widgets | **P2-4**, needs an ADR (plaintext snapshot, I-15) and an ADR-016 revisit (widgets are a listed trigger) |
+| 6.3 | Home and lock-screen widgets | **P2-5** (E-1), needs ADR-021 (plaintext snapshot, I-15); refreshed from phone data only, so ADR-016 stays deferred (E-4) |
 | 6.4 | Command bar grammar and context chips | Built (R2 S2) |
 | 6.4 | "550 cal chicken & rice" → EatWell | **P2-2** (needs a prefilled EatWell route; cross-app `nav.open` is M5) |
 | 6.5 | Collapse states, tabular numerals, line clamping | Built (R1) |
@@ -231,7 +231,7 @@ Nick shared all eight drafts of the redesign specification (four to eleven pages
 | 8.3 | Pure black status bar and margins; no idle animations | **P2-1** (status bar colour is not set today; only the consent sheet animates) |
 | 8.4 | Baseline Profiles/R8, D2D transfer | Not adopted (I-9, I-13); on-device LLM parsing **Later** |
 | 9 | Type scale, 48 dp targets, 130% font scale, contrast floor | Built (R1) |
-| 10.1 | Status-bar tray chip | **P2-4** (opt-in) |
+| 10.1 | Status-bar tray chip | **P2-5** (opt-in) |
 | 10.2–10.3 | Interruption hierarchy, channels, contextual permission, quiet hours | Built (ADR-015, M4 S3); lock-screen redaction left to Android (ADR-015 #5); `setTimeoutAfter` for departure alerts with **P2-4** |
 | 11 | Google/Outlook calendars | Built read-only via CalendarProvider (R3 S1); write-back **Later** (ADR-013 #3) |
 | 11 | Subapp summary contracts | Done: `core_glances`, `core_agenda` (ADR-011) |
