@@ -8,7 +8,7 @@ var TOPIC_RE = /^supra-[a-z0-9]{24}$/;
 /**
  * One push message. The app name prefixes the title (T-48: no impersonation), the tap target must be a
  * superapp:// link, and the body stays short: ntfy notifications can show on the lock screen.
- * msg: { app, appName, title, body?, channel?, click? }
+ * msg: { app, appName, title, body?, channel?, click?, id?, exempt? }
  */
 function buildMessage(msg) {
   var channel = PRIORITY[msg.channel] ? msg.channel : "nudges";
@@ -81,7 +81,9 @@ function publish(topic, m) {
  */
 function pushToOwner(app, ownerId, msg) {
   var m = buildMessage(msg);
-  if (m.channel === "nudges") {
+  // Weather's NWS warnings and watches skip the budget (ADR-015 #4 amendment, Nick 2026-12-02).
+  // Server callers only: subapps reach notify through the shell, never this library.
+  if (m.channel === "nudges" && !(msg.exempt === true && msg.app === "weather")) {
     var state = app.store().get("notify.nudges") || {};
     if (!allowNudge(state, ownerId + "|" + (msg.app || "server"), String(msg.id || m.title), Date.now())) {
       console.log(JSON.stringify({ level: "info", msg: "notify.rate_limited", app: msg.app || "server" }));

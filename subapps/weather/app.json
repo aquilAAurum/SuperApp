@@ -1,0 +1,36 @@
+{
+  "id": "weather",
+  "name": "Weather",
+  "version": "0.1.0",
+  "sdk": ">=1.1 <2.0",
+  "entry": "index.html",
+  "formFactors": [
+    "phone",
+    "tablet"
+  ],
+  "scopes": {
+    "required": [
+      "data.own"
+    ],
+    "optional": [
+      "device.location"
+    ]
+  },
+  "collections": [
+    "weather_places",
+    "weather_settings",
+    "weather_snapshots",
+    "weather_alerts",
+    "weather_briefs"
+  ],
+  "events": {
+    "emits": [],
+    "listens": []
+  },
+  "deepLinks": [],
+  "intents": [],
+  "car": null,
+  "background": {
+    "tasks": []
+  }
+}
