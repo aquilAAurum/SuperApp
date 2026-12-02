@@ -34,6 +34,8 @@ Several apps will notify: Weather warnings and the 7 pm brief, EatWell check-ins
 **Amendment (Nick, 2026-12-02; SA-2026-010 W-7):** NWS warnings and watches from Weather are exempt from the #4 budget, so a watch is never suppressed by an earlier notice. Warnings already use `alerts`; watches stay on `nudges` and are pushed by the server. The exemption is implemented in `server/pb_hooks/lib/notify-core.js` with Weather R1.
 
 ## 3. Consequences
+
+- Refresh R3 S4 (2026-12-02): actions for an app that is not running are queued, the app is opened on its deep link, and `notify.action` is delivered once it is active. The shell posts one opt-in nudge of its own (daily reach-out reminder) under the same rules (nudges channel, quiet hours, app-name prefix).
 - **Contracts:** `notify.post` gains optional `channel`, `id`, `actions` (≤ 2) and `at` (scheduled), as an additive API minor.
 - **Shell:** channel setup at boot (native), a quiet-hours scheduler, and a budget store. Settings → Notifications gets channels, quiet hours and the ntfy subscription.
 - **Server:**

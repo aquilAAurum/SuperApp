@@ -55,6 +55,14 @@
 
   // svelte-ignore state_referenced_locally
   const quiet = shell.quietHours;
+  // svelte-ignore state_referenced_locally
+  const reach = shell.reachReminder;
+
+  async function changeReach(patch: { on?: boolean; time?: string }) {
+    const ok = await shell.setReachReminder({ ...shell.reachReminder.get(), ...patch });
+    if (!ok) showToast('Notifications are off for Supra in Android Settings.', 'error');
+    else if (patch.on !== undefined) showToast(patch.on ? `Daily reach-out reminder at ${shell.reachReminder.get().time}.` : 'Daily reach-out reminder off.');
+  }
   let subscription = $state<{ url: string | null; configured: boolean } | null>(null);
   let pushBusy = $state(false);
 
@@ -166,6 +174,20 @@
   <div class="buttons">
     <button type="button" onclick={testLocal}>Send a test notification</button>
   </div>
+  <h3>Daily reach-out reminder</h3>
+  <label class="checkrow" data-testid="reach-reminder">
+    <input type="checkbox" checked={$reach.on} onchange={(e) => changeReach({ on: (e.currentTarget as HTMLInputElement).checked })} />
+    Remind me who to reach out to
+  </label>
+  {#if $reach.on}
+    <div class="two">
+      <div>
+        <label for="reach-time">At</label>
+        <input id="reach-time" type="time" value={$reach.time} onchange={(e) => changeReach({ time: (e.currentTarget as HTMLInputElement).value })} />
+      </div>
+    </div>
+  {/if}
+  <p class="muted small">Names whoever has waited longest. <strong>Logged it</strong> logs the touch from the notification; <strong>Message</strong> opens their contact sheet.</p>
   <h3>Push from your server</h3>
   <p class="muted">Alerts from the mini PC (weather warnings, the evening brief) arrive through the ntfy app, even when Supra is closed. Install ntfy from the Play Store, then subscribe to this device's address.</p>
   {#if subscription}
@@ -318,6 +340,20 @@
     font-weight: var(--weight-semibold);
     color: var(--color-text-muted);
     margin: 0 0 var(--space-3);
+  }
+  .checkrow {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    min-height: var(--tap-target);
+  }
+  .checkrow input {
+    flex: none;
+    width: 22px;
+    height: 22px;
+    min-height: 0;
+    padding: 0;
+    margin: 0;
   }
   .section {
     padding: var(--space-4);

@@ -35,6 +35,16 @@ Three slices, each a PR with an APK:
 | **S2** | Local suggested blocks (Accept / Dismiss); quick-add grammar (times, durations, `+Nm drive/prep`, calories, "call <name>") + context chips | ADR-012 #5; I-14 | Built 2026-11-30 |
 | **S3** | Digest: News headlines (mini PC cron, max 2) and the Weather glance (published by Weather R1; Today already shows a tile for any server glance) | ADR-014 (Accepted 2026-11-29: owner-listed RSS, four Milford sources) | Built 2026-11-30 (news); Weather glance waits for Weather R1 |
 
+### Build notes (S4)
+
+- **Actions reach apps that are not running.** Before this, a notification action went only to an app already running; otherwise the tap just opened the app and the action was lost. The shell now queues the action (at most 5 per app), opens the app on its deep link, and delivers `notify.action` once the app is active.
+- **Daily reach-out reminder** (shell-owned, opt-in in Settings → Notifications, default 10:00). It is one pending nudge naming whoever has waited longest ("Reach out to Ben O. · 12 days overdue · 3 more waiting"), re-aimed whenever Today's items change. Quiet hours apply.
+  - **Logged it** logs a Message touch through the touch route (T-50); the person leaves the pile and the reminder moves on.
+  - **Message** (or a tap) opens the contact sheet.
+  - Turning it on asks Android's notification permission at that moment.
+- **EatWell 0.5.1:** the meal reminder gains **Same as yesterday** (only when yesterday has that meal; it copies yesterday's entries to today) and **Skip**. Actions that arrive before the diary loads wait for it.
+- Opening Android itself is unavoidable: a notification action launches Supra's activity. The fast start (S2) keeps that short.
+
 ### Build notes (S1.1)
 
 - **Layout:** the shell's base styles make inputs and selects full width, so the checkbox grew into a large square and each calendar name was squeezed to one letter per line beside a full-width select. Each calendar is now a stacked block (name, account, then *Events are…*), with a normal checkbox.
@@ -64,7 +74,7 @@ Three slices, each a PR with an APK:
 | **S1.1** | After the phone check (Nick, 2026-12-01): Settings → Calendars layout fixed; categories per **event colour** within a calendar (a shared calendar colour-coded by person) and per **single event**; an event sheet on Today with attendees linked to Contacts (Open card, Log meeting, Add to Contacts → Contacts 0.4.3 prefilled form) | ADR-013 §2.1; T-54 | Built 2026-12-01 |
 | **S2** | Cached Today snapshot painted on cold start (baseline ~3 s, D10 2026-11-29 #14) | I-9; T-57, T-58 | Built 2026-12-01 |
 | **S3** | WorkManager unmetered background sync and subapp update checks | I-8, I-11; [ADR-016](../../adr/ADR-016_Background_Sync_Deferred.md) | **Deferred** (Nick, 2026-12-02); revisit triggers in ADR-016 §4 |
-| **S4** | Actionable EatWell / Contacts nudges (channels, quiet hours and lock-screen policy exist since M4 S3) | ADR-015 | After EatWell R2 |
+| **S4** | Actionable EatWell / Contacts nudges (channels, quiet hours and lock-screen policy exist since M4 S3) | ADR-015 | Built 2026-12-02 |
 
 ### Build notes (S2)
 

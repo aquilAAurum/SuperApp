@@ -1268,13 +1268,49 @@ function aimReminder(): void {
   const wasOn = reminderKey !== '' && reminderKey !== 'none';
   reminderKey = key;
   if (next) {
+    // Actions (Supra R3 S4): log yesterday's version of this meal, or skip it, from the notification.
+    const prev = dayTotals(raw, addDays(next.at.slice(0, 10), -1)).byMeal[next.meal];
+    const actions = [...(prev.entries.length ? [{ id: `same_${next.meal}`, label: 'Same as yesterday' }] : []), { id: `skip_${next.meal}`, label: 'Skip' }];
     void sa.notify
-      .post({ id: REMINDER_ID, channel: 'nudges', title: next.title, body: next.body, at: next.at, deepLink: 'superapp://eatwell/' })
+      .post({ id: REMINDER_ID, channel: 'nudges', title: next.title, body: next.body, at: next.at, deepLink: 'superapp://eatwell/', actions })
       .catch((err) => {
         reminderKey = '';
         if (err instanceof BridgeError && err.code === 'SCOPE_DENIED') toast('Reminders need notification permission. You can allow it in Supra → Settings → Permissions.', 'error');
       });
   } else if (wasOn || s.remind_meals === false) void sa.notify.cancel(REMINDER_ID).catch(() => undefined);
+}
+
+/**
+ * A meal reminder's action (Supra delivers it once EatWell is running, R3 S4). "Same as yesterday"
+ * re-logs yesterday's version of that meal for today; "Skip" just moves the reminder on. Actions
+ * that arrive before the diary has loaded wait for it.
+ */
+let pendingActions: string[] = [];
+function onReminderAction(action: string): void {
+  if (!loaded) {
+    pendingActions.push(action);
+    return;
+  }
+  const m = /^(same|skip)_(breakfast|lunch|dinner)$/.exec(action);
+  if (!m) return;
+  const meal = m[2] as Meal;
+  if (m[1] === 'skip') {
+    toast(`${MEAL_LABEL[meal]} reminder skipped`);
+    reminderKey = '';
+    aimReminder();
+    return;
+  }
+  const today = localToday();
+  if (dayTotals(raw, today).byMeal[meal].entries.length) return toast(`${MEAL_LABEL[meal]} is already logged today`);
+  const prev = dayTotals(raw, addDays(today, -1)).byMeal[meal];
+  if (!prev.entries.length) return toast(`Nothing logged for ${MEAL_LABEL[meal].toLowerCase()} yesterday`, 'error');
+  setDate(today);
+  run(copyMeal(prev.entries, meal), `${MEAL_LABEL[meal]} copied from yesterday`);
+}
+function flushReminderActions(): void {
+  const queued = pendingActions;
+  pendingActions = [];
+  for (const a of queued) onReminderAction(a);
 }
 
 // ------------------------------------------------------------------ Plan (meal plan for a week)
@@ -1626,6 +1662,10 @@ async function main(): Promise<void> {
     const top = sheet();
     if (first || (!top && !(tab === 'goals' && goalsDirty)) || top?.kind === 'add') render();
     aimReminder();
+    if (first) flushReminderActions();
+  });
+  sa.notify.onAction((e) => {
+    if (e.id === REMINDER_ID) onReminderAction(e.action);
   });
   await sa.app.ready();
   void loadActivity();
