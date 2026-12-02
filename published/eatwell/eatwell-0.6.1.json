@@ -1,7 +1,7 @@
 {
   "id": "eatwell",
   "name": "EatWell",
-  "version": "0.5.0",
+  "version": "0.6.1",
   "sdk": ">=1.1 <2.0",
   "entry": "index.html",
   "formFactors": [
@@ -17,7 +17,8 @@
       "device.health.write",
       "device.haptics",
       "notify.post",
-      "files.read"
+      "files.read",
+      "food.lookup"
     ]
   },
   "collections": [
