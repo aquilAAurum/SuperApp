@@ -113,6 +113,7 @@ These mirror the shell's UX constraints (`project-profile.md` §3) so subapps fe
 - **Title and close.** Call `sa.app.setTitle()` with a short title (≤ 80 chars). Offer a clear way out; Android Back is handled by the shell.
 - **Form factors.** List only the ones you've designed for in `formFactors`. Use `ctx.formFactor` for layout decisions rather than user-agent sniffing.
 - **Locale.** Format dates and numbers with `Intl.*` and `ctx.locale`.
+- **Links only navigate.** A deep link (from another app, a notification or Android) may open a screen or prefill a form, but never writes, sends, launches or calls a consent scope by itself; the owner taps to act. Treat every route parameter as untrusted text (THREAT_MODEL T-66, T-67).
 - **Fast start.** Call `sa.app.ready()` as soon as your first screen renders. The shell waits up to 10 s before marking the app as crashed; the product target is under 2 s from tap to use.
 
 ## 6. Data design
@@ -444,5 +445,6 @@ Example: a music or karaoke app over Jellyfin.
 - [ ] No network, storage, `innerHTML`, `alert` or non-SDK imports (`pnpm check` passes)
 - [ ] Theme, 48 px targets, focus outlines, labels, reduced motion
 - [ ] `sa.app.ready()` is called once the first screen renders
+- [ ] Deep links and route parameters only navigate or prefill; nothing acts without a tap
 - [ ] Tested standalone and inside the shell; `pnpm test:e2e` passes
 - [ ] New contract methods or integrations: ADR and threat-model rows exist

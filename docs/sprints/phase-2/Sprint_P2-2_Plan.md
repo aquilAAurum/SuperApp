@@ -1,6 +1,6 @@
 # Super app: Sprint P2-2 Plan (Apps link to each other; the owner sees what is installed)
 
-**Doc ID:** D01   ·   **Project Profile:** [`project-profile.md`](../../../project-profile.md)   ·   **From:** Qz (Product Manager)   ·   **To:** Nick   ·   **Date:** 2026-12-02   ·   **Status:** Proposal, **awaiting Nick's scope confirmation** (decisions D-1..D-4 in §6)
+**Doc ID:** D01   ·   **Project Profile:** [`project-profile.md`](../../../project-profile.md)   ·   **From:** Qz (Product Manager)   ·   **To:** Nick   ·   **Date:** 2026-12-02   ·   **Status:** Approved (Nick, 2026-12-02: scope confirmed; D-1..D-4 approved as recommended; security check approved to start as Mara and be checked by the base agent)
 
 **How this plan was made:** Qz drafted it from the repository. The base agent (Claude, no persona) reviewed the draft, and Qz revised it. No other persona was used; where another perspective is still needed, the row says so. The draft, the review findings and what changed are in the [Appendix](#appendix-planning-record).
 
@@ -26,16 +26,17 @@
 | :-- | :-- | :-- | :-- | :-- | :-- | :-- |
 | SA-2026-005 | **S1 Links** (APK) | Cross-app `nav.open`: the shell opens `superapp://<appId>/<path>` in the target app if the path matches one of its manifest `deepLinks`; query values arrive as route parameters through the existing `app.getContext()` / `app.navigate` plumbing. Unknown app or undeclared path → `NOT_FOUND`, logged | `docs/features/SA-2026-005_App_Manager_Bus.md` (P2-1) | F | `1_PRD` | Qz |
 | SA-2026-005 | S1 | Inbound Android links: `superapp://` intent filter, Step 0 allow-list updated, routed like `nav.open` | same | F | `1_PRD` | Qz |
+| SA-2026-005 | S1 | **Contract changes (API minor, additive):** `deepLinks` patterns may declare query names (`/add?name&kcal&meal`); `app.getContext()` and `app.navigate` carry `openedBy`; one shell link parser (T-67, T-68) | same | F | `1_PRD` | Qz |
+| SA-2026-005 | S1 | **Fix (existing gap, T-75):** agenda items and glance cards may only deep-link to their own app; Today opens `source_app` | same | F | `1_PRD` | Qz |
 | SA-2026-005 / SA-2026-008 | S1 | Quick add "550 cal chicken & rice" opens EatWell's add screen **prefilled for confirmation** (EatWell declares `/add`; never a silent write). Contacts declares `/person/:id` formally | same; `SA-2026-008_EatWell.md` | F | `1_PRD` | Qz |
 | SA-2026-005 | **S2 Owner view** (APK) | App manager page in Settings: per app version, source (built-in or published), size, last error, required SDK; keep the previous published version and offer **one-tap rollback**; disable/enable | same | F | `1_PRD` | Qz |
 | SA-2026-005 | S2 | Notification inbox: each `notify.post` also writes a `core_notifications` row; list with read state and the deep link back; cleared items stay 30 days | same | F | `1_PRD` | Qz |
 | SA-2026-005 | S2 | Log export: shell logs, rejected calls and diagnostics (already redacted by `logger.ts`) uploaded to the `diagnostics` collection, then shareable through `nav.share` | same | F | `1_PRD` | Qz |
 
-**Threat model (needed before `3_BUILD`):** inbound links and `nav.open` are new entry points. Rows needed for a hostile app on the phone firing `superapp://` links, parameter injection into routes, and links that trigger writes. *A security reviewer's perspective (Mara) is warranted here*; the base agent can draft the rows, but they should be reviewed by someone other than the author (Janus 4.1.0).
+**Threat model:** done for `2.5`: [THREAT_MODEL.md §C.11](../../../THREAT_MODEL.md) T-66..T-75, drafted as Mara and checked by the base agent (Appendix D). Priya confirms the §D data-inventory delta before `3_BUILD`; an independent reviewer is still needed at `5_REVIEW`.
 
 **Deferred (out of scope, logged):**
-- `bus.*` local transport: decision D-1 (recommend defer until a real consumer exists).
-- Durable local bus and cross-device relay through `core_messages`: D-2 (one device today).
+- `bus.*` (local, durable and cross-device relay through `core_messages`): deferred until a subapp or a second device needs it (D-1, D-2 approved).
 - External app tiles seeded from `core_external_apps`: moved to backlog. Apps already lists allow-listed phone apps; seeding is a small Track S item once Nick names the apps (NewPipe, Metrolist …).
 - Per-app storage figures on the Health screen: backlog.
 
@@ -108,3 +109,18 @@ Goal "Apps can talk to each other and the owner can manage versions". Items: bus
 | R-6 | External tiles moved to backlog |
 | R-7 | Threat-model rows required before build; Mara's perspective named as warranted |
 | R-8 | P1 and P2 make P2-1 and the M5 PRD explicit gates |
+
+### D. Security check (Mara draft, base-agent review)
+
+Mara's draft covered T-66..T-74: hostile inbound links, parameter injection, confused-deputy `nav.open`, personal data in links, link floods, shell routes, the inbox, log export and manual rollback, and it re-examined the open `welcome` residual risk due at the M5 review. The base agent then checked it against the code:
+
+| # | Finding | Evidence | Change |
+| :-- | :-- | :-- | :-- |
+| B-1 | T-67 and T-68 rely on declared query names and an `openedBy` field that the contracts cannot express: the manifest pattern rejects `?`, `routeOfLink` drops query strings, and `app.getContext()` has no caller | `packages/contracts/src/manifest.ts:31`, `apps/shell/src/today/agenda.ts:259` | Contract changes added to S1 (API minor) |
+| B-2 | Links did not say what happens in safe mode or for a disabled app | Spec §Diagnostics (safe mode) | T-66 control and test added |
+| B-3 | T-72 changes the data inventory (notification text now persists on the server); the draft had no §D delta | THREAT_MODEL §D | §D delta added; Priya to confirm |
+| B-4 | T-71 named the contact sheet but not that actions only come from the notification callback | `apps/shell/src/shell.ts:418` | Control clarified |
+| B-5 | Missing threat: agenda items and glance cards can deep-link to another app, and Today opens the link's app, bypassing `nav.open`; `notify.post` already blocks this, agenda and glances do not | `apps/shell/src/ui/today/Today.svelte:183`, `apps/shell/src/notify/handlers.ts:53` | **T-75** added, fix added to S1 |
+
+No finding was High after the controls; every row maps to a control and a test (Mara's gate). Checks the base agent confirmed in code: notification deep links are limited to the posting app; the main activity is `singleTask`; no app lock exists, so no control relies on one.
+
