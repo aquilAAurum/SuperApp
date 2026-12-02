@@ -13,6 +13,7 @@ import { deviceHandlers } from './bridge/device-handlers.ts';
 import { GrantsMirror } from './bridge/grants-mirror.ts';
 import { notifyHandlers } from './notify/handlers.ts';
 import { filesHandlers, type FileRecord } from './files/handlers.ts';
+import { foodHandlers } from './food/handlers.ts';
 import { fileToBase64, pickWithInput } from './files/picker.ts';
 import { cleanShare, shareTargets, type SharedItem } from './files/rules.ts';
 import { isLauncherApp } from './host/deprecated.ts';
@@ -203,10 +204,11 @@ export class Shell {
       dataHandlers(this.sync),
       deviceHandlers(this.broker.devicePort(), log),
       notifyHandlers({ port: this.broker.notify, appName: (id) => this.bundles.get(id)?.manifest.name ?? id, quietHours: () => this.quietHours.get(), logger: log }),
+      foodHandlers({ barcode: (c) => this.server.foodBarcode(c), search: (q) => this.server.foodSearch(q) }, log),
       filesHandlers(
         {
-          pick: async (accept, multiple) =>
-            Promise.all((await pickWithInput(accept, multiple)).map(async (f) => ({ name: f.name, mime: f.type || 'application/octet-stream', size: f.size, dataBase64: await fileToBase64(f) }))),
+          pick: async (accept, multiple, capture) =>
+            Promise.all((await pickWithInput(accept, multiple, capture)).map(async (f) => ({ name: f.name, mime: f.type || 'application/octet-stream', size: f.size, dataBase64: await fileToBase64(f) }))),
           upload: (appId, f) => this.server.uploadFile(appId, f),
           record: (id) => this.server.fileRecord(id),
           download: (rec) => this.server.downloadFile(rec as FileRecord & { file: string }),

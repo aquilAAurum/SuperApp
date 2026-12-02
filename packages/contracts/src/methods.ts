@@ -146,7 +146,8 @@ export const METHODS = {
   'launcher.open': { params: obj({ target: str(128), device: DEVICE }, ['target']), scopes: fixed('apps.launch'), since: 'M4' },
 
   // files (M4)
-  'files.pick': { params: obj({ accept: { type: 'array', items: str(64), maxItems: 10 }, multiple: { type: 'boolean' } }), scopes: fixed('files.read'), since: 'M4' },
+  // API 1.5 (ADR-017): `capture` asks for a new photo from the camera instead of the file picker.
+  'files.pick': { params: obj({ accept: { type: 'array', items: str(64), maxItems: 10 }, multiple: { type: 'boolean' }, capture: { enum: ['environment', 'user'] } }), scopes: fixed('files.read'), since: 'M4' },
   'files.upload': { params: obj({ name: str(200), mime: str(100), dataBase64: { type: 'string', maxLength: 20_000_000 }, tags: { type: 'array', items: str(64) } }, ['name', 'mime', 'dataBase64']), scopes: fixed('files.write'), since: 'M4' },
   'files.getUrl': { params: obj({ id: RECORD_ID }, ['id']), scopes: fixed('files.read'), since: 'M4' },
   // API 1.4: the file's bytes, for showing an uploaded image inside the sandbox (img-src allows data:/blob: only).
@@ -210,6 +211,10 @@ export const METHODS = {
     scopes: fixed('device.health.write'),
     since: 'M4',
   },
+
+  // food (API 1.5, ADR-017): packaged foods via the owner's server (Open Food Facts, cached there).
+  'food.lookup': { params: obj({ barcode: str(14, { pattern: '^\\d{8,14}$' }) }, ['barcode']), scopes: fixed('food.lookup'), since: 'M6' },
+  'food.search': { params: obj({ query: str(100, { minLength: 2 }) }, ['query']), scopes: fixed('food.lookup'), since: 'M6' },
 
   // integrations (M6)
   'ha.states': { params: obj({ entityIds: { type: 'array', items: str(128), maxItems: 200 } }), scopes: fixed('home.read'), since: 'M6' },

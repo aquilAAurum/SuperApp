@@ -16,6 +16,8 @@ export const COLLECTIONS = {
   mentions: 'contacts_mentions',
   imports: 'contacts_imports',
   identities: 'contacts_identities',
+  contexts: 'contacts_contexts',
+  memberships: 'contacts_memberships',
 } as const;
 export type CollectionKey = keyof typeof COLLECTIONS;
 
@@ -139,6 +141,24 @@ export interface Identity extends Base {
   opener: 'gmail_app' | 'outlook_app' | 'mailto' | 'gmail_web' | 'outlook_web';
   sort?: number;
 }
+export type Network = 'work' | 'professional' | 'personal';
+/** Work › USCD, Professional › Baypath… (contacts_contexts, PRD §2.2). */
+export interface Context extends Base {
+  name: string;
+  network: Network;
+  /** The notice on the card: which account and channel to use. Nothing is chosen for you. */
+  guidance?: string;
+  /** Sending account to name in the notice (contacts_identities id). */
+  identity?: string;
+  /** Organization entity ids whose people are suggested for this context. */
+  orgs?: string[] | null;
+  sort?: number;
+}
+export interface Membership extends Base {
+  person: string;
+  context: string;
+  primary?: boolean;
+}
 export interface ImportRun extends Base {
   status: string;
   newest_note?: string;
@@ -156,9 +176,11 @@ export interface Raw {
   mentions: Mention[];
   imports: ImportRun[];
   identities: Identity[];
+  contexts: Context[];
+  memberships: Membership[];
 }
 
-export const emptyRaw = (): Raw => ({ entities: [], people: [], organizations: [], nodes: [], points: [], dates: [], interactions: [], edges: [], mentions: [], imports: [], identities: [] });
+export const emptyRaw = (): Raw => ({ entities: [], people: [], organizations: [], nodes: [], points: [], dates: [], interactions: [], edges: [], mentions: [], imports: [], identities: [], contexts: [], memberships: [] });
 
 export type Health = 'overdue' | 'due' | 'soon' | 'ok' | 'none';
 
@@ -188,6 +210,9 @@ export interface Model {
   cutover: boolean;
   today: string;
   identities: Identity[];
+  contexts: Context[];
+  /** Person entity id → memberships, primary first. */
+  memberships: Map<string, Membership[]>;
 }
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -249,6 +274,12 @@ export function buildModel(raw: Raw, today: string): Model {
     reach: new Map(),
     cutover: raw.imports.some((i) => i.status === 'cutover'),
     today,
+    contexts: [...(raw.contexts ?? [])].sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0) || a.name.localeCompare(b.name)),
+    memberships: (() => {
+      const g = group(raw.memberships ?? [], (x) => x.person);
+      for (const l of g.values()) l.sort((a, b) => Number(!!b.primary) - Number(!!a.primary));
+      return g;
+    })(),
     identities: [...(raw.identities ?? [])].sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0) || a.label.localeCompare(b.label)),
   };
   for (const p of raw.people) {
@@ -1049,3 +1080,161 @@ export function newContactWrites(name: string, email: string): { ok: false; erro
   };
 }
 
+
+// ------------------------------------------------------------------ networks and contexts (0.5.0, PRD §2.2–2.3)
+export const NETWORK_LABEL: Record<Network, string> = { work: 'Work', professional: 'Professional', personal: 'Personal' };
+
+/** The PRD's seed contexts (§2.3); guidance is a starting point Nick edits. Addresses are never seeded. */
+export const SEED_CONTEXTS: Omit<Context, 'id'>[] = [
+  { name: 'USCD', network: 'work', guidance: 'Email from your USCD account · Teams for chat · calls and texts with Google Voice', sort: 0 },
+  { name: 'FMCG', network: 'professional', guidance: 'Email from FMCG (Gmail) · LinkedIn · calls and texts with Google Voice', sort: 1 },
+  { name: 'Job search', network: 'professional', guidance: 'Email from the Outlook job-search account · LinkedIn · calls with Google Voice', sort: 2 },
+  { name: 'Baypath', network: 'professional', guidance: 'Email from Baypath (Gmail) · calls and texts with Google Voice', sort: 3 },
+  { name: 'Milford', network: 'professional', guidance: 'Email from Milford (Outlook) · calls and texts with Google Voice', sort: 4 },
+  { name: 'General', network: 'professional', guidance: 'LinkedIn or personal Gmail · calls and texts with Google Voice', sort: 5 },
+  { name: 'Personal', network: 'personal', guidance: 'Text or call from your mobile · personal Gmail', sort: 6 },
+];
+
+export function contextLabel(c: Context): string {
+  return `${NETWORK_LABEL[c.network]} › ${c.name}`;
+}
+
+export function primaryContext(m: Model, personEntity: string): Context | null {
+  const ms = m.memberships.get(personEntity) ?? [];
+  const id = (ms.find((x) => x.primary) ?? ms[0])?.context;
+  return id ? (m.contexts.find((c) => c.id === id) ?? null) : null;
+}
+
+/**
+ * Suggested context for someone with no membership (PRD §2.3, first match wins): the first context,
+ * in Nick's order, one of whose organizations this person is linked to (works or worked there, key
+ * contact, member, listed under it); else the context named "General" if there is one.
+ */
+export function suggestContext(m: Model, personEntity: string): Context | null {
+  if ((m.memberships.get(personEntity) ?? []).length) return null;
+  const links = consolidatedLinks(m, personEntity).filter((r) => r.labels.some((l) => l !== 'mentioned'));
+  const linked = new Set(links.map((r) => r.entity.id));
+  for (const c of m.contexts) if ((c.orgs ?? []).some((o) => linked.has(o))) return c;
+  return m.contexts.find((c) => c.name.toLowerCase() === 'general') ?? null;
+}
+
+export type Lens = { network: Network | null; context: string | null };
+export const ALL_LENS: Lens = { network: null, context: null };
+
+/** Whether a record shows under the lens: people by membership, organizations by context, the rest only under All. */
+export function inLens(m: Model, e: Entity, lens: Lens): boolean {
+  if (!lens.network && !lens.context) return true;
+  const ok = (c: Context | undefined) => !!c && (!lens.network || c.network === lens.network) && (!lens.context || c.id === lens.context);
+  if (e.kind === 'person') return (m.memberships.get(e.id) ?? []).some((x) => ok(m.contexts.find((c) => c.id === x.context)));
+  if (e.kind === 'organization') return m.contexts.some((c) => ok(c) && (c.orgs ?? []).includes(e.id));
+  return false;
+}
+
+// ------------------------------------------------------------------ phone contacts (0.5.0, E1.3)
+export interface PhoneContact {
+  id: string;
+  name: string;
+  phones: string[];
+  emails: string[];
+}
+
+/** E.164 from what a phone book holds; 10 digits read as US (+1). null when it can't be made valid. */
+export function toE164(raw: string): string | null {
+  const plus = raw.trim().startsWith('+');
+  const d = raw.replace(/\D/g, '');
+  if (plus && d.length >= 8 && d.length <= 15) return `+${d}`;
+  if (d.length === 10) return `+1${d}`;
+  if (d.length === 11 && d.startsWith('1')) return `+${d}`;
+  return null;
+}
+const nameKey = (s: string) => s.normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+
+export interface PhoneMatch {
+  contact: PhoneContact;
+  /** Existing person this phone contact is (by phone, email, then exact name), or null for a new one. */
+  person: Entity | null;
+  matchedBy: 'phone' | 'email' | 'name' | null;
+  /** What the phone has that Contacts doesn't. */
+  newPhones: string[];
+  newEmails: string[];
+}
+
+export function matchPhoneContact(m: Model, c: PhoneContact): PhoneMatch {
+  const phones = [...new Set(c.phones.map(toE164).filter((x): x is string => !!x))];
+  const emails = [...new Set(c.emails.map((e) => e.trim().toLowerCase()).filter((e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)))];
+  let person: Entity | null = null;
+  let matchedBy: PhoneMatch['matchedBy'] = null;
+  const people = [...m.entities.values()].filter((e) => e.kind === 'person');
+  const has = (e: Entity, ch: string[], v: string) => (m.points.get(e.id) ?? []).some((p) => ch.includes(p.channel) && p.value_norm === v);
+  for (const e of people) if (phones.some((p) => has(e, ['phone', 'google_voice', 'whatsapp'], p))) { person = e; matchedBy = 'phone'; break; }
+  if (!person) for (const e of people) if (emails.some((x) => has(e, ['email'], x))) { person = e; matchedBy = 'email'; break; }
+  if (!person && c.name.trim()) {
+    const k = nameKey(c.name);
+    person = people.find((e) => nameKey(e.title) === k) ?? null;
+    if (person) matchedBy = 'name';
+  }
+  const known = (ch: string[], v: string) => !!person && has(person, ch, v);
+  return {
+    contact: c,
+    person,
+    matchedBy,
+    newPhones: phones.filter((p) => !known(['phone', 'google_voice', 'whatsapp'], p)),
+    newEmails: emails.filter((e) => !known(['email'], e)),
+  };
+}
+
+// ------------------------------------------------------------------ export (0.5.0, E1.4)
+function csvCell(v: string): string {
+  // No formula injection when opened in a spreadsheet; a phone number like +15550100101 stays as is.
+  const s = /^[=@\t\r]/.test(v) || /^[+-](?![\d\s().-]+$)/.test(v) ? `'${v}` : v;
+  return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+/** One row per person: the fields you'd want in a spreadsheet. */
+export function exportCsv(m: Model): string {
+  const head = ['Name', 'Job title', 'Organization', 'Department', 'Contexts', 'Seniority', 'Emails', 'Phones', 'LinkedIn', 'Cadence (days)', 'Last touch', 'Next due'];
+  const rows = [...m.entities.values()]
+    .filter((e) => e.kind === 'person')
+    .sort((a, b) => a.title.localeCompare(b.title))
+    .map((e) => {
+      const p = m.personByEntity.get(e.id);
+      const r = m.reach.get(e.id);
+      const pts = m.points.get(e.id) ?? [];
+      const pick = (ch: string[]) => pts.filter((x) => ch.includes(x.channel)).map((x) => x.value_norm || x.value).join('; ');
+      const org = p?.current_org ?? '';
+      return [
+        e.title,
+        p?.job_title ?? '',
+        org ? (m.entities.get(org)?.title ?? '') : '',
+        org ? (departmentOf(m, org, e.id) ?? '') : '',
+        (m.memberships.get(e.id) ?? []).map((x) => m.contexts.find((c) => c.id === x.context)).filter((c): c is Context => !!c).map(contextLabel).join('; '),
+        seniorityOf(e) ?? '',
+        pick(['email']),
+        pick(['phone', 'google_voice', 'whatsapp']),
+        pick(['linkedin']),
+        p?.no_reach_out ? 'off' : p?.cadence_days ? String(p.cadence_days) : '',
+        r?.lastTouch ?? '',
+        r?.due ?? '',
+      ];
+    });
+  return [head, ...rows].map((row) => row.map(csvCell).join(',')).join('\r\n') + '\r\n';
+}
+
+/** A readable Markdown file, one section per person (a portable copy; not read back). */
+export function exportMarkdown(m: Model): string {
+  const out: string[] = [`# Contacts export (${m.today})`, ''];
+  for (const e of [...m.entities.values()].filter((x) => x.kind === 'person').sort((a, b) => a.title.localeCompare(b.title))) {
+    const p = m.personByEntity.get(e.id);
+    const ctx = primaryContext(m, e.id);
+    out.push(`## ${e.title.replace(/[#\r\n]/g, ' ')}`, '');
+    const line = (k: string, v: string | null | undefined) => v && out.push(`- **${k}:** ${v.replace(/\r?\n/g, ' ')}`);
+    line('Title', p?.job_title);
+    line('Organization', p?.current_org ? m.entities.get(p.current_org)?.title : null);
+    line('Context', ctx ? contextLabel(ctx) : null);
+    line('Seniority', seniorityOf(e));
+    for (const c of m.points.get(e.id) ?? []) line(c.channel.replace(/_/g, ' '), c.value_norm || c.value);
+    line('Last touch', m.reach.get(e.id)?.lastTouch);
+    out.push('');
+  }
+  return out.join('\n');
+}

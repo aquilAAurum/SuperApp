@@ -21,6 +21,8 @@ export const STATIC_SCOPES = [
   // Health Connect (ADR-010): read activity/body/nutrition; write only what the app itself logged.
   'device.health.read',
   'device.health.write',
+  // Packaged-food lookup through the owner's server (ADR-017); no personal data leaves but the query.
+  'food.lookup',
   'home.read',
   'home.control',
   'media.read',
