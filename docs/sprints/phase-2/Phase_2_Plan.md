@@ -45,7 +45,7 @@ Phase 1 (M1–M4 and the Refresh R1–R3) turned Supra into a working launcher. 
 
 ## 2. Sprint sequence
 
-Sprints are sized like Phase 1's (a few days each, one PR and APK per slice). Each sprint gets its own D01: [P2-1](Sprint_P2-1_Plan.md) (approved), [P2-2](Sprint_P2-2_Plan.md) (proposal, drafted by Qz and reviewed by the base agent).
+Sprints are sized like Phase 1's (a few days each, one PR and APK per slice). Each sprint gets its own D01: [P2-1](Sprint_P2-1_Plan.md) (approved), [P2-2](Sprint_P2-2_Plan.md) (approved). Deliverables for every sprint, and the proposed split of P2-4 (decision E-1), are in [Phase 2 sprint detail](Phase_2_Sprint_Detail.md).
 
 | Sprint | Goal | Main items | Gate to start | Exit |
 | :-- | :-- | :-- | :-- | :-- |
