@@ -590,3 +590,18 @@ describe('Today projections (SA-2026-009, ADR-011)', () => {
     expect(bad.status).toBe(400);
   });
 });
+
+describe('weather collections (SA-2026-011)', () => {
+  it('take the place through ops (rounded by the phone) and refuse direct writes to server-derived records', async () => {
+    const id = rid();
+    const r = await api('/api/sa/ops', { token: user, body: { opId: opId(), collection: 'weather_places', recordId: id, op: 'create', payload: { name: 'Current location', lat: 42.14, lon: -71.52, current: true, source: 'gps', located_at: new Date().toISOString() } } });
+    expect(r.status).toBe(200);
+    expect(r.body.record).toMatchObject({ id, version: 1, lat: 42.14 });
+    for (const c of ['weather_snapshots', 'weather_alerts', 'weather_briefs', 'core_forecast']) {
+      const direct = await api(`/api/collections/${c}/records`, { token: user, body: { owner: userId, version: 1 } });
+      expect(direct.status).toBe(403);
+    }
+    const bad = await api('/api/sa/ops', { token: user, body: { opId: opId(), collection: 'weather_settings', recordId: rid(), op: 'create', payload: { brief_time: '25:00' } } });
+    expect(bad.status).toBe(400);
+  });
+});
