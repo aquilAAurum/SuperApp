@@ -8,7 +8,7 @@
 
 ## 1. Prerequisites & Assumptions (pre-flight check)
 
-The pre-flight was run by Qz against the repository on 2026-12-02 (repo checks below); Jules confirms the technical items before `3_BUILD`.
+The checks marked ☑ were run by the planning agent (acting as Qz) against the repository on 2026-12-02. **Jules has not reviewed them**; his pre-flight review is still required before `3_BUILD`.
 
 | # | Prerequisite | Verified how | Status |
 | :-- | :-- | :-- | :-- |
