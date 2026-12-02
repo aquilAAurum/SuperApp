@@ -63,7 +63,7 @@ Three slices, each a PR with an APK:
 | **S1** | Read-only phone calendars on Today and Week: in-repo CalendarProvider plugin, `READ_CALENDAR` asked from Settings, per-calendar category or hidden, declined hidden, tentative as FYI, tap opens the event in the calendar app | ADR-013 #2, §2.1; T-54 | Built 2026-12-01 |
 | **S1.1** | After the phone check (Nick, 2026-12-01): Settings → Calendars layout fixed; categories per **event colour** within a calendar (a shared calendar colour-coded by person) and per **single event**; an event sheet on Today with attendees linked to Contacts (Open card, Log meeting, Add to Contacts → Contacts 0.4.3 prefilled form) | ADR-013 §2.1; T-54 | Built 2026-12-01 |
 | **S2** | Cached Today snapshot painted on cold start (baseline ~3 s, D10 2026-11-29 #14) | I-9; T-57, T-58 | Built 2026-12-01 |
-| **S3** | WorkManager unmetered background sync and subapp update checks | I-8, I-11 | |
+| **S3** | WorkManager unmetered background sync and subapp update checks | I-8, I-11; [ADR-016](../../adr/ADR-016_Background_Sync_Deferred.md) | **Deferred** (Nick, 2026-12-02); revisit triggers in ADR-016 §4 |
 | **S4** | Actionable EatWell / Contacts nudges (channels, quiet hours and lock-screen policy exist since M4 S3) | ADR-015 | After EatWell R2 |
 
 ### Build notes (S2)
