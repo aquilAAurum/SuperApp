@@ -16,8 +16,9 @@ import { filesHandlers, type FileRecord } from './files/handlers.ts';
 import { fileToBase64, pickWithInput } from './files/picker.ts';
 import { cleanShare, shareTargets, type SharedItem } from './files/rules.ts';
 import { isLauncherApp } from './host/deprecated.ts';
-import { DEFAULT_QUIET_HOURS, deliveryTime, validQuietHours, type QuietHours } from './notify/policy.ts';
-import { routeOfLink, ymd, type AgendaItem } from './today/agenda.ts';
+import { DEFAULT_QUIET_HOURS, deliveryTime, nativeId, validQuietHours, type QuietHours } from './notify/policy.ts';
+import { DEFAULT_REACH, PREF_REACH, REACH_ID, reachNudge, reachPersonOf, validReach, type ReachSetting } from './notify/reach.ts';
+import { reachPiles, routeOfLink, ymd, type AgendaItem } from './today/agenda.ts';
 import type { CorePerson, TouchKind } from './today/people.ts';
 import type { Person } from './today/grammar.ts';
 
@@ -116,6 +117,11 @@ export class Shell {
   private shareQueue = new Map<string, SharedItem>();
   /** ADR-015 #3 (Settings → Notifications). */
   readonly quietHours: Writable<QuietHours> = writable(DEFAULT_QUIET_HOURS);
+  /** R3 S4: the daily reach-out reminder (opt-in). */
+  readonly reachReminder: Writable<ReachSetting> = writable(DEFAULT_REACH);
+  /** Notification actions for apps that were not running yet; delivered once the app is active. */
+  private actionQueue = new Map<string, { id: string; action: string }[]>();
+  private reachKey = '';
 
   private readonly handlers: Partial<Record<MethodName, Handler>>;
   readonly sync: SyncEngine;
@@ -177,6 +183,13 @@ export class Shell {
       saveSnapshot: async (json) => {
         if (this.state.get().user) await this.broker.setSecret(SECRET_SNAPSHOT, json);
       },
+    });
+    // R3 S4: re-aim the daily reach-out reminder when Today's items change (debounced).
+    let reachTimer: ReturnType<typeof setTimeout> | null = null;
+    this.today.items.subscribe(() => {
+      if (!this.reachReminder.get().on) return;
+      if (reachTimer) clearTimeout(reachTimer);
+      reachTimer = setTimeout(() => void this.aimReachReminder(), 2000);
     });
     this.calendars = new CalendarService({
       port: this.broker.calendar,
@@ -309,7 +322,12 @@ export class Shell {
   }
 
   private async bootSteps(mark: (k: string) => void): Promise<'setup' | 'home'> {
-    const [url, safe, theme, grants, quiet] = await Promise.all([this.broker.getPref('serverUrl'), this.broker.getPref('safeMode'), this.broker.getPref('theme'), this.broker.getPref(GRANTS_PREF), this.broker.getPref(QUIET_PREF)]);
+    const [url, safe, theme, grants, quiet, reach] = await Promise.all([this.broker.getPref('serverUrl'), this.broker.getPref('safeMode'), this.broker.getPref('theme'), this.broker.getPref(GRANTS_PREF), this.broker.getPref(QUIET_PREF), this.broker.getPref(PREF_REACH)]);
+    try {
+      this.reachReminder.set(validReach(reach ? JSON.parse(reach) : null));
+    } catch {
+      this.reachReminder.set(DEFAULT_REACH);
+    }
     try {
       this.quietHours.set(validQuietHours(quiet ? (JSON.parse(quiet) as Partial<QuietHours>) : null));
     } catch {
@@ -395,8 +413,11 @@ export class Shell {
     void this.broker
       .onNotificationAction((e) => {
         log.info('notify.opened', { appId: e.appId, action: e.action === 'tap' ? 'tap' : 'action' });
+        if (e.appId === 'shell') return void this.onShellNotification(e.id, e.action, e.deepLink);
         if (!this.bundles.has(e.appId)) return;
         if (e.action !== 'tap' && this.router.emit(e.appId, 'notify.action', { id: e.id, action: e.action })) return;
+        // R3 S4: the app was not running. Open it, and hand the action over once it is active.
+        if (e.action !== 'tap') this.actionQueue.set(e.appId, [...(this.actionQueue.get(e.appId) ?? []), { id: e.id, action: e.action }].slice(-5));
         this.onNotificationOpen(e.appId, routeOfLink(e.deepLink));
       })
       .then((off) => this.cleanups.push(off));
@@ -470,6 +491,12 @@ export class Shell {
         prev.set(s.appId, s.state);
         if (before === s.state) continue;
         // A share the owner sent to this app is delivered once the app is up (SA-2026-004 S4).
+        const actions = this.actionQueue.get(s.appId);
+        if (actions && s.state === 'active') {
+          this.actionQueue.delete(s.appId);
+          for (const a of actions) this.router.emit(s.appId, 'notify.action', a);
+          log.info('notify.action_delivered', { appId: s.appId, count: actions.length });
+        }
         const share = this.shareQueue.get(s.appId);
         if (share && s.state === 'active' && this.router.emit(s.appId, 'share.received', share)) {
           this.shareQueue.delete(s.appId);
@@ -566,6 +593,56 @@ export class Shell {
 
   sendTestPush(): Promise<{ devices: number; sent: number; error?: string; limited?: boolean }> {
     return this.server.sendTestPush();
+  }
+
+  /** Settings → Notifications → Daily reach-out reminder. Asks Android's permission when turned on. */
+  async setReachReminder(r: ReachSetting): Promise<boolean> {
+    const v = validReach(r);
+    if (v.on && !(await this.broker.notify.ensurePermission())) return false;
+    this.reachReminder.set(v);
+    await this.broker.setPref(PREF_REACH, JSON.stringify(v));
+    this.reachKey = '';
+    await this.aimReachReminder();
+    log.info('notify.reach_setting', { on: v.on });
+    return true;
+  }
+
+  /** Keeps the one pending reach-out reminder aimed at whoever has waited longest (called when Today loads). */
+  async aimReachReminder(now: Date = new Date()): Promise<void> {
+    const n = reachNudge(reachPiles(this.today.items.get(), now), this.reachReminder.get(), now, this.quietHours.get());
+    const key = n ? `${n.personId}@${n.at.getTime()}` : 'none';
+    if (key === this.reachKey) return;
+    const had = this.reachKey !== '' && this.reachKey !== 'none';
+    this.reachKey = key;
+    const nid = nativeId('shell', REACH_ID);
+    try {
+      if (n) await this.broker.notify.schedule({ nid, appId: 'shell', id: REACH_ID, channel: 'nudges', title: n.title, body: n.body, at: n.at, deepLink: n.deepLink, actions: n.actions });
+      else if (had || !this.reachReminder.get().on) await this.broker.notify.cancel(nid);
+    } catch (err) {
+      log.warn('notify.reach_failed', { error: (err as Error).message.slice(0, 120) });
+    }
+  }
+
+  /** A shell notification was tapped or one of its actions chosen. */
+  private async onShellNotification(id: string, action: string, deepLink: string | null): Promise<void> {
+    if (id !== REACH_ID) return;
+    const personId = reachPersonOf(deepLink);
+    if (!personId) return;
+    const item = this.today.items.get().find((i) => i.person === personId && i.title.startsWith('Reach out to '));
+    const name = item ? item.title.replace(/^Reach out to /, '') : 'this contact';
+    if (action === 'logged') {
+      try {
+        await this.logTouch(personId, 'Message', '');
+        showToast(`Touch with ${name} logged.`);
+        this.reachKey = '';
+        await this.aimReachReminder();
+      } catch (err) {
+        showToast((err as Error).message || 'Could not log the touch.', 'error');
+      }
+      return;
+    }
+    // Tap or "Message": the contact sheet, ready to message and log.
+    this.contactSheet.set({ personId, name, status: 'From your reach-out reminder' });
   }
 
   async setQuietHours(q: QuietHours): Promise<void> {

@@ -132,4 +132,17 @@ test.describe('One-tap resolution (Refresh R2)', () => {
     await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
     expect(await scan()).toEqual([]);
   });
+
+  test('Settings: the daily reach-out reminder is off by default and can be turned on with a time (R3 S4)', async ({ page }) => {
+    await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    const r = page.getByTestId('reach-reminder');
+    await expect(r.getByRole('checkbox')).not.toBeChecked();
+    await r.getByRole('checkbox').check();
+    await expect(page.getByText('Daily reach-out reminder at 10:00.')).toBeVisible();
+    await page.getByLabel('At', { exact: true }).fill('09:15');
+    await page.getByLabel('At', { exact: true }).dispatchEvent('change');
+    await expect(page.getByLabel('At', { exact: true })).toHaveValue('09:15');
+    await r.getByRole('checkbox').uncheck();
+    await expect(page.getByText('Daily reach-out reminder off.')).toBeVisible();
+  });
 });
