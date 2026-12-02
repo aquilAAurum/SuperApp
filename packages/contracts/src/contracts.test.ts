@@ -164,4 +164,16 @@ describe('methods', () => {
     expect(isKnownScope('device.health.read')).toBe(true);
     expect(validateManifest({ ...goodManifest, scopes: { required: ['data.own'], optional: ['device.health.read', 'device.health.write'] } }).ok).toBe(true);
   });
+
+  it('validates packaged-food lookups and camera capture (API 1.5, ADR-017)', () => {
+    expect(validators['food.lookup']({ barcode: '0818290011565' })).toBe(true);
+    expect(validators['food.lookup']({ barcode: '1234567' })).toBe(false);
+    expect(validators['food.lookup']({ barcode: '../../x' })).toBe(false);
+    expect(validators['food.search']({ query: 'chobani' })).toBe(true);
+    expect(validators['food.search']({ query: 'a' })).toBe(false);
+    expect(validators['files.pick']({ accept: ['image/*'], capture: 'environment' })).toBe(true);
+    expect(validators['files.pick']({ accept: ['image/*'], capture: 'front' })).toBe(false);
+    expect(isKnownScope('food.lookup')).toBe(true);
+  });
 });
+

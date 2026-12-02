@@ -237,6 +237,36 @@ describe('eatwell subapp collections (SA-2026-008)', () => {
   });
 });
 
+describe('packaged-food lookup (ADR-017)', () => {
+  const product = { barcode: '0818290011565', name: 'Greek Yogurt, Strawberry', brand: 'Chobani', per100: { kcal: 80, protein_g: 7.3, carbs_g: 10, fat_g: 1.3 }, serving: { label: '1 container (150 g)', grams: 150 }, ingredients: ['Cultured Nonfat Milk'] };
+  const seed = async (key: string, data: unknown) => {
+    const r = await api('/api/collections/food_cache/records', { token: su, body: { key, data: JSON.stringify(data), fetched: new Date().toISOString().replace('T', ' ') } });
+    expect(r.status).toBe(200);
+  };
+
+  it('needs a signed-in owner and validates input before any outbound call', async () => {
+    expect((await api('/api/sa/food/barcode/0818290011565')).status).toBe(401);
+    expect((await api('/api/sa/food/barcode/12ab', { token: user })).status).toBe(400);
+    expect((await api(`/api/sa/food/search?q=${encodeURIComponent('a')}`, { token: user })).status).toBe(400);
+  });
+
+  it('answers from the cache (hits, misses and searches)', async () => {
+    await seed('b:0818290011565', product);
+    await seed('b:00000000', null);
+    await seed('q:chobani greek', [product]);
+    const hit = await api('/api/sa/food/barcode/0818290011565', { token: user });
+    expect(hit.status).toBe(200);
+    expect(hit.body).toMatchObject({ cached: true, product: { name: 'Greek Yogurt, Strawberry', per100: { kcal: 80 } } });
+    expect((await api('/api/sa/food/barcode/00000000', { token: user })).status).toBe(404);
+    const s = await api(`/api/sa/food/search?q=${encodeURIComponent('  Chobani  GREEK ')}`, { token: user });
+    expect(s.body).toMatchObject({ cached: true, products: [{ barcode: '0818290011565' }] });
+  });
+
+  it('keeps the cache server-only', async () => {
+    expect((await api('/api/collections/food_cache/records', { token: user })).status).toBeGreaterThanOrEqual(400);
+  });
+});
+
 describe('access rules', () => {
   it('synced collections cannot be written directly by clients', async () => {
     const r = await api('/api/collections/core_people/records', { token: user, body: { displayName: 'Direct', owner: userId, version: 1 } });
