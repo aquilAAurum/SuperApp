@@ -286,4 +286,47 @@ test.describe('Contacts subapp', () => {
     await expect(f.getByTestId('log-form')).toBeVisible(); // quick-log for when you come back
     await expect(f.getByRole('button', { name: 'Email', exact: true })).toHaveAttribute('aria-pressed', 'true');
   });
+
+  test('0.5.0: contexts set up and suggested, notice on the card, Work lens, vault retired', async ({ page, server }) => {
+    await openContacts(page);
+    const f = contacts(page);
+    await f.getByRole('button', { name: 'Settings' }).click();
+    await f.getByTestId('seed-contexts').click();
+    await expect.poll(() => server.ops.liveRecords('contacts_contexts').length, { timeout: 15_000 }).toBe(7);
+
+    // Link Northwind Foods to Work › USCD; its people are then suggested for USCD.
+    const uscd = f.locator('details[data-context]', { hasText: 'Work › USCD' });
+    await uscd.locator('summary').click();
+    await uscd.getByLabel('Add an organization to Work › USCD').fill('northwind');
+    await uscd.getByRole('button', { name: /Northwind Foods/ }).click();
+    await expect(f.getByTestId('suggestions')).toContainText('Ava Torres');
+    await expect(f.getByTestId('suggestions')).toContainText('→ Work › USCD');
+    await f.getByTestId('accept-all').click();
+    await expect.poll(() => server.ops.liveRecords('contacts_memberships').length, { timeout: 15_000 }).toBe(2); // Ava and Ben
+
+    // The card names the context and what to use; nothing is chosen for you.
+    await f.getByRole('button', { name: 'People', exact: true }).click();
+    await f.getByTestId('lens').selectOption({ label: 'Personal' });
+    await expect(f.locator('#result-count')).toHaveText('Nothing here yet.');
+    await f.getByTestId('lens').selectOption({ label: 'Work' });
+    await expect(f.locator('#result-count')).toHaveText('2 results');
+    await f.getByTestId('search-results').getByRole('button', { name: /Ava Torres/ }).click();
+    await expect(f.getByTestId('context-notice')).toContainText('Work › USCD');
+    await expect(f.getByTestId('context-notice')).toContainText('Google Voice');
+
+    // Phone contacts: the browser build has no address book and says so instead of failing silently.
+    await f.getByRole('button', { name: 'Settings' }).click();
+    await f.getByLabel('Search your phone contacts').fill('ava');
+    await f.getByTestId('phone-panel').getByRole('button', { name: 'Search' }).click();
+    const allow = page.getByRole('button', { name: 'Allow', exact: true });
+    await allow.click(); // device.contacts.read consent, first use
+    await expect(f.getByTestId('phone-panel')).toContainText(/Couldn't read your phone contacts/);
+
+    // Obsidian is retired: record it; the banner goes and a cutover record exists.
+    await f.getByTestId('retire-vault').click();
+    await expect(f.getByTestId('vault-status')).toContainText('Retired');
+    await expect.poll(() => server.ops.liveRecords('contacts_imports').map((r) => r.status), { timeout: 15_000 }).toEqual(['cutover']);
+    await f.getByRole('button', { name: 'Today' }).click();
+    await expect(f.getByTestId('precutover')).toHaveCount(0);
+  });
 });

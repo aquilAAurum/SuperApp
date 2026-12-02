@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { entityWithEmail, newContactWrites, parseNewRoute, addDays, alumniOf, buildModel, cadenceLabel, reachTargets, launchUrl, identityFor, fromReminder, openerApp, departmentOf, withDepartment, sharedBackground, seniorityOf, vaultAttributes, cardView, consolidatedLinks, sharedWork, dueList, emptyRaw, graphData, healthOf, linkGroups, nextScheduled, search, sharedContext, touchWrites, upcomingDates, validatePersonEdit, type Raw } from './model.ts';
+import { suggestContext, inLens, primaryContext, matchPhoneContact, toE164, exportCsv, exportMarkdown, entityWithEmail, newContactWrites, parseNewRoute, addDays, alumniOf, buildModel, cadenceLabel, reachTargets, launchUrl, identityFor, fromReminder, openerApp, departmentOf, withDepartment, sharedBackground, seniorityOf, vaultAttributes, cardView, consolidatedLinks, sharedWork, dueList, emptyRaw, graphData, healthOf, linkGroups, nextScheduled, search, sharedContext, touchWrites, upcomingDates, validatePersonEdit, type Raw } from './model.ts';
 
 // Fictional people and organisations only (Supra---Contacts AGENTS.md rule 5).
 const id = (s: string) => s.padEnd(15, '0').slice(0, 15);
@@ -371,3 +371,66 @@ describe('0.4.3 new contact from a calendar attendee', () => {
   });
 });
 
+
+describe('0.5.0 contexts, phone contacts, export', () => {
+  const ctx = (id: string, name: string, network: 'work' | 'professional' | 'personal', orgs: string[] = [], sort = 0) => ({ id, name, network, orgs, sort });
+  function withContexts(): Raw {
+    const raw = fixture();
+    raw.contexts = [ctx('cwork', 'Northwind', 'work', [E.nw], 0), ctx('cgen', 'General', 'professional', [], 5), ctx('cper', 'Personal', 'personal', [], 6)];
+    raw.memberships = [{ id: 'm1', person: E.dee, context: 'cper', primary: true }, { id: 'm2', person: E.dee, context: 'cgen', primary: false }];
+    return raw;
+  }
+  it('suggests the first context whose organizations a person is linked to, else General; never for someone already placed', () => {
+    const m = buildModel(withContexts(), TODAY);
+    expect(suggestContext(m, E.ava)?.name).toBe('Northwind'); // works at Northwind
+    expect(suggestContext(m, E.cy)?.name).toBe('Northwind'); // worked there
+    expect(suggestContext(m, E.ben)?.name).toBe('General');
+    expect(suggestContext(m, E.dee)).toBeNull();
+    expect(primaryContext(m, E.dee)?.name).toBe('Personal');
+  });
+  it('the lens filters people by membership and organizations by context', () => {
+    const m = buildModel(withContexts(), TODAY);
+    const ent = (id: string) => m.entities.get(id)!;
+    expect(inLens(m, ent(E.dee), { network: 'personal', context: null })).toBe(true);
+    expect(inLens(m, ent(E.dee), { network: 'work', context: null })).toBe(false);
+    expect(inLens(m, ent(E.dee), { network: null, context: 'cgen' })).toBe(true);
+    expect(inLens(m, ent(E.nw), { network: 'work', context: null })).toBe(true);
+    expect(inLens(m, ent(E.mars), { network: 'work', context: null })).toBe(false);
+    expect(inLens(m, ent(E.mars), { network: null, context: null })).toBe(true);
+  });
+  it('matches phone contacts by phone, then email, then exact name, and lists only what is new', () => {
+    const m = buildModel(fixture(), TODAY);
+    expect([toE164('(555) 010-0101'), toE164('+44 20 7946 0000'), toE164('12345')]).toEqual(['+15550100101', '+442079460000', null]);
+    const byPhone = matchPhoneContact(m, { id: '1', name: 'A T', phones: ['555-010-0101', '508 555 0199'], emails: ['AVA@northwind.example'] });
+    expect(byPhone).toMatchObject({ matchedBy: 'phone', newPhones: ['+15085550199'], newEmails: [] });
+    expect(byPhone.person?.title).toBe('Ava Torres');
+    expect(matchPhoneContact(m, { id: '2', name: 'x', phones: [], emails: ['ava@northwind.example'] }).matchedBy).toBe('email');
+    expect(matchPhoneContact(m, { id: '3', name: 'Cy  Lund', phones: ['555 010 0303'], emails: [] })).toMatchObject({ matchedBy: 'name', newPhones: ['+15550100303'] });
+    expect(matchPhoneContact(m, { id: '4', name: 'Nobody New', phones: [], emails: [] }).person).toBeNull();
+  });
+  it('exports CSV safe for spreadsheets, and Markdown', () => {
+    const raw = withContexts();
+    raw.entities.push({ id: id('evil'), kind: 'person', title: '=HYPERLINK("x")' });
+    const m = buildModel(raw, TODAY);
+    const csv = exportCsv(m);
+    expect(csv.split('\r\n')[0]).toBe('Name,Job title,Organization,Department,Contexts,Seniority,Emails,Phones,LinkedIn,Cadence (days),Last touch,Next due');
+    expect(csv).toContain('"\'=HYPERLINK(""x"")"');
+    expect(csv).toContain('Ava Torres,Director of Ops,Northwind Foods,,,,ava@northwind.example,+15550100101,,30,2026-10-01,2026-10-31');
+    expect(csv).toContain('Dee Marsh,,,,Personal › Personal; Professional › General');
+    const md = exportMarkdown(m);
+    expect(md).toContain('## Ava Torres');
+    expect(md).toContain('- **email:** ava@northwind.example');
+  });
+});
+
+describe('0.5.0 CSV guard', () => {
+  it('keeps phone numbers intact and neutralizes formula payloads', () => {
+    const raw = fixture();
+    raw.entities.push({ id: id('evil2'), kind: 'person', title: '+cmd|calc' }, { id: id('evil3'), kind: 'person', title: '-2+3' }, { id: id('evil4'), kind: 'person', title: '@SUM(A1)' });
+    const csv = exportCsv(buildModel(raw, TODAY));
+    expect(csv).toContain(',+15550100101,');
+    expect(csv).toContain("\n'+cmd|calc,");
+    expect(csv).toContain("\n'-2+3,");
+    expect(csv).toContain("\n'@SUM(A1),");
+  });
+});

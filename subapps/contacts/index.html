@@ -35,6 +35,15 @@
       .c-from { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: -4px 0 8px; }
       .c-from .c-chips { margin: 0; }
       .c-static { cursor: default; }
+      .c-notice { background: var(--surface); border-left: 4px solid var(--accent); border-radius: 6px; padding: 8px 12px; margin: 4px 0 10px; font-size: .92rem; }
+      .c-notice .c-link { min-height: 0; padding: 0 2px; }
+      .c-lens { margin: 0 0 8px; }
+      .c-lens select { width: 100%; }
+      .c-ctx-row { display: grid; grid-template-columns: auto 1fr auto auto; gap: 8px; align-items: center; min-height: 44px; }
+      .c-ctx-row input { width: 22px; height: 22px; min-height: 0; }
+      .c-phone-search { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
+      .c-phone-row { border: 1px solid var(--border); border-radius: var(--r); padding: 8px; display: grid; gap: 6px; }
+      details.c-form summary { cursor: pointer; min-height: 40px; display: flex; align-items: center; }
       .c-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
       .c-people-top { position: sticky; top: 0; z-index: 2; background: var(--bg); padding: 4px 0 8px; display: grid; gap: 8px; }
       .c-seg { display: grid; grid-template-columns: repeat(4, 1fr); border: 1px solid var(--border); border-radius: var(--r); overflow: hidden; }

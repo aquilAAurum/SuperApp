@@ -177,6 +177,22 @@ describe('contacts sending accounts (contacts_identities, ADR-007)', () => {
   });
 });
 
+describe('contacts contexts and memberships (PRD SA-2026-007 §2.2)', () => {
+  it('sync through ops, owner-only, network allow-list, memberships point at real contexts and people', async () => {
+    const op = (collection: string, recordId: string, o: string, payload?: Record<string, unknown>) =>
+      api('/api/sa/ops', { token: user, body: { opId: opId(), collection, recordId, op: o, ...(payload ? { payload } : {}) } });
+    const ctx = rid();
+    expect((await op('contacts_contexts', ctx, 'create', { name: 'USCD', network: 'work', guidance: 'Email from USCD', orgs: [] })).status).toBe(200);
+    expect((await op('contacts_contexts', rid(), 'create', { name: 'Bad', network: 'friends' })).status).toBe(400);
+    const pid = rid();
+    await op('contacts_entities', pid, 'create', { kind: 'person', title: 'Mem Ber', title_key: 'mem ber' });
+    expect((await op('contacts_memberships', rid(), 'create', { person: pid, context: ctx, primary: true })).status).toBe(200);
+    expect((await op('contacts_memberships', rid(), 'create', { person: pid, context: 'aaaaaaaaaaaaaaa', primary: false })).status).toBe(400);
+    expect((await api(`/api/collections/contacts_contexts/records/${ctx}`)).status).toBeGreaterThanOrEqual(400);
+    expect((await api('/api/collections/contacts_memberships/records', { token: user, body: { person: pid, context: ctx } })).status).toBeGreaterThanOrEqual(400);
+  });
+});
+
 describe('eatwell subapp collections (SA-2026-008)', () => {
   const op = (collection: string, recordId: string, o: string, payload?: Record<string, unknown>, baseVersion?: number) =>
     api('/api/sa/ops', { token: user, body: { opId: opId(), collection, recordId, op: o, ...(payload ? { payload } : {}), ...(baseVersion ? { baseVersion } : {}) } });
