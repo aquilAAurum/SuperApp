@@ -15,7 +15,7 @@ The checks marked ☑ were run by the planning agent (acting as Qz) against the 
 | P1 | Step 0 validation green on `main` | CI run on the merge of PR #52: link to be added by Kumi Wai | ☐ |
 | P2 | Target environment exists: Pixel with the latest debug APK; mini PC with PocketBase, Tailscale Serve, ntfy | Nick (manual; Step 0 reports MANUAL) | ☐ |
 | P3 | Release signing secrets present in the `release` environment (names only) | Theo | ☐ |
-| P4 | In-flight branches merged by Nick: `claude/zen-sagan-ol2atd` (Contacts 0.5.0), `ccr-07c0cdde-96lbuo` (EatWell 0.6.0, API 1.5, ADR-017), `claude/bold-albattani-o3zsyr` (Weather PRD v0.8 decisions) | `git log origin/main` | ☐ |
+| P4 | In-flight branches merged by Nick: `claude/zen-sagan-ol2atd` (Contacts 0.5.0), `ccr-07c0cdde-96lbuo` (EatWell 0.6.0, API 1.5, ADR-017), `claude/bold-albattani-o3zsyr` (Weather R1) | Merged by Nick in PR #56 (`934c3b3`, 2026-12-02), which integrated #53, #54 and #55 | ☑ (2026-12-02) |
 | P5 | Subapp CSP blocks workers and WebAssembly (affects Stride OCR) | `apps/shell/src/host/sandbox.ts`: `worker-src 'none'`, no `'wasm-unsafe-eval'` | ☑ (2026-12-02) |
 | P6 | Health Connect contract is aggregate-only, 10 metrics (affects Stride R2) | `packages/contracts/src/health.ts`, ADR-010 #3 | ☑ (2026-12-02) |
 | P7 | Cross-app `nav.open` and the bus are not implemented (affects Stride R5, quick add → EatWell) | `methods.ts` `since: 'M5'`; no shell handler | ☑ (2026-12-02) |
@@ -31,7 +31,7 @@ The checks marked ☑ were run by the planning agent (acting as Qz) against the 
 | SA-2026-010 | **Fix:** reachability fast-fail (short first probe instead of 4 s; skip the probe when no network or VPN interface is up) and black status bar on the dark theme | `docs/features/SA-2026-010_Supra_Refresh_Evaluation.md` §9.1 (rows 7.3/8.1, 8.3) | S | `3_BUILD` | Jules |
 | SA-2026-005 | M5 App manager, bus, diagnostics: write the PRD (bus contract and durability, cross-app `nav.open`, deep links, App manager page, inbox, export) | `docs/features/SA-2026-005_App_Manager_Bus.md` (to be written this sprint) | F | `1_PRD` | Qz |
 
-**Deferred (out of scope, logged):** Weather R1 (P2-3), Stride (SA-2026-012, not built now: Nick 2026-12-02), M5 build (P2-2), leave-by/widgets/status chip/Week lanes/transitions (P2-4), M6, two-way calendar publish, family sharing, notification capture, on-device LLM parsing, Stride OCR.
+**Deferred (out of scope, logged):** Weather R1 phone check and follow-ups (P2-3), Stride (SA-2026-012, not built now: Nick 2026-12-02), M5 build (P2-2), leave-by/widgets/status chip/Week lanes/transitions (P2-4), M6, two-way calendar publish, family sharing, notification capture, on-device LLM parsing, Stride OCR.
 
 **Scope changes during the sprint** (Janus fills this; §2 is not edited retroactively, ADR-002):
 

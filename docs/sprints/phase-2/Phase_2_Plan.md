@@ -4,7 +4,7 @@
 - **Inputs:** [roadmap](../../roadmap.md); [SA-2026-010 §9](../../features/SA-2026-010_Supra_Refresh_Evaluation.md) (what is left of the redesign spec after re-checking revisions 0–7); [SA-2026-012 Stride](../../features/SA-2026-012_Stride.md) (consultant handoff turned into a PRD); in-flight branches as of 2026-12-02.
 - **Rule:** the consultant documents are suggestions. Accepted ADRs win; where a suggestion conflicts with one, it is listed here as rejected or as a decision for Nick, never built silently.
 
-Phase 1 (M1–M4 and the Refresh R1–R3) turned Supra into a working launcher. Phase 2 makes it **finish what it opens** (release, measure, close the platform gaps), then adds **cross-app plumbing (M5)**, **Weather** R1 and the **zero-open** items the refresh left for later. Stride is specified but **not built in Phase 2** (Nick, 2026-12-02).
+Phase 1 (M1–M4 and the Refresh R1–R3) turned Supra into a working launcher. Phase 2 makes it **finish what it opens** (release, measure, close the platform gaps), then adds **cross-app plumbing (M5)**, finishes **Weather** R1 (built in PR #55) and the **zero-open** items the refresh left for later. Stride is specified but **not built in Phase 2** (Nick, 2026-12-02).
 
 ## 1. Product map
 
@@ -12,7 +12,7 @@ Phase 1 (M1–M4 and the Refresh R1–R3) turned Supra into a working launcher. 
 
 | Surface | State | Phase 2 work |
 | :-- | :-- | :-- |
-| Today (header, free time, people to reach, agenda, digest, live tiles, suggestions, quick add) | Built (Refresh R1–R3) | Leave-by lead-ins and Navigate (P2-4); Weather tile (P2-3) |
+| Today (header, free time, people to reach, agenda, digest, live tiles, suggestions, quick add) | Built (Refresh R1–R3) | Leave-by lead-ins and Navigate (P2-4); Weather tile built (PR #55); matching phone-calendar events to `core_forecast` slots (P2-3) |
 | Week | Built as a filtered list | Parallel lanes and FYI strips (P2-4) |
 | Quick add (grammar, chips) | Built | "550 cal …" to EatWell (P2-2); `+drive` becomes a leave-by (P2-4) |
 | Apps | Built | External app tiles seeded from `core_external_apps` (P2-2) |
@@ -35,9 +35,9 @@ Phase 1 (M1–M4 and the Refresh R1–R3) turned Supra into a working launcher. 
 
 | Product | ID | State | Phase 2 work |
 | :-- | :-- | :-- | :-- |
-| Contacts | SA-2026-007 | 0.5.0 (Sprint R1 complete) on `claude/zen-sagan-ol2atd`, not merged | Merge (Nick), R2 per its plan |
-| EatWell | SA-2026-008 | 0.6.0 + API 1.5 (packaged foods, ADR-017 Proposed) on `ccr-07c0cdde-96lbuo`, not merged | Merge; prefilled-entry route for quick add (P2-2) |
-| Weather & Sky | SA-2026-011 | PRD v0.8 (`aquilAAurum/weather`); coding held until M4 | M4 is built, so R1 can start (P2-3) once its D10 passes |
+| Contacts | SA-2026-007 | 0.5.0 (Sprint R1 complete), merged (PR #54 via #56) | R2 per its plan |
+| EatWell | SA-2026-008 | 0.6.1 + API 1.5 (packaged foods, ADR-017), merged (PR #53 via #56) | Prefilled-entry route for quick add (P2-2) |
+| Weather & Sky | SA-2026-011 | PRD v0.9 (`aquilAAurum/weather`); **R1 built**, merged (PR #55 via #56), `5_REVIEW` | Phone check and R1 follow-ups (P2-3); radar is R2 |
 | Stride | SA-2026-012 | PRD v0.1 | **Deferred** (Nick, 2026-12-02): kept as a Proposal, not built in Phase 2 |
 | News digest | ADR-014 | Built (server cron, two headlines) | None |
 | Hello | ADR-012 #6 | Deprecated; bridge test fixture | None |
@@ -51,8 +51,8 @@ Sprints are sized like Phase 1's (a few days each, one PR and APK per slice). Ea
 | :-- | :-- | :-- | :-- | :-- |
 | **P2-1 Stabilise and release** | Everything built so far is merged, measured on the Pixel and released | Merge the three in-flight branches (Nick); M4 D10 on the Pixel; Refresh R1 exit walkthrough (< 15 s); cold-start and write-frame numbers; reachability fast-fail + black status bar; `files.upload` limit fix; v0.1.0 release (D12); PRD SA-2026-005 (M5) | None | v0.1.0 tagged; D10 PASS; numbers recorded in the roadmap |
 | **P2-2 M5 platform** | Apps can talk to each other and the owner can manage versions | Bus (local + `core_messages`, durable flag), cross-app `nav.open`, generalised deep-link routing, App manager page (installed, available, roll back), notification inbox, diagnostics export; EatWell prefilled-entry route; external app tiles | SA-2026-005 approved; D04 rows | A→B bus event; broken update rolls back; quick add logs "550 cal …" to EatWell |
-| **P2-3 Weather R1** | Weather lands on Today | Weather R1 per its PRD (location, warnings, `weather/now` glance, 7 pm brief via ntfy) | Weather D10 for M4 location/notifications | Weather WX acceptance |
-| **P2-4 Zero-open II** | Fewer app opens for time-critical items | Leave-by lead-in from **fixed drive and prep times** (already parsed by quick add) and preset chips; Navigate hand-off; departure alert on `alerts` with auto-expiry; home/lock-screen widget and opt-in status-bar chip (ADR-021, ADR-016 revisit); Week parallel lanes; tile transitions | ADR-020 and ADR-021 accepted | Time-to-exit on a travel day < 15 s; widget shows next block with no app open |
+| **P2-3 Weather R1 close-out** | Weather R1 (built in PR #55) is checked on the Pixel and its follow-ups land | D10 on the Pixel (location consent, warnings on `alerts`, 7 pm brief via ntfy, `weather/now` tile); Today matches phone-calendar events to `core_forecast` slots (ADR-012 #7 amendment); UV and air quality if an AirNow key is approved | M4 D10 (P2-1) | Weather WX acceptance; calendar events show their forecast slot |
+| **P2-4 Zero-open II** | Fewer app opens for time-critical items | Leave-by lead-in from **fixed drive and prep times** (already parsed by quick add) and preset chips, with Weather's per-slot **drive verdict** (PR #55) shown on the leave-by when conditions are poor; Navigate hand-off; departure alert on `alerts` with auto-expiry; home/lock-screen widget and opt-in status-bar chip (ADR-021, ADR-016 revisit); Week parallel lanes; tile transitions | ADR-020 and ADR-021 accepted | Time-to-exit on a travel day < 15 s; widget shows next block with no app open |
 | ~~P2-5 Stride R2–R3~~ | Removed (Nick, 2026-12-02: Stride not built now) | — | — | — |
 | **Next** | Not scheduled (Q-3) | Chosen after P2-4: M6 integrations, Stride, or the Later list | Nick | — |
 
@@ -72,7 +72,7 @@ Blanket last-write-wins (ADR-004 kept), Protobuf/MessagePack, device-to-device d
 
 | Risk | Mitigation |
 | :-- | :-- |
-| In-flight branches drift further while Phase 2 starts | P2-1 starts with merging them; no new feature branch until they land |
+| In-flight branches drift further while Phase 2 starts | Resolved: merged in PR #56 (2026-12-02) |
 | Pixel checks are manual and only Nick can run them | Batch D10 items into one checklist per APK (Russ) |
 | Fixed drive times are wrong on bad-traffic days | Leave-by shows the assumption ("25m drive, fixed"); the owner edits it inline; revisit live traffic only if this happens often |
 | Widgets put private data outside SQLCipher | ADR-021 defines a minimal, redacted snapshot |

@@ -4,7 +4,7 @@ title: Build the Super app under Core v4 from reimagined-bassoon, in its own rep
 status: Accepted
 date: 2026-11-21
 decided_by: nick
-core_pin: 85cb6b4ebea174008620d6b83eda5234ca52940e
+core_pin: a1e54e38d0d584e142b32a27f517987c24bc1241
 supersedes: []
 ---
 
@@ -18,7 +18,7 @@ supersedes: []
 
 | # | Decision | Rationale |
 | :-- | :-- | :-- |
-| 1 | Consume Core **by reference**, pinned to bassoon commit `85cb6b4`. `AGENTS.md` and `project-profile.md` point to it; nothing from `core/` is copied here except the template-repo files (CI, PR template, SECURITY, THREAT_MODEL, Step 0, ESLint rules) that CORE-04 says to instantiate. | One source of truth for governance; personas stay engine- and product-agnostic. |
+| 1 | Consume Core **by reference**, pinned to a bassoon commit (first `85cb6b4`; the current pin is `core_pin` above, history in §5). `AGENTS.md` and `project-profile.md` point to it; nothing from `core/` is copied here except the template-repo files (CI, PR template, SECURITY, THREAT_MODEL, Step 0, ESLint rules) that CORE-04 says to instantiate. | One source of truth for governance; personas stay engine- and product-agnostic. |
 | 2 | Put the **Project Profile** at the repo root (`project-profile.md`), as `core/template-repo` does. | Personas find it at a fixed path. |
 | 3 | Instantiate the template as a **pnpm monorepo** (`apps/shell`, `packages/contracts`, `packages/sdk`, `server/`, `subapps/*`, `tools/`) per the product spec. Template gates map 1:1: Step 0 → `tools/validate.mjs`; lint → flat ESLint (TS + Svelte); unit → Vitest; E2E → Playwright + axe-core; audit → `pnpm audit --prod`; dependency review; CodeQL; tag-only release with SBOM and provenance. | Keeps every Hardening Baseline gate executable (CORE-01). |
 | 4 | Encode the spec's architecture rules as **lint errors and Step 0 checks** (native plugins only in `CapabilityBroker`, server calls only in `src/server/`, subapps import only the SDK, Android permission allow-list, sandbox flags, pinned actions). | Evidence over attestation: rules that can be checked by a machine are. |
@@ -35,3 +35,10 @@ supersedes: []
 ## 4. Success measure
 
 M1 and M2 acceptance criteria pass in CI on the first PR, with every gate linked from the PR's Evidence Bundle.
+
+## 5. Core pin history
+
+| Date | Pin | What changed in Core | Effect here |
+| :-- | :-- | :-- | :-- |
+| 2026-11-21 | `85cb6b4` | Core v4 adopted | Initial pin |
+| 2026-12-02 | `a1e54e3` | Core ADR-002 (from this repo's Sprint 1 retrospective): Jane 4.1.0 independence rule; Janus 4.1.0 (no `5_REVIEW` exit without a reviewer other than the author); Hardening Baseline HB-QUAL-06 (platform guard tests, recommended, required at 6.5); sprint template "Scope changes" table; template-repo step 0. Core ADR-003: Qz 4.1.0 (scope check before writing, recommendation discipline, proportional plans, honest attribution, PRD Gate Self-Check). | Profile hardening table gains HB-QUAL-06. Phase 2 sprint plans already use the "Scope changes" table. Reviews need a reviewer identity other than the author. |

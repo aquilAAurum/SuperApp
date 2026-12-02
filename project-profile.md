@@ -1,6 +1,6 @@
 # Project Profile: Super app
 
-**Profile version:** 0.1.0   ·   **Core version:** v4 (reimagined-bassoon @ `85cb6b4`, [ADR-001](docs/adr/ADR-001_Adopt_Core_v4.md))   ·   **Owner:** Qz (content), Nick (approval)
+**Profile version:** 0.1.0   ·   **Core version:** v4 (reimagined-bassoon @ `a1e54e3`, [ADR-001](docs/adr/ADR-001_Adopt_Core_v4.md))   ·   **Owner:** Qz (content), Nick (approval)
 
 Everything product-specific lives here; Core personas read these values. A Profile may add or tighten Core rules but never relax one without an ADR approved by Nick. Product source: *Super app — Android phone shell product spec* (Nov 21, 2026), committed verbatim as [`docs/spec.md`](docs/spec.md).
 
@@ -106,6 +106,7 @@ Status as of Sprint 1. "Wired" = gate exists in CI; "Green in CI" = it has passe
 | HB-QUAL-03 Hermetic E2E | Green in CI | `apps/shell/tests/e2e` (PocketBase mocked with `page.route`; ops answered by the real `ops.js`) |
 | HB-QUAL-04 Step 0 | Wired | `tools/validate.mjs` |
 | HB-QUAL-05 Type checking | Wired | `tsc` / `svelte-check --fail-on-warnings` |
+| HB-QUAL-06 Platform guard tests | Recommended (Core ADR-002; required at `6.5`), not yet assessed | Step 0 already checks the Android manifest (permission allow-list, backups off, cleartext off) without an Android SDK; a full assessment is due before the next MRB |
 | HB-A11Y-01 axe-core | Wired | E2E scans setup, launcher, diagnostics, settings |
 | HB-A11Y-02 Input traversal | Open | Touch-first; D-pad traversal test arrives with the TV shell |
 | HB-SEC-01 SAST | Wired | `codeql.yml` (Nick's CodeQL Advanced setup, pinned): actions, java-kotlin, javascript-typescript with `security-extended`; results in Security → Code scanning |

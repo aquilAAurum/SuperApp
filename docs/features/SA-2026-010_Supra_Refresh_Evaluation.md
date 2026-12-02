@@ -210,7 +210,7 @@ Nick shared all eight drafts of the redesign specification (four to eleven pages
 | 4.4 | Week view **parallel lanes** for simultaneous commitments; FYI as top-of-hour strips | **P2-4** (Week is a list today) |
 | 4.5 | `+25m drive +10m prep` parsing | Built (R2 S2, saved as a buffer block) |
 | 4.5 | Leave-by lead-in, preset chips, prep-start traffic pull, Navigate at departure | **P2-4** with **fixed** drive and prep times (Nick, 2026-12-02); no prep-start traffic pull |
-| 4.6 | Capped news card (2 headlines), live tiles | Built (R2 S3); Weather tile waits for Weather R1 (**P2-3**) |
+| 4.6 | Capped news card (2 headlines), live tiles | Built (R2 S3); Weather tile built with Weather R1 (PR #55) |
 | 5 | Five-slot dock, Settings relocation, inbox-zero collapse | Built (R1) |
 | 6.1 | Local-first writes, exception-only sync telemetry | Built (ADR-004, R1); one-frame write budget **P2-1** (measure) |
 | 6.2 | Swipe-to-resolve with haptic tick | Built for own tasks (R2 S1); people strip uses the sheet instead (scroll conflict) |

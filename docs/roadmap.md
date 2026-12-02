@@ -18,7 +18,7 @@ Spec milestones (docs/spec.md §Milestones) as Core v4 features. Each milestone 
 
 ## Phase 2
 
-The next phase is planned in [`sprints/phase-2/Phase_2_Plan.md`](sprints/phase-2/Phase_2_Plan.md): P2-1 stabilise and release v0.1.0 ([D01](sprints/phase-2/Sprint_P2-1_Plan.md)), P2-2 M5 platform, P2-3 Weather R1, P2-4 zero-open II (leave-by with fixed drive times, widgets, status chip, Week lanes). Approved by Nick 2026-12-02; Stride and M6 are not scheduled, and the work after P2-4 is decided then. What remains of the redesign spec is itemised in [SA-2026-010 §9](features/SA-2026-010_Supra_Refresh_Evaluation.md).
+The next phase is planned in [`sprints/phase-2/Phase_2_Plan.md`](sprints/phase-2/Phase_2_Plan.md): P2-1 stabilise and release v0.1.0 ([D01](sprints/phase-2/Sprint_P2-1_Plan.md)), P2-2 M5 platform, P2-3 Weather R1 close-out (R1 built in PR #55), P2-4 zero-open II (leave-by with fixed drive times, widgets, status chip, Week lanes). Approved by Nick 2026-12-02; Stride and M6 are not scheduled, and the work after P2-4 is decided then. What remains of the redesign spec is itemised in [SA-2026-010 §9](features/SA-2026-010_Supra_Refresh_Evaluation.md).
 
 ## Open questions (spec) and their status
 
