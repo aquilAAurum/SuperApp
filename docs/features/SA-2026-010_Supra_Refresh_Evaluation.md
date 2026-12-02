@@ -175,7 +175,7 @@ R3 overlaps M4 (permissions and notifications) and should be planned together wi
 
 ## 8. Alignment with the Weather & Sky PRD
 
-Source: `aquilAAurum/weather` `docs/SA-2026-009_Weather_And_Sky.md` v0.6 (planning only; the subapp will be built in this repo as `subapps/weather`).
+Source: `aquilAAurum/weather` `docs/SA-2026-011_Weather_And_Sky.md` (v0.8, 2026-12-02; that repository is the PRD's source of truth, and the subapp will be built in this repo as `subapps/weather`). W-1 to W-6 were found against v0.6; W-7 to W-9 record Nick's decisions on v0.8. SuperApp branch `ccr-b6f4252b-diy5dh` holds a superseded v0.6 copy under the old ID and is not to be merged.
 
 | # | Finding | Proposed resolution |
 | :-- | :-- | :-- |
@@ -185,9 +185,13 @@ Source: `aquilAAurum/weather` `docs/SA-2026-009_Weather_And_Sky.md` v0.6 (planni
 | W-4 | Today needs a weather tile and digest (ADR-012 #7). The Weather PRD defines no `core_glances` output. | Weather's server refresh projects a `weather/now` glance (temperature, condition, active alert headline, source and time), the same as EatWell's intake projection. Added to Weather R1. |
 | W-5 | Weather R1 depends on M4 (`device.location`, `notify.post`) and self-hosted ntfy, none of which are built. | **Decided (Nick, 2026-11-28): no Weather code until M4.** Build M4's location and notifications **before** Weather R1. ADR-015 (notification policy, Refresh R3) adopts ntfy and the Weather PRD's quiet hours and budget, so there is one policy for all apps. |
 | W-6 | Weather says "same token set as EatWell" and puts outlier lists in Diagnostics. | Inherits tokens v2 (ADR-012 #2). Diagnostics is reached from Settings. No conflict. |
+| W-7 | Weather's watches and other server notices share ADR-015 #4's one-per-app-per-3-h budget, so a watch could be suppressed by an earlier notice. | **Decided (Nick, 2026-12-02):** NWS warnings and watches are exempt from the budget (ADR-015 #4 amended). Quiet hours stay phone-only; Weather's server applies its own (`weather_settings`). |
+| W-8 | ADR-012 #7 marks a glance stale only after its day, but weather is stale after 2 h. | **Decided (Nick, 2026-12-02):** Weather refreshes every 15 min, so the `weather/now` glance stays current; no freshness field on `core_glances`. |
+| W-9 | No one can check device-calendar events against the weather: subapps cannot read device calendars, and Today runs no subapp code. | **Decided (Nick, 2026-12-02):** Weather publishes the forecast for today and tomorrow in 15-min slots with outdoor/drive verdicts in a new core collection `core_forecast`; Today matches Supra items and device-calendar events to the slots on the phone. Needs a `core_forecast` migration and an ADR-012 #7 amendment (Today reads `core_forecast` as well as `core_glances`), both with Weather R1. |
 
 ## Appendix: Change Log
 - 0.1 (2026-11-28): first evaluation of the redesign spec against `main` at db8030e.
+- 0.6 (2026-12-02): §8 source updated to Weather PRD v0.8 (SA-2026-011, `aquilAAurum/weather`); W-7 to W-9 decided.
 - 0.5 (2026-11-28): W-3 decided (option b, phone-only calendars); Weather renumbered SA-2026-011; Weather coding held until M4.
 - 0.4 (2026-11-28): §8 alignment with the Weather & Sky PRD (W-1..W-6).
 - 0.3 (2026-11-28): never-touched contacts are overdue; Aging and Stale piles (ADR-012 #8).
