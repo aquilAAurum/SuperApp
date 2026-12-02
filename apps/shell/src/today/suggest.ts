@@ -1,0 +1,73 @@
+/**
+ * Suggested blocks (ADR-012 #5, Refresh R2 S2). Computed on the phone from today's plan, People to
+ * reach and glances; never synced. Accept writes an ordinary shell-owned core_agenda item; Dismiss
+ * hides the suggestion for the rest of the day. At most two, only in free time still ahead.
+ */
+import { minutesOf, shortName, type DayPlan, type Glance, type ReachPiles, type TimelineEntry } from './agenda.ts';
+import { personIdOf } from './people.ts';
+
+export interface Suggestion {
+  /** Stable for the day; Dismiss stores it. */
+  key: string;
+  title: string;
+  kind: 'event' | 'task';
+  startMin: number;
+  endMin: number;
+  /** Why it is suggested, shown under it. */
+  reason: string;
+  person?: string;
+  deepLink?: string;
+}
+
+const LUNCH = { from: 12 * 60, to: 13 * 60 + 30, length: 30 };
+const CALL_LENGTH = 15;
+const LAST_CALL = 20 * 60;
+const MAX = 2;
+
+const free = (plan: DayPlan) => plan.timeline.filter((e): e is Extract<TimelineEntry, { type: 'free' }> => e.type === 'free');
+const up5 = (m: number) => Math.ceil(m / 5) * 5;
+
+/** The first slot of `length` minutes inside [from, to) that is free, starts after `earliest` and avoids `taken`. */
+function slot(plan: DayPlan, length: number, earliest: number, from: number, to: number, taken: { startMin: number; endMin: number }[]): number | null {
+  for (const f of free(plan)) {
+    let start = up5(Math.max(f.startMin, earliest, from));
+    for (const t of taken) if (start < t.endMin && start + length > t.startMin) start = up5(t.endMin);
+    if (start + length <= Math.min(f.endMin, to)) return start;
+  }
+  return null;
+}
+
+export function suggestBlocks(plan: DayPlan, piles: ReachPiles, glances: readonly Glance[], now: Date, dismissed: ReadonlySet<string>): Suggestion[] {
+  if (!plan.isToday) return [];
+  const earliest = minutesOf(now) + 5;
+  const out: Suggestion[] = [];
+
+  // Lunch, when EatWell is in use today and lunchtime is still free.
+  if (glances.some((g) => g.app_id === 'eatwell') && !dismissed.has('lunch')) {
+    const s = slot(plan, LUNCH.length, earliest, LUNCH.from, LUNCH.to, out);
+    if (s !== null) out.push({ key: 'lunch', title: 'Lunch', kind: 'event', startMin: s, endMin: s + LUNCH.length, reason: 'Lunchtime is free' });
+  }
+
+  // A call with whoever has waited longest (Stale first, then Aging).
+  const waiting = [...piles.stale, ...piles.aging].find((e) => {
+    const id = personIdOf(e.item);
+    return id && !dismissed.has(`reach:${id}`);
+  });
+  if (waiting && out.length < MAX) {
+    const id = personIdOf(waiting.item)!;
+    const name = waiting.item.title.replace(/^Reach out to /, '');
+    const s = slot(plan, CALL_LENGTH, earliest, 0, LAST_CALL, out);
+    if (s !== null)
+      out.push({
+        key: `reach:${id}`,
+        title: `Call ${shortName(name)}`,
+        kind: 'task',
+        startMin: s,
+        endMin: s + CALL_LENGTH,
+        reason: waiting.neverTouched ? 'No touch logged yet' : `${waiting.daysOverdue} day${waiting.daysOverdue === 1 ? '' : 's'} overdue`,
+        person: id,
+        deepLink: `superapp://contacts/person/${id}`,
+      });
+  }
+  return out.sort((a, b) => a.startMin - b.startMin).slice(0, MAX);
+}

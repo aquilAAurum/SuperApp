@@ -5,15 +5,76 @@
  *   - the same shell runs on web (E2E, dev) and on other form factors with capabilities discovered,
  *     not assumed (spec principle "device-agnostic contracts").
  */
-import { Capacitor } from '@capacitor/core';
+import { Capacitor, registerPlugin } from '@capacitor/core';
+import type { Attendee, DeviceCalendar, DeviceEvent } from '../calendar/device.ts';
 import { App } from '@capacitor/app';
+import { AppLauncher } from '@capacitor/app-launcher';
 import { Device } from '@capacitor/device';
+import { Geolocation } from '@capacitor/geolocation';
+import { LocalNotifications } from '@capacitor/local-notifications';
+import { Share } from '@capacitor/share';
+import { Contacts } from '@capacitor-community/contacts';
+import { Haptics, ImpactStyle } from '@capacitor/haptics';
 import { Network } from '@capacitor/network';
 import { Preferences } from '@capacitor/preferences';
 import { SecureStorage } from '@aparajita/capacitor-secure-storage';
 import { CapacitorSQLite, SQLiteConnection } from '@capacitor-community/sqlite';
-import type { Capabilities, FormFactor } from '@superapp/contracts';
+import type { Capabilities, FormFactor, HealthBucket, HealthReadMetric, HealthUnavailableReason, HealthWriteRecord, HealthWriteType } from '@superapp/contracts';
 import type { SqlDatabase } from '../sync/sqlite-kv.ts';
+import type { DevicePort, HealthPort } from '../bridge/device-handlers.ts';
+import type { LaunchTarget } from '../launcher/external.ts';
+import { DevicePermissionError, type RawContact, type RawPosition } from '../device/sensors.ts';
+import { CHANNELS } from '../notify/policy.ts';
+import type { NativeNotification, NotifyPort } from '../notify/handlers.ts';
+
+/**
+ * In-repo Kotlin plugin (apps/shell/android/app/src/main/java/dev/superapp/shell/HealthConnectPlugin.kt,
+ * ADR-010). Permission names are Health Connect's without the `android.permission.health.` prefix;
+ * the plugin refuses any name outside its fixed allow-list.
+ */
+interface HealthConnectNative {
+  status(): Promise<{ sdkStatus: 'available' | 'unavailable' | 'update_required'; granted: string[] }>;
+  requestHealthPermissions(o: { permissions: string[] }): Promise<{ granted: string[] }>;
+  aggregate(o: { metrics: HealthReadMetric[]; start: string; end: string; bucket: 'day' | 'none' }): Promise<{ buckets: HealthBucket[] }>;
+  insert(o: { records: HealthWriteRecord[] }): Promise<{ written: number }>;
+  delete(o: { type: HealthWriteType; clientIds: string[] }): Promise<{ deleted: number }>;
+  /** Health Connect's own settings (manage or revoke), or its Play Store page when it must be installed/updated. */
+  openSettings(): Promise<void>;
+}
+const HealthConnect = registerPlugin<HealthConnectNative>('HealthConnect');
+
+/**
+ * In-repo Kotlin plugin (ShareInPlugin.kt, SA-2026-004 S4): holds the last Android SEND intent
+ * ("Share to Supra") until the shell takes it. Files arrive as base64, at most 10 and 25 MB each.
+ */
+interface ShareInNative {
+  take(): Promise<{ share: { text?: string; subject?: string; files?: { name?: string; mime?: string; dataBase64: string }[] } | null }>;
+}
+const ShareIn = registerPlugin<ShareInNative>('ShareIn');
+
+/** In-repo Kotlin plugin (DeviceCalendarPlugin.kt, ADR-013 #2): read-only phone calendars. */
+interface DeviceCalendarNative {
+  status(): Promise<{ granted: boolean }>;
+  request(): Promise<{ granted: boolean }>;
+  calendars(): Promise<{ calendars: DeviceCalendar[] }>;
+  events(o: { from: number; to: number; calendarIds: string[] }): Promise<{ events: DeviceEvent[] }>;
+  open(o: { eventId: string; begin: number }): Promise<{ opened: boolean }>;
+  attendees(o: { eventId: string }): Promise<{ attendees: Attendee[] }>;
+}
+const DeviceCalendarPlugin = registerPlugin<DeviceCalendarNative>('DeviceCalendar');
+
+export interface CalendarPort {
+  /** False in the browser build: phone calendars exist only in the Android app. */
+  available: boolean;
+  granted(): Promise<boolean>;
+  /** Asks READ_CALENDAR (only from Settings, when the owner turns calendars on). */
+  request(): Promise<boolean>;
+  calendars(): Promise<DeviceCalendar[]>;
+  events(from: number, to: number, calendarIds: string[]): Promise<DeviceEvent[]>;
+  open(eventId: string, begin: number): Promise<boolean>;
+  /** Who is invited to one event (read on demand, never stored). */
+  attendees(eventId: string): Promise<Attendee[]>;
+}
 
 export interface DeviceSummary {
   name: string;
@@ -82,11 +143,14 @@ export class CapabilityBroker {
     return () => void h.remove();
   }
 
-  /** What exists on this hardware (not what any app is granted). */
+  /** What exists on this hardware (not what any app is granted). `health` is refreshed by health.status(). */
+  private healthAvailable = false;
+
   deviceCapabilities(): Capabilities['device'] {
     const native = this.isNative;
     return {
-      location: native,
+      health: native && this.healthAvailable,
+      location: native || (typeof navigator !== 'undefined' && 'geolocation' in navigator),
       contacts: native,
       haptics: native,
       battery: true,
@@ -152,6 +216,217 @@ export class CapabilityBroker {
       executeSet: async (set) => {
         await db.executeSet(set.map((x) => ({ statement: x.statement, values: x.values })), true);
       },
+    };
+  }
+
+  // Health Connect (ADR-010). On web (dev, E2E) it reports unsupported.
+  readonly health: HealthPort = {
+    status: async () => {
+      if (!this.isNative) return { available: false, reason: 'unsupported' as HealthUnavailableReason, granted: [] };
+      const s = await HealthConnect.status();
+      this.healthAvailable = s.sdkStatus === 'available';
+      if (s.sdkStatus === 'available') return { available: true, granted: s.granted };
+      return { available: false, reason: (s.sdkStatus === 'update_required' ? 'update_required' : 'not_installed') as HealthUnavailableReason, granted: [] };
+    },
+    requestPermissions: async (permissions) => (await HealthConnect.requestHealthPermissions({ permissions })).granted,
+    aggregate: async (metrics, start, end, bucket) => (await HealthConnect.aggregate({ metrics, start, end, bucket })).buckets,
+    insert: async (records) => (await HealthConnect.insert({ records })).written,
+    delete: async (type, clientIds) => (await HealthConnect.delete({ type, clientIds })).deleted,
+  };
+
+  async openHealthSettings(): Promise<void> {
+    if (this.isNative) await HealthConnect.openSettings();
+  }
+
+  async haptics(style: 'light' | 'medium' | 'heavy'): Promise<void> {
+    if (!this.isNative) return;
+    await Haptics.impact({ style: style === 'heavy' ? ImpactStyle.Heavy : style === 'medium' ? ImpactStyle.Medium : ImpactStyle.Light });
+  }
+
+  async battery(): Promise<{ level: number | null; charging: boolean | null }> {
+    try {
+      const b = await Device.getBatteryInfo();
+      return { level: typeof b.batteryLevel === 'number' ? Math.round(b.batteryLevel * 100) / 100 : null, charging: typeof b.isCharging === 'boolean' ? b.isCharging : null };
+    } catch {
+      return { level: null, charging: null };
+    }
+  }
+
+  /**
+   * External apps and URLs (SA-2026-004 §4.3). Targets are validated by parseLaunchTarget before
+   * they get here. The browser build cannot launch phone apps; it reports them as not installed.
+   */
+  async canLaunch(t: LaunchTarget): Promise<boolean> {
+    if (!this.isNative) return t.kind === 'url';
+    if (t.kind === 'url') return true;
+    return (await AppLauncher.canOpenUrl({ url: t.package })).value;
+  }
+
+  async launch(t: LaunchTarget): Promise<boolean> {
+    if (!this.isNative) {
+      if (t.kind !== 'url') return false;
+      window.open(t.url, '_blank', 'noopener,noreferrer');
+      return true;
+    }
+    return (await AppLauncher.openUrl({ url: t.kind === 'package' ? t.package : t.url })).completed;
+  }
+
+  /**
+   * One location fix (SA-2026-004 S2). The Android permission is asked here, at the moment of use,
+   * after the Supra consent sheet; coarse-only permission is accepted. Precision is decided by the
+   * handler (shapeLocation), never here.
+   */
+  async location(highAccuracy: boolean): Promise<RawPosition> {
+    if (this.isNative) {
+      let p = await Geolocation.checkPermissions();
+      if (p.location !== 'granted' && p.coarseLocation !== 'granted') p = await Geolocation.requestPermissions({ permissions: highAccuracy ? ['location', 'coarseLocation'] : ['coarseLocation'] });
+      if (p.location !== 'granted' && p.coarseLocation !== 'granted') throw new DevicePermissionError('location');
+    }
+    try {
+      const pos = await Geolocation.getCurrentPosition({ enableHighAccuracy: highAccuracy, timeout: 15_000, maximumAge: 60_000 });
+      return { lat: pos.coords.latitude, lon: pos.coords.longitude, accuracy: pos.coords.accuracy, timestamp: pos.timestamp };
+    } catch (err) {
+      // The browser reports a denied prompt as an error with code 1 (PERMISSION_DENIED).
+      if ((err as { code?: unknown }).code === 1 || /denied/i.test((err as Error).message)) throw new DevicePermissionError('location');
+      throw err;
+    }
+  }
+
+  /** The address book, read-only (names, phones, emails). Not available in the browser build. */
+  async contacts(): Promise<RawContact[] | null> {
+    if (!this.isNative) return null;
+    let p = await Contacts.checkPermissions();
+    if (p.contacts !== 'granted' && p.contacts !== 'limited') p = await Contacts.requestPermissions();
+    if (p.contacts !== 'granted' && p.contacts !== 'limited') throw new DevicePermissionError('contacts');
+    const r = await Contacts.getContacts({ projection: { name: true, phones: true, emails: true } });
+    return r.contacts.map((c) => ({
+      id: c.contactId,
+      name: c.name?.display ?? ([c.name?.given, c.name?.family].filter(Boolean).join(' ') || null),
+      phones: (c.phones ?? []).map((x) => x.number),
+      emails: (c.emails ?? []).map((x) => x.address),
+    }));
+  }
+
+  // --- notifications (ADR-015) ---
+
+  private channelsReady: Promise<void> | null = null;
+  private registeredActionTypes = new Set<string>();
+  /** Browser build: notifications are shown as toasts by the shell (set by Shell). */
+  webNotify: (n: NativeNotification) => void = () => undefined;
+
+  /** Shell-owned Android channels; lock-screen visibility private on all of them (ADR-015 #2, #5). */
+  private ensureChannels(): Promise<void> {
+    if (!this.isNative) return Promise.resolve();
+    this.channelsReady ??= (async () => {
+      for (const c of CHANNELS) await LocalNotifications.createChannel({ id: c.id, name: c.name, description: c.description, importance: c.importance, visibility: 0, vibration: c.importance >= 3 });
+    })();
+    return this.channelsReady;
+  }
+
+  readonly notify: NotifyPort = {
+    ensurePermission: async () => {
+      if (!this.isNative) return true;
+      await this.ensureChannels();
+      let p = await LocalNotifications.checkPermissions();
+      if (p.display === 'prompt' || p.display === 'prompt-with-rationale') p = await LocalNotifications.requestPermissions();
+      return p.display === 'granted';
+    },
+    schedule: async (n) => {
+      if (!this.isNative) {
+        const delay = Math.max(0, n.at.getTime() - Date.now());
+        setTimeout(() => this.webNotify(n), Math.min(delay, 2 ** 31 - 1));
+        return;
+      }
+      await this.ensureChannels();
+      let actionTypeId: string | undefined;
+      if (n.actions.length) {
+        actionTypeId = `${n.appId}.${n.actions.map((a) => a.id).join('.')}`;
+        if (!this.registeredActionTypes.has(actionTypeId)) {
+          await LocalNotifications.registerActionTypes({ types: [{ id: actionTypeId, actions: n.actions.map((a) => ({ id: a.id, title: a.label })) }] });
+          this.registeredActionTypes.add(actionTypeId);
+        }
+      }
+      await LocalNotifications.schedule({
+        notifications: [
+          {
+            id: n.nid,
+            title: n.title,
+            body: n.body,
+            channelId: n.channel,
+            schedule: n.at.getTime() > Date.now() + 1000 ? { at: n.at, allowWhileIdle: true } : undefined,
+            actionTypeId,
+            extra: { appId: n.appId, id: n.id, deepLink: n.deepLink },
+          },
+        ],
+      });
+    },
+    cancel: async (nid) => {
+      if (this.isNative) await LocalNotifications.cancel({ notifications: [{ id: nid }] });
+    },
+  };
+
+  // --- phone calendars (ADR-013 #2, R3 S1) ---
+  readonly calendar: CalendarPort = {
+    available: this.isNative,
+    granted: async () => (this.isNative ? (await DeviceCalendarPlugin.status()).granted : false),
+    request: async () => (this.isNative ? (await DeviceCalendarPlugin.request()).granted : false),
+    calendars: async () => (this.isNative ? (await DeviceCalendarPlugin.calendars()).calendars : []),
+    events: async (from, to, calendarIds) => (this.isNative && calendarIds.length ? (await DeviceCalendarPlugin.events({ from, to, calendarIds })).events : []),
+    open: async (eventId, begin) => (this.isNative ? (await DeviceCalendarPlugin.open({ eventId, begin })).opened : false),
+    attendees: async (eventId) => (this.isNative ? (await DeviceCalendarPlugin.attendees({ eventId })).attendees : []),
+  };
+
+  // --- share (SA-2026-004 S4) ---
+
+  /** Android's share sheet; the browser's Web Share where it exists. Returns false if nothing could share. */
+  async share(s: { title?: string; text?: string; url?: string }): Promise<boolean> {
+    if (this.isNative) {
+      await Share.share({ title: s.title, text: s.text, url: s.url, dialogTitle: s.title });
+      return true;
+    }
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        await navigator.share(s);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  }
+
+  /** The last "Share to Supra" from Android, once (null in the browser build or when there is none). */
+  async takeSharedContent(): Promise<unknown> {
+    if (!this.isNative) return null;
+    try {
+      return (await ShareIn.take()).share;
+    } catch {
+      return null;
+    }
+  }
+
+  /** A notification was tapped (`action` = 'tap') or one of its actions chosen. */
+  async onNotificationAction(fn: (e: { appId: string; id: string; action: string; deepLink: string | null }) => void): Promise<() => void> {
+    if (!this.isNative) return () => undefined;
+    const h = await LocalNotifications.addListener('localNotificationActionPerformed', (a) => {
+      const x = (a.notification.extra ?? {}) as { appId?: string; id?: string; deepLink?: string | null };
+      if (typeof x.appId === 'string' && typeof x.id === 'string') fn({ appId: x.appId, id: x.id, action: a.actionId, deepLink: x.deepLink ?? null });
+    });
+    return () => void h.remove();
+  }
+
+  /** The subset of the broker the device.* bridge handlers use. */
+  devicePort(): DevicePort {
+    return {
+      health: this.health,
+      haptics: (s) => this.haptics(s),
+      info: async () => ({ ...(await this.device()), formFactor: this.formFactor() }),
+      battery: () => this.battery(),
+      network: () => this.network(),
+      canLaunch: (t) => this.canLaunch(t),
+      launch: (t) => this.launch(t),
+      location: (high) => this.location(high),
+      contacts: () => this.contacts(),
     };
   }
 }

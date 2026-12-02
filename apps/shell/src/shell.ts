@@ -2,16 +2,32 @@
  * Composition root. Wires logger → router → handshake → lifecycle and exposes Svelte-compatible
  * stores to the UI. No domain features live here (spec: the shell is a platform).
  */
-import { API_VERSION, type Capabilities, METHODS, type MethodName } from '@superapp/contracts';
+import { API_VERSION, type Capabilities, type Manifest, METHODS, type MethodName } from '@superapp/contracts';
 import { log, type LogEntry } from './core/logger.ts';
 import { RingLog } from './core/observable.ts';
 import { BridgeRouter } from './bridge/router.ts';
 import { HandshakeGuard } from './bridge/handshake.ts';
-import { MemoryGrantStore, grantedScopes } from './bridge/permissions.ts';
+import { MemoryGrantStore, grantedScopes, type Decision } from './bridge/permissions.ts';
 import { coreHandlers } from './bridge/handlers.ts';
+import { deviceHandlers } from './bridge/device-handlers.ts';
+import { GrantsMirror } from './bridge/grants-mirror.ts';
+import { notifyHandlers } from './notify/handlers.ts';
+import { filesHandlers, type FileRecord } from './files/handlers.ts';
+import { fileToBase64, pickWithInput } from './files/picker.ts';
+import { cleanShare, shareTargets, type SharedItem } from './files/rules.ts';
+import { isLauncherApp } from './host/deprecated.ts';
+import { DEFAULT_QUIET_HOURS, deliveryTime, nativeId, validQuietHours, type QuietHours } from './notify/policy.ts';
+import { DEFAULT_REACH, PREF_REACH, REACH_ID, reachNudge, reachPersonOf, validReach, type ReachSetting } from './notify/reach.ts';
+import { reachPiles, routeOfLink, ymd, type AgendaItem } from './today/agenda.ts';
+import type { CorePerson, TouchKind } from './today/people.ts';
+import type { Person } from './today/grammar.ts';
+
+import { EXTERNAL_APPS, parseLaunchTarget, type ExternalApp } from './launcher/external.ts';
 import { SubappLifecycle, type AppStatus } from './host/lifecycle.ts';
 import { domFrameFactory } from './host/frames.ts';
 import { loadBuiltinBundles, type BundleRef } from './host/bundles.ts';
+import { BackRouting } from './host/back.ts';
+import { SubappUpdater, type CheckResult, type InstalledBundle } from './host/updates.ts';
 import { CapabilityBroker } from './native/CapabilityBroker.ts';
 import { ServerClient, type Reachability, type SignedInUser } from './server/ServerClient.ts';
 import { writable, type Writable } from './ui/store.ts';
@@ -22,10 +38,30 @@ import { DeferredKv, type KvBackend } from './sync/kv.ts';
 import { IndexedDbKv } from './sync/idb-kv.ts';
 import { SqliteKv } from './sync/sqlite-kv.ts';
 import { showToast } from './ui/store.ts';
+import { TodayService } from './today/service.ts';
+import { SECRET_SNAPSHOT, readSnapshot } from './today/snapshot.ts';
+import { CalendarService } from './calendar/service.ts';
+
+export interface ContactSheet {
+  personId: string;
+  name: string;
+  /** e.g. "3 days overdue", "No touch logged yet". */
+  status: string;
+}
 
 export const SHELL_VERSION = __SHELL_VERSION__;
 
 export type SyncStatus = { label: 'Synced' | 'Offline' | 'Error'; detail: string };
+
+/** A consent sheet waiting for the owner (spec §Permissions grant flow, step 3). */
+export interface ConsentRequest {
+  appId: string;
+  appName: string;
+  scope: string;
+}
+
+const GRANTS_PREF = 'grants.v1';
+const QUIET_PREF = 'notify.quiet.v1';
 
 export interface ShellState {
   user: SignedInUser | null;
@@ -40,8 +76,21 @@ export class Shell {
   readonly broker = new CapabilityBroker();
   readonly server = new ServerClient(this.broker, log);
   readonly grants = new MemoryGrantStore();
+  private grantsMirror!: GrantsMirror;
+  private grantsTimer: ReturnType<typeof setTimeout> | null = null;
   readonly logs = new RingLog<LogEntry>(500);
   readonly bundles = new Map<string, BundleRef>();
+  /** Android Back for apps with their own screens (API 1.2). */
+  private readonly backRouting = new BackRouting();
+  /** Copies shipped in the APK; the fallback when a server-installed version is rolled back. */
+  private readonly builtins = new Map<string, BundleRef>();
+  /** Route each app starts on (`app.getContext().route`), set by deep links such as `superapp://contacts/person/<id>`. */
+  private readonly routes = new Map<string, string>();
+  /** Updates waiting for their app to stop running (spec §Hot updates: applies on next start). */
+  private readonly pendingBundles = new Map<string, BundleRef>();
+  readonly updater: SubappUpdater;
+  private lastUpdateCheck = 0;
+  static readonly UPDATE_INTERVAL_MS = 6 * 60 * 60 * 1000;
   readonly titles: Writable<Record<string, string>> = writable({});
   readonly state: Writable<ShellState> = writable<ShellState>({
     user: null,
@@ -51,11 +100,34 @@ export class Shell {
     safeMode: false,
     theme: 'system',
   });
+  /** The consent sheet on screen (one at a time; further requests queue behind it). */
+  readonly consent: Writable<ConsentRequest | null> = writable<ConsentRequest | null>(null);
+  private consentQueue: { req: ConsentRequest; resolve: () => void }[] = [];
+  private consentPending = new Map<string, Promise<void>>();
   /** Set by the UI: called when an app asks to close or crashes while visible. */
   onAppClosed: (appId: string) => void = () => undefined;
+  /** A notification was tapped: open its app on the route from its deep link (set by App.svelte). */
+  onNotificationOpen: (appId: string, route: string) => void = () => undefined;
+  /** "Share to Supra" waiting for the owner to choose an app (SA-2026-004 S4). */
+  readonly pendingShare: Writable<SharedItem | null> = writable(null);
+  /** Today's contact sheet (ADR-012 #3, #4): which person it is open for, if any. */
+  readonly contactSheet: Writable<ContactSheet | null> = writable(null);
+  /** The phone-calendar event whose sheet is open (R3 S1.1). */
+  readonly eventSheet: Writable<AgendaItem | null> = writable(null);
+  private shareQueue = new Map<string, SharedItem>();
+  /** ADR-015 #3 (Settings → Notifications). */
+  readonly quietHours: Writable<QuietHours> = writable(DEFAULT_QUIET_HOURS);
+  /** R3 S4: the daily reach-out reminder (opt-in). */
+  readonly reachReminder: Writable<ReachSetting> = writable(DEFAULT_REACH);
+  /** Notification actions for apps that were not running yet; delivered once the app is active. */
+  private actionQueue = new Map<string, { id: string; action: string }[]>();
+  private reachKey = '';
 
   private readonly handlers: Partial<Record<MethodName, Handler>>;
   readonly sync: SyncEngine;
+  /** Today home (SA-2026-009): agenda, glances, focus. */
+  readonly today: TodayService;
+  readonly calendars: CalendarService;
   private realtime = new Map<string, () => Promise<void>>();
   readonly router: BridgeRouter;
   readonly handshake: HandshakeGuard;
@@ -82,24 +154,84 @@ export class Shell {
         this.onAppClosed(appId);
       },
       markReady: (appId) => log.info('subapp.ready', { appId }),
-      route: () => '/',
+      route: (appId) => this.routes.get(appId) ?? '/',
+      setHandlesBack: (appId, enabled) => this.backRouting.set(appId, enabled),
     });
     const kv: Promise<KvBackend> = this.broker.openDatabase().then((db) => (db ? new SqliteKv(db) : new IndexedDbKv()));
+    const db = new DeferredKv(kv);
+    this.updater = new SubappUpdater({
+      kv: db,
+      source: this.server,
+      logger: log,
+      builtinVersion: (appId) => this.builtins.get(appId)?.manifest.version ?? null,
+    });
     this.sync = new SyncEngine({
-      kv: new DeferredKv(kv),
+      kv: db,
       server: this.server,
       logger: log,
       emit: (appId, topic, payload) => void this.router.emit(appId, topic, payload),
       deviceId: () => this.state.get().deviceId,
       onAuthError: () => void this.recoverAuth(),
     });
-    Object.assign(this.handlers, dataHandlers(this.sync));
+    this.today = new TodayService({
+      sync: this.sync,
+      health: this.broker.health,
+      isNative: () => this.broker.isNative,
+      getPref: (k) => this.broker.getPref(k),
+      setPref: (k, v) => this.broker.setPref(k, v),
+      logger: log,
+      saveSnapshot: async (json) => {
+        if (this.state.get().user) await this.broker.setSecret(SECRET_SNAPSHOT, json);
+      },
+    });
+    // R3 S4: re-aim the daily reach-out reminder when Today's items change (debounced).
+    let reachTimer: ReturnType<typeof setTimeout> | null = null;
+    this.today.items.subscribe(() => {
+      if (!this.reachReminder.get().on) return;
+      if (reachTimer) clearTimeout(reachTimer);
+      reachTimer = setTimeout(() => void this.aimReachReminder(), 2000);
+    });
+    this.calendars = new CalendarService({
+      port: this.broker.calendar,
+      getPref: (k) => this.broker.getPref(k),
+      setPref: (k, v) => this.broker.setPref(k, v),
+      logger: log,
+      onItems: (items) => this.today.setDeviceItems(items),
+    });
+    Object.assign(
+      this.handlers,
+      dataHandlers(this.sync),
+      deviceHandlers(this.broker.devicePort(), log),
+      notifyHandlers({ port: this.broker.notify, appName: (id) => this.bundles.get(id)?.manifest.name ?? id, quietHours: () => this.quietHours.get(), logger: log }),
+      filesHandlers(
+        {
+          pick: async (accept, multiple) =>
+            Promise.all((await pickWithInput(accept, multiple)).map(async (f) => ({ name: f.name, mime: f.type || 'application/octet-stream', size: f.size, dataBase64: await fileToBase64(f) }))),
+          upload: (appId, f) => this.server.uploadFile(appId, f),
+          record: (id) => this.server.fileRecord(id),
+          download: (rec) => this.server.downloadFile(rec as FileRecord & { file: string }),
+          signedUrl: (rec) => this.server.signedFileUrl(rec as FileRecord & { file: string }),
+          share: (s) => this.broker.share(s),
+        },
+        log,
+      ),
+    );
+    // Browser builds have no Android notifications: show them as toasts so flows are testable.
+    this.broker.webNotify = (n) => showToast(n.body ? `${n.title}: ${n.body}` : n.title);
     this.router = new BridgeRouter({
       logger: log,
       grants: this.grants,
       handlers: this.handlers,
-      onDetach: (appId) => this.sync.dropApp(appId),
+      onDetach: (appId) => {
+        this.sync.dropApp(appId);
+        this.grants.endSession(appId);
+        this.dismissConsent(appId);
+      },
+      requestConsent: (appId, manifest, scope) => this.askConsent(appId, manifest, scope),
     });
+    this.cleanups.push(this.grants.onChange(() => void this.broker.setPref(GRANTS_PREF, JSON.stringify(this.grants.toJSON())).catch(() => undefined)));
+    this.grantsMirror = new GrantsMirror(this.server.grantsServer(), log);
+    this.cleanups.push(this.grants.onChange(() => this.scheduleGrantsMirror()));
     this.handshake = new HandshakeGuard({
       router: this.router,
       createChannel: () => {
@@ -130,6 +262,7 @@ export class Shell {
       router: this.router,
       logger: log,
     });
+    this.cleanups.push(this.watchUpdatedApps());
     const onMessage = (e: MessageEvent) => {
       this.handshake.onWindowMessage({ source: e.source, data: e.data, origin: e.origin });
     };
@@ -147,14 +280,77 @@ export class Shell {
     return matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
   }
 
+  /** Start-up timing (R3 S2, I-9): ms since the page started, shown in Diagnostics and logged. */
+  readonly bootTiming: Writable<{ snapshotMs: number | null; readyMs: number | null; paintedMs: number | null; phases: Record<string, number> }> = writable({ snapshotMs: null, readyMs: null, paintedMs: null, phases: {} });
+  /** True once signed in with the server configured and sync started (boot or first sign-in). Today waits for it to go live. */
+  readonly live: Writable<boolean> = writable(false);
+
+  /** R3 S2: paint Today from the snapshot before boot finishes. False when there is none for today. */
+  async paintSnapshot(): Promise<boolean> {
+    try {
+      const s = readSnapshot(await this.broker.getSecret(SECRET_SNAPSHOT), new Date());
+      if (!s) return false;
+      this.today.paint(s);
+      this.bootTiming.update((t) => ({ ...t, snapshotMs: Math.round(performance.now()) }));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** The first frame of Today (snapshot or live), for the timing in Diagnostics. */
+  markPainted(): void {
+    const t = this.bootTiming.get();
+    if (t.paintedMs !== null) return;
+    this.bootTiming.set({ ...t, paintedMs: Math.round(performance.now()) });
+  }
+
   async boot(): Promise<'setup' | 'home'> {
-    const [url, safe, theme] = await Promise.all([this.broker.getPref('serverUrl'), this.broker.getPref('safeMode'), this.broker.getPref('theme')]);
+    const phases: Record<string, number> = {};
+    const mark = (k: string) => (phases[k] = Math.round(performance.now()));
+    try {
+      const v = await this.bootSteps(mark);
+      const t = { ...this.bootTiming.get(), readyMs: Math.round(performance.now()), phases };
+      this.bootTiming.set(t);
+      log.info('shell.boot', { result: v, readyMs: t.readyMs, snapshotMs: t.snapshotMs, ...phases });
+      if (v === 'home') this.live.set(true);
+      return v;
+    } catch (err) {
+      this.live.set(false);
+      throw err;
+    }
+  }
+
+  private async bootSteps(mark: (k: string) => void): Promise<'setup' | 'home'> {
+    const [url, safe, theme, grants, quiet, reach] = await Promise.all([this.broker.getPref('serverUrl'), this.broker.getPref('safeMode'), this.broker.getPref('theme'), this.broker.getPref(GRANTS_PREF), this.broker.getPref(QUIET_PREF), this.broker.getPref(PREF_REACH)]);
+    try {
+      this.reachReminder.set(validReach(reach ? JSON.parse(reach) : null));
+    } catch {
+      this.reachReminder.set(DEFAULT_REACH);
+    }
+    try {
+      this.quietHours.set(validQuietHours(quiet ? (JSON.parse(quiet) as Partial<QuietHours>) : null));
+    } catch {
+      this.quietHours.set(DEFAULT_QUIET_HOURS);
+    }
+    try {
+      if (grants) this.grants.load(JSON.parse(grants));
+    } catch {
+      log.warn('grants.load_failed', {});
+    }
+    // Refreshes sys.capabilities().device.health; failures just leave it false.
+    void this.broker.health.status().catch(() => undefined);
     this.state.update((s) => ({ ...s, safeMode: safe === '1', theme: theme === 'light' || theme === 'dark' ? theme : 'system' }));
+    mark('prefs');
     for (const b of await loadBuiltinBundles(log)) {
+      this.builtins.set(b.manifest.id, b);
       this.bundles.set(b.manifest.id, b);
       this.lifecycle.register(b);
     }
+    // Updates pulled earlier run from the local database, so they work offline (ADR-009).
+    for (const b of await this.updater.installed().catch(() => [])) this.installBundle(serverRef(b));
     this.lifecycle.setSafeMode(safe === '1');
+    mark('bundles');
     if (!url) return 'setup';
     try {
       this.server.configure(url);
@@ -162,12 +358,17 @@ export class Shell {
       return 'setup';
     }
     this.state.update((s) => ({ ...s, serverUrl: this.server.url }));
+    // R3 S2: the stored identity is enough to start (offline too); the server confirms it after.
     const user = await this.server.restore();
     const deviceId = await this.server.deviceId();
+    mark('signIn');
     if (!user || !deviceId) return 'setup';
     this.state.update((s) => ({ ...s, user, deviceId }));
     void this.refreshReachability();
     void this.server.heartbeat(deviceId);
+    void this.server.refreshAuth().then((r) => {
+      if (r === 'expired') this.sessionExpired();
+    });
     this.startSync();
     return 'home';
   }
@@ -188,6 +389,7 @@ export class Shell {
     this.state.update((s) => ({ ...s, user, deviceId, serverUrl: this.server.url }));
     void this.refreshReachability();
     this.startSync();
+    this.live.set(true);
   }
 
   private syncStarted = false;
@@ -207,10 +409,25 @@ export class Shell {
       else this.sync.setOnline(false);
     }).then((off) => this.cleanups.push(off));
     void this.broker.onResume(() => void this.onResume()).then((off) => this.cleanups.push(off));
+    // ADR-015 #7: a tap opens the app on its deep link; an action goes to the app if it is running.
+    void this.broker
+      .onNotificationAction((e) => {
+        log.info('notify.opened', { appId: e.appId, action: e.action === 'tap' ? 'tap' : 'action' });
+        if (e.appId === 'shell') return void this.onShellNotification(e.id, e.action, e.deepLink);
+        if (!this.bundles.has(e.appId)) return;
+        if (e.action !== 'tap' && this.router.emit(e.appId, 'notify.action', { id: e.id, action: e.action })) return;
+        // R3 S4: the app was not running. Open it, and hand the action over once it is active.
+        if (e.action !== 'tap') this.actionQueue.set(e.appId, [...(this.actionQueue.get(e.appId) ?? []), { id: e.id, action: e.action }].slice(-5));
+        this.onNotificationOpen(e.appId, routeOfLink(e.deepLink));
+      })
+      .then((off) => this.cleanups.push(off));
+    const updates = setInterval(() => void this.checkForUpdates(), Shell.UPDATE_INTERVAL_MS);
+    this.cleanups.push(() => clearInterval(updates));
     void this.onResume();
   }
 
   async onResume(): Promise<void> {
+    void this.checkIncomingShare();
     const r = await this.refreshReachability();
     if (r.state !== 'online') return;
     const schema = await this.server.schemaVersion();
@@ -218,6 +435,94 @@ export class Shell {
     await this.sync.catchUpAll();
     await this.subscribeRealtime();
     this.sync.schedule(0);
+    void this.sync.maybeIntegrityCheck();
+    void this.mirrorGrants();
+    if (Date.now() - this.lastUpdateCheck >= Shell.UPDATE_INTERVAL_MS) void this.checkForUpdates();
+  }
+
+  // --- subapp updates (ADR-009) ---
+
+  /** Pull newer subapp bundles from the server. Safe to call any time; one check runs at a time. */
+  checkForUpdates(): Promise<CheckResult[]> {
+    // One check at a time, including the install and the toast: a resume check and a tap on
+    // "Check for updates" used to overlap, share the updater's results and each toast them.
+    this.updateCheck ??= this.runUpdateCheck().finally(() => (this.updateCheck = null));
+    return this.updateCheck;
+  }
+
+  private updateCheck: Promise<CheckResult[]> | null = null;
+
+  private async runUpdateCheck(): Promise<CheckResult[]> {
+    this.lastUpdateCheck = Date.now();
+    let results: CheckResult[];
+    try {
+      results = await this.updater.check();
+    } catch (err) {
+      log.warn('bundles.check_failed', { error: (err as Error).message });
+      throw err;
+    }
+    for (const r of results) {
+      if (r.outcome !== 'installed') continue;
+      const b = await this.updater.current(r.appId);
+      if (b) this.installBundle(serverRef(b));
+      showToast(`${this.bundles.get(r.appId)?.manifest.name ?? r.appId} updated to ${r.version}.`);
+    }
+    return results;
+  }
+
+  /** Swap in a bundle now if its app isn't running, otherwise when it next stops. */
+  private installBundle(ref: BundleRef): void {
+    const st = this.lifecycle.get(ref.manifest.id)?.state;
+    if (st === 'active' || st === 'suspended' || st === 'starting') {
+      this.pendingBundles.set(ref.manifest.id, ref);
+      return;
+    }
+    this.pendingBundles.delete(ref.manifest.id);
+    this.bundles.set(ref.manifest.id, ref);
+    this.lifecycle.register(ref);
+  }
+
+  /** Crash and start events feed the updater's rollback rule; stopped apps pick up pending updates. */
+  private watchUpdatedApps(): () => void {
+    const prev = new Map<string, string>();
+    return this.lifecycle.subscribe((all) => {
+      for (const s of all) {
+        const before = prev.get(s.appId);
+        prev.set(s.appId, s.state);
+        if (before === s.state) continue;
+        // A share the owner sent to this app is delivered once the app is up (SA-2026-004 S4).
+        const actions = this.actionQueue.get(s.appId);
+        if (actions && s.state === 'active') {
+          this.actionQueue.delete(s.appId);
+          for (const a of actions) this.router.emit(s.appId, 'notify.action', a);
+          log.info('notify.action_delivered', { appId: s.appId, count: actions.length });
+        }
+        const share = this.shareQueue.get(s.appId);
+        if (share && s.state === 'active' && this.router.emit(s.appId, 'share.received', share)) {
+          this.shareQueue.delete(s.appId);
+          log.info('share.delivered', { appId: s.appId, files: share.files.length, text: Boolean(share.text) });
+        }
+        const fromServer = this.bundles.get(s.appId)?.source === 'server';
+        if (fromServer && before === 'starting' && (s.state === 'active' || s.state === 'suspended')) void this.updater.onStarted(s.appId);
+        if (fromServer && s.state === 'crashed') void this.onUpdatedAppCrashed(s.appId);
+        if (s.state !== 'active' && s.state !== 'suspended') this.backRouting.clear(s.appId);
+        const pending = this.pendingBundles.get(s.appId);
+        if (pending && (s.state === 'installed' || s.state === 'crashed')) this.installBundle(pending);
+      }
+    });
+  }
+
+  private async onUpdatedAppCrashed(appId: string): Promise<void> {
+    const r = await this.updater.onCrashed(appId);
+    if (!r.rolledBack) return;
+    const back = await this.updater.current(appId);
+    const ref = back ? serverRef(back) : this.builtins.get(appId);
+    this.pendingBundles.delete(appId);
+    if (ref) {
+      this.bundles.set(appId, ref);
+      this.lifecycle.register(ref);
+    }
+    showToast(`${ref?.manifest.name ?? appId} ${r.from} kept crashing, so it was rolled back to ${r.to ?? 'the built-in version'}.`, 'error', 8000);
   }
 
   private async subscribeRealtime(): Promise<void> {
@@ -233,17 +538,22 @@ export class Shell {
 
   /** 401/403 during sync: try a silent refresh, otherwise ask the owner to sign in (spec §Failure handling). */
   private async recoverAuth(): Promise<void> {
-    const user = await this.server.restore();
-    if (user) {
-      this.sync.resumeAfterAuth();
-      return;
-    }
+    const r = await this.server.refreshAuth();
+    if (r === 'ok') return this.sync.resumeAfterAuth();
+    if (r === 'expired') this.sessionExpired();
+  }
+
+  /** The server rejected the stored session: keep local data, ask to sign in, forget the snapshot. */
+  private sessionExpired(): void {
+    void this.broker.removeSecret(SECRET_SNAPSHOT).catch(() => undefined);
     showToast('Your session expired. Sign in again to resume sync.', 'error', 8000);
   }
 
   async signOut(): Promise<void> {
     this.lifecycle.destroyAll();
+    await this.broker.removeSecret(SECRET_SNAPSHOT).catch(() => undefined);
     await this.server.signOut();
+    this.live.set(false);
     this.state.update((s) => ({ ...s, user: null }));
   }
 
@@ -261,14 +571,322 @@ export class Shell {
     log.info('shell.safe_mode', { on });
   }
 
+  /** Settings → Notifications → "Send a test notification" (asks for the Android permission in context). */
+  /**
+   * Settings → Send a test notification. Sent as a nudge through the same quiet-hours rule apps get
+   * (ADR-015 #3), so it is audible and also tests quiet hours: inside them it is held until they end.
+   * (It used the silent `status` channel before, which showed quietly and ignored quiet hours.)
+   */
+  async testLocalNotification(now: Date = new Date()): Promise<{ shown: boolean; heldUntil: Date | null }> {
+    if (!(await this.broker.notify.ensurePermission())) return { shown: false, heldUntil: null };
+    const { at, held } = deliveryTime('nudges', now, this.quietHours.get());
+    await this.broker.notify.schedule({ nid: 1, appId: 'shell', id: 'test', channel: 'nudges', title: 'Supra: Test notification', body: 'Notifications from Supra work.', at, deepLink: null, actions: [] });
+    log.info('notify.test_local', { held });
+    return { shown: true, heldUntil: held ? at : null };
+  }
+
+  async notifySubscription(): Promise<{ topic: string; url: string | null; configured: boolean } | null> {
+    const deviceId = this.state.get().deviceId;
+    if (!deviceId) return null;
+    return this.server.notifySubscription(deviceId);
+  }
+
+  sendTestPush(): Promise<{ devices: number; sent: number; error?: string; limited?: boolean }> {
+    return this.server.sendTestPush();
+  }
+
+  /** Settings → Notifications → Daily reach-out reminder. Asks Android's permission when turned on. */
+  async setReachReminder(r: ReachSetting): Promise<boolean> {
+    const v = validReach(r);
+    if (v.on && !(await this.broker.notify.ensurePermission())) return false;
+    this.reachReminder.set(v);
+    await this.broker.setPref(PREF_REACH, JSON.stringify(v));
+    this.reachKey = '';
+    await this.aimReachReminder();
+    log.info('notify.reach_setting', { on: v.on });
+    return true;
+  }
+
+  /** Keeps the one pending reach-out reminder aimed at whoever has waited longest (called when Today loads). */
+  async aimReachReminder(now: Date = new Date()): Promise<void> {
+    const n = reachNudge(reachPiles(this.today.items.get(), now), this.reachReminder.get(), now, this.quietHours.get());
+    const key = n ? `${n.personId}@${n.at.getTime()}` : 'none';
+    if (key === this.reachKey) return;
+    const had = this.reachKey !== '' && this.reachKey !== 'none';
+    this.reachKey = key;
+    const nid = nativeId('shell', REACH_ID);
+    try {
+      if (n) await this.broker.notify.schedule({ nid, appId: 'shell', id: REACH_ID, channel: 'nudges', title: n.title, body: n.body, at: n.at, deepLink: n.deepLink, actions: n.actions });
+      else if (had || !this.reachReminder.get().on) await this.broker.notify.cancel(nid);
+    } catch (err) {
+      log.warn('notify.reach_failed', { error: (err as Error).message.slice(0, 120) });
+    }
+  }
+
+  /** A shell notification was tapped or one of its actions chosen. */
+  private async onShellNotification(id: string, action: string, deepLink: string | null): Promise<void> {
+    if (id !== REACH_ID) return;
+    const personId = reachPersonOf(deepLink);
+    if (!personId) return;
+    const item = this.today.items.get().find((i) => i.person === personId && i.title.startsWith('Reach out to '));
+    const name = item ? item.title.replace(/^Reach out to /, '') : 'this contact';
+    if (action === 'logged') {
+      try {
+        await this.logTouch(personId, 'Message', '');
+        showToast(`Touch with ${name} logged.`);
+        this.reachKey = '';
+        await this.aimReachReminder();
+      } catch (err) {
+        showToast((err as Error).message || 'Could not log the touch.', 'error');
+      }
+      return;
+    }
+    // Tap or "Message": the contact sheet, ready to message and log.
+    this.contactSheet.set({ personId, name, status: 'From your reach-out reminder' });
+  }
+
+  async setQuietHours(q: QuietHours): Promise<void> {
+    const v = validQuietHours(q);
+    this.quietHours.set(v);
+    await this.broker.setPref(QUIET_PREF, JSON.stringify(v));
+  }
+
   async setTheme(theme: ShellState['theme']): Promise<void> {
     await this.broker.setPref('theme', theme);
     this.state.update((s) => ({ ...s, theme }));
   }
 
+  // --- consent and permissions (spec §Permissions; M4 subset with ADR-010) ---
+
+  private askConsent(appId: string, manifest: Manifest, scope: string): Promise<void> {
+    const key = `${appId}\u0000${scope}`;
+    const existing = this.consentPending.get(key);
+    if (existing) return existing;
+    const p = new Promise<void>((resolve) => {
+      this.consentQueue.push({ req: { appId, appName: manifest.name, scope }, resolve });
+      if (!this.consent.get()) this.consent.set(this.consentQueue[0]?.req ?? null);
+    }).finally(() => this.consentPending.delete(key));
+    this.consentPending.set(key, p);
+    return p;
+  }
+
+  /** Called by the consent sheet. Decision is stored before the waiting call is re-checked. */
+  decideConsent(decision: Decision | 'dismiss'): void {
+    const head = this.consentQueue.shift();
+    if (!head) return;
+    if (decision !== 'dismiss') this.grants.set(head.req.appId, head.req.scope, decision);
+    log.info('consent.decided', { appId: head.req.appId, scope: head.req.scope, decision });
+    head.resolve();
+    this.consent.set(this.consentQueue[0]?.req ?? null);
+  }
+
+  /** The app went away while its sheet was queued: answer "not now" (no decision recorded). */
+  private dismissConsent(appId: string): void {
+    const keep: typeof this.consentQueue = [];
+    for (const q of this.consentQueue) {
+      if (q.req.appId === appId) q.resolve();
+      else keep.push(q);
+    }
+    this.consentQueue = keep;
+    if (this.consent.get()?.appId === appId) this.consent.set(keep[0]?.req ?? null);
+  }
+
+  /** Android "Share to Supra": hold it until the owner picks an app (SA-2026-004 S4). */
+  async checkIncomingShare(): Promise<void> {
+    const item = cleanShare(await this.broker.takeSharedContent());
+    if (!item) return;
+    log.info('share.received', { files: item.files.length, text: Boolean(item.text) });
+    this.pendingShare.set(item);
+  }
+
+  /** Apps that declare share.receive for everything in this share (deprecated test apps excluded). */
+  shareTargetsFor(item: SharedItem) {
+    return shareTargets(
+      [...this.bundles.values()].map((b) => b.manifest).filter((m) => isLauncherApp(m.id) && this.lifecycle.get(m.id)?.state !== 'disabled'),
+      item,
+    );
+  }
+
+  /** The owner chose an app: queue the share for it; it is delivered when the app is active. */
+  sendShareTo(appId: string): void {
+    const item = this.pendingShare.get();
+    if (!item) return;
+    this.pendingShare.set(null);
+    this.shareQueue.set(appId, item);
+    if (this.lifecycle.get(appId)?.state === 'active' && this.router.emit(appId, 'share.received', item)) this.shareQueue.delete(appId);
+  }
+
+  dismissShare(): void {
+    this.pendingShare.set(null);
+  }
+
+  /** Mirror remembered decisions to the server shortly after they change (and on resume). */
+  private scheduleGrantsMirror(delayMs = 1000): void {
+    if (this.grantsTimer) clearTimeout(this.grantsTimer);
+    this.grantsTimer = setTimeout(() => {
+      this.grantsTimer = null;
+      void this.mirrorGrants();
+    }, delayMs);
+  }
+
+  async mirrorGrants(): Promise<void> {
+    const deviceId = this.state.get().deviceId;
+    if (!deviceId || !this.server.user || this.state.get().reachability.state !== 'online') return;
+    await this.grantsMirror.sync(deviceId, () => this.grants.entries());
+  }
+
+  /** Phone apps from the allowlist that are installed here (Apps tab). Empty in the browser build. */
+  async phoneApps(): Promise<ExternalApp[]> {
+    const out: ExternalApp[] = [];
+    for (const a of EXTERNAL_APPS) {
+      const t = parseLaunchTarget(a.id);
+      try {
+        if (t && t.kind === 'package' && (await this.broker.canLaunch(t))) out.push(a);
+      } catch {
+        // Not visible or not installed.
+      }
+    }
+    return out;
+  }
+
+  /** The owner taps a phone app on the Apps tab (no consent needed: the owner asked directly). */
+  async openPhoneApp(id: string): Promise<boolean> {
+    const t = parseLaunchTarget(id);
+    if (!t || t.kind !== 'package') return false;
+    const ok = await this.broker.launch(t);
+    log.info('launcher.opened', { appId: 'shell', kind: 'package', target: t.app.id, launched: ok });
+    return ok;
+  }
+
+  private quickAddPeopleCache: { at: number; list: Person[] } | null = null;
+
+  /**
+   * Names quick add can link ("call Ava"): core_people from the server, kept in memory for 10
+   * minutes and never stored. Offline, the people already on Today's reach-outs.
+   */
+  async quickAddPeople(): Promise<Person[]> {
+    const c = this.quickAddPeopleCache;
+    if (c && Date.now() - c.at < 10 * 60_000) return c.list;
+    try {
+      if (this.state.get().reachability.state !== 'online') throw new Error('offline');
+      const rs = await this.server.listSince('core_people', null);
+      const list = rs
+        .filter((r) => !r.deleted && typeof r.displayName === 'string')
+        .map((r) => ({ id: r.id, displayName: String(r.displayName), emails: (Array.isArray(r.emails) ? (r.emails as { address?: unknown }[]) : []).map((e) => String(e?.address ?? '').toLowerCase()).filter(Boolean) }));
+      this.quickAddPeopleCache = { at: Date.now(), list };
+      return list;
+    } catch {
+      return this.today.items
+        .get()
+        .filter((i) => i.person && i.title.startsWith('Reach out to '))
+        .map((i) => ({ id: i.person!, displayName: i.title.slice('Reach out to '.length) }));
+    }
+  }
+
+  /** Today's contact sheet: the core_people twin (local mirror first, then the server). */
+  async person(id: string): Promise<CorePerson | null> {
+    const local = await this.sync.data.get('core_people', id).catch(() => null);
+    if (local && !local.deleted) return local as unknown as CorePerson;
+    if (this.state.get().reachability.state !== 'online') return null;
+    try {
+      const r = await this.server.getRecord('core_people', id);
+      return r && !r.deleted ? (r as unknown as CorePerson) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * ADR-012 #3: log a touch from Today. It goes straight to the server route (the shell has no write
+   * access to Contacts' collections), then Today refreshes so the person leaves People to reach.
+   * The opId is made once per tap by the caller, so a retry of the same tap is never logged twice.
+   */
+  async logTouch(personId: string, kind: TouchKind, note: string, opId: string = crypto.randomUUID()): Promise<void> {
+    if (this.state.get().reachability.state !== 'online') await this.refreshReachability();
+    if (this.state.get().reachability.state !== 'online') throw new Error('Logging a touch needs your server. Try again when you are connected.');
+    try {
+      await this.server.logTouch({ opId, person: personId, kind, note: note.trim().slice(0, 2000), day: ymd(new Date()) });
+    } catch (err) {
+      const status = (err as { status?: number }).status ?? 0;
+      if (status === 0) {
+        void this.refreshReachability();
+        throw new Error('Logging a touch needs your server. Try again when you are connected.', { cause: err });
+      }
+      if (status === 429) throw new Error('Too many touches logged this hour. Try again later.', { cause: err });
+      if (status === 404) throw new Error('This contact is no longer in Contacts.', { cause: err });
+      throw err;
+    }
+    log.info('today.touch_logged', { kind });
+    await this.sync.refresh('core_agenda').catch(() => []);
+    await this.today.reload();
+  }
+
+  /** ADR-012 #4: open a hand-off link (sms:, tel:, mailto:, https://wa.me...). Logs the scheme only, never the address. */
+  async handOff(url: string): Promise<boolean> {
+    const t = parseLaunchTarget(url);
+    if (!t || t.kind !== 'url') return false;
+    const ok = await this.broker.launch(t).catch(() => false);
+    log.info('launcher.opened', { appId: 'shell', kind: 'url', scheme: t.scheme, launched: ok });
+    return ok;
+  }
+
+  /**
+   * The swipe-to-resolve tick; silent in the browser and when haptics fail. Medium, not light: the
+   * plugin's light impact is a 50 ms pulse at low amplitude, which the Pixel did not render (D10).
+   */
+  tick(): void {
+    void this.broker.haptics('medium').catch(() => undefined);
+  }
+
+  /** Permissions centre → Reset all for this app: forget every decision and end its session. */
+  resetAllGrants(appId: string): void {
+    for (const g of this.grants.entries()) if (g.appId === appId) this.grants.delete(g.appId, g.scope);
+    log.info('consent.reset_all', { appId });
+    const st = this.lifecycle.get(appId)?.state;
+    if (st === 'active' || st === 'suspended') {
+      this.lifecycle.close(appId, 'permission_revoked');
+      this.onAppClosed(appId);
+    }
+  }
+
+  /** Settings → Permissions: forget a decision and end the app's session so it takes effect now. */
+  resetGrant(appId: string, scope: string): void {
+    this.grants.delete(appId, scope);
+    log.info('consent.reset', { appId, scope });
+    if (this.lifecycle.get(appId)?.state === 'active' || this.lifecycle.get(appId)?.state === 'suspended') {
+      this.lifecycle.close(appId, 'permission_revoked');
+      this.onAppClosed(appId);
+    }
+  }
+
+  /**
+   * Point an app at a route before it opens (cold start reads it from `app.getContext`), and tell an
+   * already-running app to go there (`app.navigate` event). Returns whether a running app was told.
+   */
+  setRoute(appId: string, route: string): void {
+    this.routes.set(appId, route);
+  }
+
+
+  /**
+   * Android Back while `appId` is in front: if it asked for Back, send it `app.back` and return true
+   * (it goes back one of its own screens); otherwise return false and the shell closes it (SA-U4).
+   */
+  backToApp(appId: string): boolean {
+    return this.backRouting.route(appId, this.lifecycle.get(appId)?.state, (a, t, p) => this.router.emit(a, t, p));
+  }
+
+  navigateRunning(appId: string, route: string): boolean {
+    return this.router.emit(appId, 'app.navigate', { route });
+  }
+
   statuses(fn: (s: readonly AppStatus[]) => void): () => void {
     return this.lifecycle.subscribe(fn);
   }
+}
+
+function serverRef(b: InstalledBundle): BundleRef {
+  return { manifest: b.manifest, source: 'server', base: `/installed/${b.manifest.id}/${b.manifest.version}/`, loadHtml: b.loadHtml };
 }
 
 export function syncStatus(r: Reachability): SyncStatus {

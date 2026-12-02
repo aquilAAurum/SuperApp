@@ -3,7 +3,7 @@ import { newRecordId } from '../core/ids.ts';
 import { writable, type Writable } from '../ui/store.ts';
 import { DataService } from './data.ts';
 import type { KvBackend } from './kv.ts';
-import { resolveRow, type Resolution } from './resolve.ts';
+import { editRow, resolveRow, type Resolution } from './resolve.ts';
 import { SyncStore, type OutboxRow, type SyncRecord } from './store.ts';
 import { SyncWorker, type SendResult } from './worker.ts';
 
@@ -12,7 +12,26 @@ export interface SyncServer {
   sendOp(row: OutboxRow, deviceId: string | null): Promise<SendResult>;
   listSince(collection: string, since: string | null): Promise<SyncRecord[]>;
   getRecord(collection: string, id: string): Promise<SyncRecord | null>;
+  /** id + version of every record (daily integrity check). Optional: falls back to a full listSince. */
+  listVersions?(collection: string): Promise<{ id: string; version: number }[]>;
+  /** Full records for a set of ids (integrity repairs). Optional: falls back to getRecord per id. */
+  getMany?(collection: string, ids: string[]): Promise<SyncRecord[]>;
 }
+
+export interface IntegrityReport {
+  at: string;
+  collections: number;
+  checked: number;
+  /** Records refetched because the server had a newer or missing-locally version. */
+  refetched: number;
+  /** Records removed locally because the server no longer has them (purged after 14 days). */
+  removed: number;
+  /** Collections that could not be checked (offline or an error). */
+  failed: string[];
+}
+
+/** Spec §Integrity: compare versions with the server once a day. */
+export const INTEGRITY_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
 export type SyncLabel = 'Synced' | 'Pending' | 'Offline' | 'Error';
 
@@ -107,7 +126,19 @@ export class SyncEngine {
     for (const [id, s] of this.subs) if (s.appId === appId) this.subs.delete(id);
   }
 
+  private watchers = new Map<string, Set<(ids: string[]) => void>>();
+
+  /** Shell screens (Today, Week) listen to collection changes the way apps do through data.changed. */
+  watch(collection: string, fn: (ids: string[]) => void): () => void {
+    let set = this.watchers.get(collection);
+    if (!set) this.watchers.set(collection, (set = new Set()));
+    set.add(fn);
+    void this.track(collection);
+    return () => set.delete(fn);
+  }
+
   private notify(collection: string, ids: string[]): void {
+    for (const fn of this.watchers.get(collection) ?? []) fn(ids);
     const seen = new Set<string>();
     for (const s of this.subs.values()) {
       if (s.collection !== collection || seen.has(s.appId)) continue;
@@ -165,8 +196,30 @@ export class SyncEngine {
     if (!tracked.includes(collection)) await this.store.setMeta('tracked', [...tracked, collection]);
   }
 
+  private refreshing = new Map<string, Promise<string[]>>();
+  private refreshedAt = new Map<string, number>();
+
+  /**
+   * Catch-up for one collection. One at a time per collection: a call while one is in flight joins
+   * it (a subapp paging a large collection used to start a full download per page). With
+   * `maxAgeMs`, a catch-up that finished that recently is reused instead of repeated (reads
+   * trigger catch-ups; realtime covers changes in between). Resume and subscribe pass no maxAge.
+   */
+  refresh(collection: string, opts: { maxAgeMs?: number } = {}): Promise<string[]> {
+    const inflight = this.refreshing.get(collection);
+    if (inflight) return inflight;
+    const at = this.refreshedAt.get(collection);
+    if (opts.maxAgeMs !== undefined && at !== undefined && this.now() - at < opts.maxAgeMs) return Promise.resolve([]);
+    const p = this.runRefresh(collection).finally(() => {
+      this.refreshing.delete(collection);
+      this.refreshedAt.set(collection, this.now());
+    });
+    this.refreshing.set(collection, p);
+    return p;
+  }
+
   /** Catch-up query for one collection (`updated > lastSyncAt`), merged into the mirror. */
-  async refresh(collection: string): Promise<string[]> {
+  private async runRefresh(collection: string): Promise<string[]> {
     await this.track(collection);
     if (!this.online) return [];
     try {
@@ -206,6 +259,85 @@ export class SyncEngine {
     this.deps.logger.info('sync.resolved', { action, collection: r.collection });
     this.notify(r.collection, r.ids);
     this.schedule(0);
+  }
+
+  /** Needs attention → Edit: replace my change with an edited one, then send it again. */
+  async editAndRetry(seq: number, payload: Record<string, unknown>): Promise<void> {
+    const r = await editRow(this.store, seq, payload, { newOpId: () => crypto.randomUUID() });
+    this.deps.logger.info('sync.resolved', { action: 'edit', collection: r.collection });
+    this.notify(r.collection, r.ids);
+    this.schedule(0);
+  }
+
+  // --- daily integrity check (spec §Integrity) ---
+
+  private integrityRunning: Promise<IntegrityReport> | null = null;
+
+  /** The last report, if any (Sync centre). */
+  lastIntegrity(): Promise<IntegrityReport | undefined> {
+    return this.store.getMeta<IntegrityReport>('integrity:last');
+  }
+
+  /** Runs the check when the last one is older than a day (called on resume). */
+  async maybeIntegrityCheck(): Promise<IntegrityReport | null> {
+    const last = await this.lastIntegrity();
+    if (last && this.now() - Date.parse(last.at) < INTEGRITY_INTERVAL_MS) return null;
+    return this.integrityCheck();
+  }
+
+  /**
+   * Compares local record versions with the server for every collection this device uses, and
+   * repairs drift: newer or missing records are refetched, records the server no longer has are
+   * removed. Records with unsent local changes are left alone (their outbox rows decide). One run at
+   * a time; never throws.
+   */
+  integrityCheck(): Promise<IntegrityReport> {
+    if (!this.integrityRunning) this.integrityRunning = this.runIntegrity().finally(() => (this.integrityRunning = null));
+    return this.integrityRunning;
+  }
+
+  private async runIntegrity(): Promise<IntegrityReport> {
+    const collections = (await this.store.getMeta<string[]>('tracked')) ?? [];
+    const report: IntegrityReport = { at: new Date(this.now()).toISOString(), collections: collections.length, checked: 0, refetched: 0, removed: 0, failed: [] };
+    for (const collection of collections) {
+      if (!this.online) {
+        report.failed.push(collection);
+        continue;
+      }
+      try {
+        const server = this.deps.server.listVersions
+          ? await this.deps.server.listVersions(collection)
+          : (await this.deps.server.listSince(collection, null)).map((r) => ({ id: r.id, version: Number(r.version ?? 0) }));
+        const remote = new Map(server.map((r) => [r.id, r.version]));
+        const local = await this.store.listEntries(collection);
+        const localById = new Map(local.map((e) => [e.record.id, e]));
+        report.checked += Math.max(server.length, local.length);
+        const stale = server.filter((r) => {
+          const e = localById.get(r.id);
+          return !e || (e.pending === 0 && e.confirmedVersion < r.version);
+        }).map((r) => r.id);
+        const gone = local.filter((e) => e.pending === 0 && e.confirmedVersion > 0 && !remote.has(e.record.id)).map((e) => ({ collection, id: e.record.id }));
+        if (stale.length) {
+          const records = this.deps.server.getMany
+            ? await this.deps.server.getMany(collection, stale)
+            : (await Promise.all(stale.map((id) => this.deps.server.getRecord(collection, id)))).filter((r): r is SyncRecord => r !== null);
+          const changed = await this.data.applyServerRecords(collection, records);
+          report.refetched += changed.length;
+          if (changed.length) this.notify(collection, changed);
+        }
+        if (gone.length) {
+          await this.store.commit({ removeEntries: gone });
+          report.removed += gone.length;
+          this.notify(collection, gone.map((g) => g.id));
+        }
+      } catch (err) {
+        report.failed.push(collection);
+        this.deps.logger.warn('sync.integrity_failed', { collection, error: (err as Error).message });
+      }
+    }
+    await this.store.setMeta('integrity:last', report);
+    this.deps.logger.info('sync.integrity_checked', { collections: report.collections, checked: report.checked, refetched: report.refetched, removed: report.removed, failed: report.failed.length });
+    return report;
   }
 
   async refreshStatus(): Promise<SyncStatus> {

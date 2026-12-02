@@ -6,6 +6,7 @@
  * Change this file first, then the SDK, then the shell handler (spec implementation note 1).
  */
 import { parseTopic } from './topics.ts';
+import { HEALTH_READ_METRICS, HEALTH_WRITE_TYPES, MEAL_TYPES } from './health.ts';
 
 export type JsonSchema = Record<string, unknown>;
 
@@ -28,6 +29,37 @@ const RECORD_ID = str(15, { pattern: '^[a-z0-9]{15}$' });
 const TOPIC = str(128, { pattern: '^[a-z][a-z0-9]*\\.[a-z][a-z0-9_]*\\.[a-z][a-z0-9_]*$' });
 const DEVICE = str(15, { pattern: '^([a-z0-9]{15}|\\*)$' });
 const JSON_OBJECT: JsonSchema = { type: 'object' };
+
+// ISO 8601 instant with an explicit offset, e.g. 2026-11-28T07:30:00Z or 2026-11-28T07:30:00.000-05:00.
+const INSTANT = str(40, { pattern: '^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(:\\d{2}(\\.\\d{1,3})?)?(Z|[+-]\\d{2}:\\d{2})$' });
+const CLIENT_ID = str(64, { pattern: '^[A-Za-z0-9_-]+$' });
+const NUM = (max: number): JsonSchema => ({ type: 'number', minimum: 0, maximum: max });
+const READ_METRICS: JsonSchema = { type: 'array', items: { enum: [...HEALTH_READ_METRICS] }, minItems: 1, maxItems: HEALTH_READ_METRICS.length, uniqueItems: true };
+const WRITE_TYPES: JsonSchema = { type: 'array', items: { enum: [...HEALTH_WRITE_TYPES] }, maxItems: HEALTH_WRITE_TYPES.length, uniqueItems: true };
+const HEALTH_RECORD: JsonSchema = {
+  oneOf: [
+    obj(
+      {
+        type: { const: 'nutrition' },
+        clientId: CLIENT_ID,
+        start: INSTANT,
+        end: INSTANT,
+        name: str(100),
+        mealType: { enum: [...MEAL_TYPES] },
+        energyKcal: NUM(20_000),
+        proteinG: NUM(2000),
+        carbsG: NUM(2000),
+        fatG: NUM(2000),
+        fiberG: NUM(1000),
+        sugarG: NUM(2000),
+        sodiumMg: NUM(100_000),
+      },
+      ['type', 'clientId', 'start', 'end', 'energyKcal'],
+    ),
+    obj({ type: { const: 'weight' }, clientId: CLIENT_ID, time: INSTANT, kg: { type: 'number', minimum: 1, maximum: 1000 } }, ['type', 'clientId', 'time', 'kg']),
+    obj({ type: { const: 'hydration' }, clientId: CLIENT_ID, start: INSTANT, end: INSTANT, liters: NUM(100) }, ['type', 'clientId', 'start', 'end', 'liters']),
+  ],
+};
 
 const none = (): string[] => [];
 const fixed = (...scopes: string[]) => (): string[] => scopes;
@@ -59,6 +91,9 @@ export const METHODS = {
   'app.setTitle': { params: obj({ title: str(80) }, ['title']), scopes: none, since: 'M2' },
   'app.close': { params: obj(), scopes: none, since: 'M2' },
   'app.getContext': { params: obj(), scopes: none, since: 'M2' },
+  // API 1.2: an app with its own screens asks for Android Back while it has somewhere to go back to;
+  // the shell then sends it an `app.back` event instead of closing it (SA-U4 still holds at its root).
+  'app.handleBack': { params: obj({ enabled: { type: 'boolean' } }, ['enabled']), scopes: none, since: 'M4' },
 
   // sys: capability discovery and logging, no scope
   'sys.capabilities': { params: obj(), scopes: none, since: 'M2' },
@@ -114,9 +149,32 @@ export const METHODS = {
   'files.pick': { params: obj({ accept: { type: 'array', items: str(64), maxItems: 10 }, multiple: { type: 'boolean' } }), scopes: fixed('files.read'), since: 'M4' },
   'files.upload': { params: obj({ name: str(200), mime: str(100), dataBase64: { type: 'string', maxLength: 20_000_000 }, tags: { type: 'array', items: str(64) } }, ['name', 'mime', 'dataBase64']), scopes: fixed('files.write'), since: 'M4' },
   'files.getUrl': { params: obj({ id: RECORD_ID }, ['id']), scopes: fixed('files.read'), since: 'M4' },
+  // API 1.4: the file's bytes, for showing an uploaded image inside the sandbox (img-src allows data:/blob: only).
+  'files.get': { params: obj({ id: RECORD_ID }, ['id']), scopes: fixed('files.read'), since: 'M4' },
 
   // notify (M4)
-  'notify.post': { params: obj({ title: str(120), body: str(1000), deepLink: str(512, { pattern: '^superapp://' }) }, ['title']), scopes: fixed('notify.post'), since: 'M4' },
+  // API 1.3 (ADR-015): channel, id (a repost with the same id replaces), up to 2 actions, scheduled `at`.
+  // The `alerts` channel also needs the `notify.alerts` scope (its own consent).
+  'notify.post': {
+    params: obj(
+      {
+        title: str(120),
+        body: str(1000),
+        deepLink: str(512, { pattern: '^superapp://' }),
+        channel: { enum: ['alerts', 'nudges', 'briefs', 'status'] },
+        id: str(64, { pattern: '^[A-Za-z0-9_-]{1,64}$' }),
+        at: str(40, { pattern: '^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}' }),
+        actions: {
+          type: 'array',
+          maxItems: 2,
+          items: obj({ id: str(32, { pattern: '^[a-z][a-z0-9_]{0,31}$' }), label: str(24) }, ['id', 'label']),
+        },
+      },
+      ['title'],
+    ),
+    scopes: (p: Record<string, unknown>) => (p.channel === 'alerts' ? ['notify.post', 'notify.alerts'] : ['notify.post']),
+    since: 'M4',
+  },
   'notify.cancel': { params: obj({ id: str(64) }, ['id']), scopes: fixed('notify.post'), since: 'M4' },
   'notify.badge': { params: obj({ count: { type: 'integer', minimum: 0, maximum: 9999 } }, ['count']), scopes: fixed('notify.post'), since: 'M4' },
 
@@ -127,6 +185,31 @@ export const METHODS = {
   'device.location': { params: obj({ highAccuracy: { type: 'boolean' } }), scopes: fixed('device.location'), since: 'M4' },
   'device.contacts.list': { params: obj({ query: str(100) }), scopes: fixed('device.contacts.read'), since: 'M4' },
   'device.haptics': { params: obj({ style: { enum: ['light', 'medium', 'heavy'] } }), scopes: fixed('device.haptics'), since: 'M4' },
+
+  // device.health: Health Connect (ADR-010). status needs the scope declared but no consent (it shows
+  // what the shell holds, so an app can offer "Connect"); request shows Health Connect's own dialog;
+  // read/write never show a dialog and report what is missing instead.
+  'device.health.status': { params: obj(), scopes: none, since: 'M4' },
+  'device.health.request': {
+    params: obj({ read: { ...READ_METRICS, minItems: 0 }, write: WRITE_TYPES }),
+    scopes: (p) => (Array.isArray(p.write) && p.write.length > 0 ? ['device.health.read', 'device.health.write'] : ['device.health.read']),
+    since: 'M4',
+  },
+  'device.health.read': {
+    params: obj({ metrics: READ_METRICS, start: INSTANT, end: INSTANT, bucket: { enum: ['day', 'none'] } }, ['metrics', 'start', 'end']),
+    scopes: fixed('device.health.read'),
+    since: 'M4',
+  },
+  'device.health.write': {
+    params: obj({ records: { type: 'array', items: HEALTH_RECORD, minItems: 1, maxItems: 100 } }, ['records']),
+    scopes: fixed('device.health.write'),
+    since: 'M4',
+  },
+  'device.health.delete': {
+    params: obj({ type: { enum: [...HEALTH_WRITE_TYPES] }, clientIds: { type: 'array', items: CLIENT_ID, minItems: 1, maxItems: 100 } }, ['type', 'clientIds']),
+    scopes: fixed('device.health.write'),
+    since: 'M4',
+  },
 
   // integrations (M6)
   'ha.states': { params: obj({ entityIds: { type: 'array', items: str(128), maxItems: 200 } }), scopes: fixed('home.read'), since: 'M6' },

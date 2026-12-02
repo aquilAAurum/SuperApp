@@ -4,6 +4,7 @@
   import { syncStatus } from '../shell.ts';
   import type { OutboxRow } from '../sync/store.ts';
   import type { Resolution } from '../sync/resolve.ts';
+  import type { IntegrityReport } from '../sync/engine.ts';
   import { showToast } from './store.ts';
 
   const { shell, onBack }: { shell: Shell; onBack: () => void } = $props();
@@ -15,8 +16,14 @@
   // svelte-ignore state_referenced_locally
   const shellState = shell.state;
   let now = $state(Date.now());
+  let integrity = $state<IntegrityReport | undefined>(undefined);
+  let checking = $state(false);
+  /** Needs attention → Edit: the row being edited and its field values as text. */
+  let editing = $state<number | null>(null);
+  let draft = $state<Record<string, string | boolean>>({});
 
   onMount(() => {
+    void shell.sync.lastIntegrity().then((r) => (integrity = r));
     void shell.sync.refreshStatus();
     void shell.refreshReachability();
     const t = setInterval(() => (now = Date.now()), 5_000);
@@ -36,6 +43,47 @@
     await shell.sync.resolve(r.seq, action);
     showToast(action === 'retry' || action === 'recreate' ? 'Queued again.' : 'Local change discarded.');
   }
+
+  // Only plain fields are editable in place; nested values stay as they are.
+  const editable = (r: OutboxRow) => Object.entries(r.payload).filter(([, v]) => v === null || ['string', 'number', 'boolean'].includes(typeof v));
+  const canEdit = (r: OutboxRow) => r.op !== 'delete' && r.conflictKind !== 'deleted_on_server' && editable(r).length > 0;
+
+  function startEdit(r: OutboxRow) {
+    editing = r.seq;
+    draft = Object.fromEntries(editable(r).map(([k, v]) => [k, typeof v === 'boolean' ? v : v === null ? '' : String(v)]));
+  }
+
+  async function saveEdit(e: SubmitEvent, r: OutboxRow) {
+    e.preventDefault();
+    const patch: Record<string, unknown> = {};
+    for (const [k, v] of editable(r)) {
+      const d = draft[k];
+      patch[k] = typeof v === 'number' ? (d === '' ? null : Number(d)) : typeof v === 'boolean' ? Boolean(d) : d === '' && v === null ? null : d;
+      if (typeof v === 'number' && d !== '' && !Number.isFinite(Number(d))) {
+        showToast(`${k} must be a number.`, 'error');
+        return;
+      }
+    }
+    try {
+      await shell.sync.editAndRetry(r.seq, patch);
+      editing = null;
+      showToast('Edited change queued again.');
+    } catch (err) {
+      showToast((err as Error).message, 'error');
+    }
+  }
+
+  async function checkIntegrity() {
+    checking = true;
+    try {
+      integrity = await shell.sync.integrityCheck();
+      showToast(integrity.refetched || integrity.removed ? `Repaired ${integrity.refetched + integrity.removed} record(s).` : 'Everything matches the server.');
+    } finally {
+      checking = false;
+    }
+  }
+
+  const unreachable = $derived($shellState.reachability.state !== 'online');
 
   async function syncNow() {
     await shell.refreshReachability();
@@ -58,6 +106,9 @@
     <dt>Oldest item</dt><dd>{age($status.oldestCreatedAt)}</dd>
   </dl>
   <p class="muted">{$status.detail}</p>
+  {#if unreachable}
+    <p class="hint" data-testid="tailscale-hint">Can't reach the server. If it is on Tailscale, open the Tailscale app and check it is connected: airplane mode and some battery savers switch it off. Changes stay safe on this phone until then.</p>
+  {/if}
   <button type="button" onclick={syncNow}>Sync now</button>
 </section>
 
@@ -91,11 +142,42 @@
               <button type="button" onclick={() => act(r, 'retry')}>Retry</button>
               <button type="button" onclick={() => act(r, 'discard')}>Discard</button>
             {/if}
+            {#if canEdit(r) && editing !== r.seq}
+              <button type="button" onclick={() => startEdit(r)} data-testid={`edit-${r.recordId}`}>Edit</button>
+            {/if}
           </div>
+          {#if editing === r.seq}
+            <form class="edit" onsubmit={(e) => saveEdit(e, r)} aria-label={`Edit change to ${r.collection}/${r.recordId}`}>
+              {#each editable(r) as [k, v] (k)}
+                {#if typeof v === 'boolean'}
+                  <label class="check"><input type="checkbox" bind:checked={draft[k] as boolean} /> {k}</label>
+                {:else}
+                  <label for={`edit-${r.seq}-${k}`}>{k}</label>
+                  <input id={`edit-${r.seq}-${k}`} inputmode={typeof v === 'number' ? 'decimal' : undefined} bind:value={draft[k] as string} />
+                {/if}
+              {/each}
+              <div class="row">
+                <button type="submit" class="primary">Save and send</button>
+                <button type="button" onclick={() => (editing = null)}>Cancel</button>
+              </div>
+            </form>
+          {/if}
         </li>
       {/each}
     </ul>
   {/if}
+</section>
+
+<section class="section" aria-labelledby="int-h">
+  <h2 id="int-h">Integrity check</h2>
+  <p class="muted" data-testid="integrity-last">
+    {#if integrity}
+      Last checked {age(integrity.at)} ago: {integrity.checked} record(s) in {integrity.collections} collection(s){integrity.refetched || integrity.removed ? `, ${integrity.refetched} refetched, ${integrity.removed} removed` : ', all matched'}{integrity.failed.length ? `; ${integrity.failed.length} collection(s) could not be checked` : ''}.
+    {:else}
+      Not run yet. It runs once a day when Supra opens with the server reachable.
+    {/if}
+  </p>
+  <button type="button" onclick={checkIntegrity} disabled={checking || unreachable} data-testid="integrity-run">{checking ? 'Checking…' : 'Check now'}</button>
 </section>
 
 <section class="section" aria-labelledby="q-h">
@@ -119,7 +201,7 @@
     gap: var(--space-2);
     height: var(--header-height);
     padding: 0 var(--space-2);
-    background: var(--color-surface);
+    background: var(--color-bg);
     border-bottom: 1px solid var(--color-border);
   }
   h1 {
@@ -181,5 +263,37 @@
     background: var(--color-surface-raised);
     padding: var(--space-2);
     border-radius: var(--radius-sm);
+  }
+  .hint {
+    margin: var(--space-2) 0;
+    padding: var(--space-3);
+    border-radius: var(--radius-md);
+    color: var(--color-warning);
+    background: color-mix(in srgb, var(--color-warning) var(--badge-fill), transparent);
+    border: 1px solid color-mix(in srgb, var(--color-warning) var(--badge-border), transparent);
+  }
+  .edit {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    margin-top: var(--space-3);
+    padding: var(--space-3);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-md);
+  }
+  .edit label {
+    font-size: var(--font-size-sm);
+    font-weight: var(--weight-semibold);
+    color: var(--color-text-muted);
+  }
+  .edit .check {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    color: var(--color-text);
+  }
+  .edit .check input {
+    width: 20px;
+    min-height: 20px;
   }
 </style>

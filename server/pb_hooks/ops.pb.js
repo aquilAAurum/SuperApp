@@ -49,6 +49,8 @@ routerAdd(
       // Validation failures are answered as 400 inside applyOp. Anything thrown here (database busy,
       // I/O) rolled the transaction back and is transient: 500 lets the outbox retry with backoff.
       $app.logger().error("sa.ops.failed", "collection", String(op.collection || ""), "error", String(err));
+      // Also to stdout (CORE-14 JSON line), so service and CI logs show the cause.
+      console.log(JSON.stringify({ level: "error", msg: "sa.ops.failed", collection: String(op.collection || ""), op: String(op.op || ""), error: String(err).slice(0, 300) }));
       return e.json(500, { code: "SERVER_ERROR", message: "The server could not apply this change. It will be retried." });
     }
     return e.json(res.status, res.body);
@@ -56,19 +58,20 @@ routerAdd(
   $apis.requireAuth("users"),
 );
 
-// Retention (spec): processed_ops kept 30 days; soft-deleted records hard-deleted after 30 days.
+// Retention: processed_ops kept 30 days (spec); soft-deleted records hard-deleted after 14 days
+// (ADR-005; restorable with op "restore" until then).
 cronAdd("sa_retention", "17 3 * * *", () => {
   const { isSyncedCollection } = require(`${__hooks}/lib/pb-store.js`);
-  const cutoff = new Date(Date.now() - 30 * 24 * 3600 * 1000).toISOString().replace("T", " ");
-  const purge = (name, filter) => {
+  const ago = (days) => new Date(Date.now() - days * 24 * 3600 * 1000).toISOString().replace("T", " ");
+  const purge = (name, filter, cutoff) => {
     for (;;) {
       const batch = $app.findRecordsByFilter(name, filter, "", 200, 0, { cutoff: cutoff });
       if (batch.length === 0) return;
       for (const r of batch) $app.delete(r);
     }
   };
-  purge("processed_ops", "created < {:cutoff}");
+  purge("processed_ops", "created < {:cutoff}", ago(30));
   for (const c of $app.findAllCollections("base")) {
-    if (isSyncedCollection(c)) purge(c.name, "deleted = true && updated < {:cutoff}");
+    if (isSyncedCollection(c)) purge(c.name, "deleted = true && updated < {:cutoff}", ago(14));
   }
 });

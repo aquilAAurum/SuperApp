@@ -1,0 +1,1019 @@
+// Supra Contacts subapp (SA-2026-007, P2): Today (reach-out queue + dates), People (search), contact
+// cards with edit and touch logging, and the network graph (Supra---Contacts viewer). Reads and
+// writes only contacts_* through @superapp/sdk; everything works offline from the shell's mirror.
+// DOM is built with createElement/textContent only (HB-SEC-04).
+import { connect, BridgeError } from '@superapp/sdk';
+import { watchAll, type LoadState, type Watch } from './data.ts';
+import {
+  COLLECTIONS,
+  TOUCH_KINDS,
+  buildModel,
+  dueList,
+  graphData,
+  cardView,
+  emptyRaw,
+  reachTargets,
+  launchUrl,
+  identityFor,
+  parseNewRoute,
+  entityWithEmail,
+  newContactWrites,
+  type NewContactPrefill,
+  openerApp,
+  fromReminder,
+  TOUCH_FOR,
+  type ReachTarget,
+  type Identity,
+  CADENCE_PRESETS,
+  cadenceLabel,
+  localToday,
+  nextScheduled,
+  search,
+  sharedBackground,
+  departmentOf,
+  withDepartment,
+  seniorityOf,
+  vaultAttributes,
+  consolidatedLinks,
+  subtitle,
+  touchWrites,
+  upcomingDates,
+  validatePersonEdit,
+  type Entity,
+  type Health,
+  type Model,
+  type PersonEdit,
+  type Raw,
+  type CardSection,
+  type ReachOut,
+} from './model.ts';
+import viewerCss from './viewer/graph-viewer.css?raw';
+import './viewer/graph-viewer.js';
+
+const sa = connect({ appId: 'contacts' });
+
+type Child = Node | string | null | undefined | false;
+function h<K extends keyof HTMLElementTagNameMap>(tag: K, props: Record<string, unknown> | null = null, ...kids: Child[]): HTMLElementTagNameMap[K] {
+  const el = document.createElement(tag);
+  if (props) {
+    for (const [k, v] of Object.entries(props)) {
+      if (v === undefined || v === null || v === false) continue;
+      if (k === 'class') el.className = String(v);
+      else if (k === 'text') el.textContent = String(v);
+      else if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2), v as EventListener);
+      else if (k in el && !k.startsWith('aria-') && !k.startsWith('data-')) (el as unknown as Record<string, unknown>)[k] = v;
+      else el.setAttribute(k, String(v));
+    }
+  }
+  for (const c of kids) if (c !== null && c !== undefined && c !== false) el.append(c);
+  return el;
+}
+const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+
+// ------------------------------------------------------------------ state
+type CardMode = 'edit' | 'log' | 'departments';
+type View = { name: 'today' } | { name: 'people' } | { name: 'settings' } | { name: 'new'; prefill: NewContactPrefill } | { name: 'card'; id: string; mode?: CardMode };
+/** Touch kind to preselect in the log form (set after launching a call, message or email). */
+let logKind: string | null = null;
+let model: Model | null = null;
+let view: View = { name: 'today' };
+const history: View[] = [];
+let query = '';
+let kindFilter: 'person' | 'organization' | 'other' | 'all' = 'person';
+let loadState: LoadState = { phase: 'loading', done: 0, total: 0 };
+let watch: Watch | null = null;
+/** Last records from the mirror: local writes are applied here at once so the card updates instantly. */
+let lastRaw: Raw | null = null;
+let backWanted = false;
+
+function toast(text: string, kind: 'ok' | 'error' = 'ok'): void {
+  const t = $('toast');
+  t.textContent = text;
+  t.dataset.kind = kind;
+  t.hidden = false;
+  clearTimeout((toast as unknown as { timer?: number }).timer);
+  (toast as unknown as { timer?: number }).timer = window.setTimeout(() => (t.hidden = true), 4000);
+}
+
+function go(next: View, push = true): void {
+  if (push && !(view.name === next.name && view.name !== 'card')) history.push(view);
+  view = next;
+  render(true);
+}
+function back(): void {
+  view = history.pop() ?? { name: 'today' };
+  render(true);
+}
+
+/*
+ * Deep links from Supra's Today screen (`superapp://contacts/person/<id>` → route `/person/<id>`):
+ * open that person's card. The id may be the person record's id or its entity id. A route that
+ * arrives before the vault has loaded waits until it can be resolved.
+ */
+let pendingRoute: string | null = null;
+function entityForRoute(route: string): string | null {
+  const m = /^\/person\/([A-Za-z0-9_-]{1,40})$/.exec(route);
+  if (!m || !model) return null;
+  const id = m[1]!;
+  if (model.entities.has(id)) return id;
+  for (const p of model.personByEntity.values()) if (p.id === id) return p.entity;
+  return null;
+}
+function openRoute(route: string): boolean {
+  // 0.4.3: `/new?name=…&email=…` from Supra's calendar event sheet; an existing email opens that card.
+  const prefill = parseNewRoute(route);
+  if (prefill && model) {
+    history.length = 0;
+    history.push({ name: 'today' });
+    const existing = entityWithEmail(model, prefill.email);
+    view = existing ? { name: 'card', id: existing } : { name: 'new', prefill };
+    render(true);
+    if (existing) toast(`${model.entities.get(existing)?.title ?? 'This person'} is already in Contacts.`);
+    return true;
+  }
+  const id = entityForRoute(route);
+  if (!id) return false;
+  history.length = 0;
+  history.push({ name: 'today' });
+  view = { name: 'card', id };
+  render(true);
+  return true;
+}
+
+// ------------------------------------------------------------------ pieces
+const HEALTH: Record<Health, { icon: string; label: (r: ReachOut) => string }> = {
+  overdue: { icon: '●', label: (r) => `Overdue ${-r.days!}d` },
+  due: { icon: '●', label: () => 'Due today' },
+  soon: { icon: '◐', label: (r) => `Due in ${r.days}d` },
+  ok: { icon: '○', label: (r) => `Due ${r.due}` },
+  none: { icon: '–', label: () => 'No schedule' },
+};
+const healthChip = (r: ReachOut) => h('span', { class: `c-health c-${r.health}`, 'data-health': r.health }, h('span', { 'aria-hidden': 'true', text: HEALTH[r.health].icon }), ` ${HEALTH[r.health].label(r)}`);
+
+function cardButton(e: Entity, sub: string, extra?: Node | null): HTMLLIElement {
+  return h(
+    'li',
+    null,
+    h('button', { type: 'button', class: 'c-row', 'data-entity': e.id, onclick: () => go({ name: 'card', id: e.id }) }, h('span', { class: 'c-row-title', text: e.title }), sub ? h('span', { class: 'c-row-sub', text: sub }) : null, extra ?? null),
+  );
+}
+
+function heading(text: string): HTMLHeadingElement {
+  return h('h2', { id: 'view-heading', tabindex: '-1', text });
+}
+
+function banner(m: Model): HTMLElement | null {
+  if (m.cutover || m.entities.size === 0) return null;
+  return h('p', { class: 'c-banner', role: 'note', 'data-testid': 'precutover' }, 'The vault has not been cut over yet. The next push from the vault replaces edits made here (runbook: Supra---Contacts docs/runbook-migration.md).');
+}
+
+// ------------------------------------------------------------------ screens
+function renderToday(m: Model): Node[] {
+  const due = dueList(m);
+  const overdue = due.filter((r) => r.health === 'overdue').length;
+  const out: Node[] = [heading('Today')];
+  const b = banner(m);
+  if (b) out.push(b);
+  if (loadState.phase === 'error' && m.entities.size === 0) {
+    out.push(
+      h('p', { class: 'c-error', role: 'alert', 'data-testid': 'load-error', text: `Couldn't load your contacts from this phone (${loadState.message}).` }),
+      h('button', { type: 'button', class: 'c-primary', onclick: () => watch?.reloadAll() }, 'Retry'),
+    );
+    return out;
+  }
+  if (loadState.phase === 'loading' && m.entities.size === 0) {
+    const n = loadState.total ? ` (${loadState.done} of ${loadState.total})` : '';
+    out.push(h('p', { class: 'c-empty', role: 'status', 'data-testid': 'loading', text: `Loading your contacts${n}…` }));
+    return out;
+  }
+  if (m.entities.size === 0) {
+    out.push(
+      h('p', { class: 'c-empty', 'data-testid': 'empty-import', text: 'No contacts on this phone yet.' }),
+      h('p', { class: 'c-sub', text: 'Right after a vault push, the first download from your server can take a few minutes; this screen fills in by itself. Keep Supra open, and check the sync status on the launcher.' }),
+    );
+    return out;
+  }
+  out.push(h('p', { class: 'c-summary', 'data-testid': 'today-summary', text: `${due.length} due this week (${overdue} overdue)` }));
+  if (due.length === 0) {
+    const n = nextScheduled(m);
+    out.push(h('p', { class: 'c-empty', text: n ? `Nobody is due. Next: ${n.person.display_name} on ${n.due}.` : 'Nobody is due. Set a cadence on a card to start a schedule.' }));
+  } else {
+    out.push(
+      h(
+        'ul',
+        { class: 'c-list', 'data-testid': 'due-list' },
+        ...due.map((r) => cardButton(r.entity, [r.org, r.lastTouch ? `last touch ${r.lastTouch}` : 'never touched'].filter(Boolean).join(' · '), healthChip(r))),
+      ),
+    );
+  }
+  const dates = upcomingDates(m, 30);
+  out.push(h('h3', { text: 'Dates (next 30 days)' }));
+  if (dates.length === 0) out.push(h('p', { class: 'c-empty', text: 'No birthdays or anniversaries in the next 30 days.' }));
+  else
+    out.push(
+      h(
+        'ul',
+        { class: 'c-list', 'data-testid': 'dates-list' },
+        ...dates.map((d) => {
+          const e = m.entities.get(d.entityId)!;
+          const when = d.days === 0 ? 'today' : d.days === 1 ? 'tomorrow' : `in ${d.days}d (${d.on})`;
+          return cardButton(e, `${d.label}${d.years ? ` (${d.years})` : ''} · ${when}`);
+        }),
+      ),
+    );
+  return out;
+}
+
+function renderPeople(m: Model, focusSearch: boolean): Node[] {
+  const KINDS: Record<typeof kindFilter, string[] | undefined> = { person: ['person'], organization: ['organization'], other: ['role', 'project', 'event', 'group', 'note'], all: undefined };
+  const kinds = KINDS[kindFilter];
+  const input = h('input', { id: 'search', type: 'search', value: query, placeholder: 'Name, org, title, email…', autocomplete: 'off', 'aria-describedby': 'result-count' });
+  const results = h('div', { 'data-testid': 'search-results' });
+  const count = h('p', { id: 'result-count', class: 'c-summary', 'aria-live': 'polite' });
+  const letters = h('nav', { class: 'c-letters', 'aria-label': 'Jump to letter', 'data-testid': 'letters' });
+  const letterOf = (t: string) => {
+    const c = t.normalize('NFKD').replace(/[̀-ͯ]/g, '').charAt(0).toUpperCase();
+    return /[A-Z]/.test(c) ? c : '#';
+  };
+  const fill = () => {
+    const t0 = performance.now();
+    // No cap: browsing shows everyone (with an A–Z bar); a search shows every match, best first.
+    const hits = search(m, query, { kinds, limit: Number.MAX_SAFE_INTEGER });
+    if (query.trim()) {
+      results.replaceChildren(h('ul', { class: 'c-list' }, ...hits.map((x) => cardButton(x.entity, x.subtitle))));
+      letters.replaceChildren();
+      letters.hidden = true;
+    } else {
+      const groups = new Map<string, typeof hits>();
+      for (const x of hits) {
+        const l = letterOf(x.entity.title);
+        groups.set(l, [...(groups.get(l) ?? []), x]);
+      }
+      const order = [...groups.keys()].sort((a, b) => (a === '#' ? 1 : b === '#' ? -1 : a.localeCompare(b)));
+      results.replaceChildren(
+        ...order.flatMap((l) => [
+          h('h3', { class: 'c-letter', id: `letter-${l}`, tabindex: '-1', text: l }),
+          h('ul', { class: 'c-list' }, ...groups.get(l)!.map((x) => cardButton(x.entity, x.subtitle))),
+        ]),
+      );
+      letters.replaceChildren(
+        ...order.map((l) =>
+          h('button', { type: 'button', class: 'c-letter-btn', 'aria-label': `Jump to ${l === '#' ? 'other' : l}`, onclick: () => {
+            const target = document.getElementById(`letter-${l}`);
+            target?.scrollIntoView({ block: 'start' });
+            target?.focus({ preventScroll: true });
+          } }, l),
+        ),
+      );
+      letters.hidden = order.length < 2;
+    }
+    count.textContent = hits.length ? `${hits.length} ${hits.length === 1 ? 'result' : 'results'}` : query ? `No one matches “${query}”.` : 'Nothing here yet.';
+    count.dataset.ms = String(Math.round(performance.now() - t0));
+  };
+  input.addEventListener('input', () => {
+    query = input.value;
+    fill();
+  });
+  const n = (k: typeof kindFilter) => {
+    const ks = KINDS[k];
+    let c = 0;
+    for (const e of m.entities.values()) if (!ks || ks.includes(e.kind)) c++;
+    return c;
+  };
+  const seg = (k: typeof kindFilter, label: string) =>
+    h('button', { type: 'button', class: 'c-seg-btn', 'aria-pressed': String(kindFilter === k), onclick: () => ((kindFilter = k), render(false)) }, h('span', { text: label }), h('span', { class: 'c-seg-n', text: String(n(k)) }));
+  fill();
+  if (focusSearch) queueMicrotask(() => input.focus());
+  return [
+    heading('People'),
+    h('div', { class: 'c-people-top' },
+      h('label', { for: 'search', class: 'c-label c-sr', text: 'Search' }),
+      input,
+      h('div', { class: 'c-seg', role: 'group', 'aria-label': 'Show' }, seg('person', 'People'), seg('organization', 'Orgs'), seg('other', 'Projects & more'), seg('all', 'All')),
+      letters,
+    ),
+    count,
+    results,
+  ];
+}
+
+function dl(rows: [string, string | null | undefined][], testid?: string): HTMLElement | null {
+  const items = rows.filter(([, v]) => v);
+  if (!items.length) return null;
+  return h('dl', { class: 'c-dl', 'data-testid': testid }, ...items.flatMap(([k, v]) => [h('dt', { text: k }), h('dd', { text: v! })]));
+}
+
+function renderCard(m: Model, id: string, mode?: CardMode): Node[] {
+  const e = m.entities.get(id);
+  const backBtn = h('button', { type: 'button', class: 'c-back', onclick: back }, '← Back');
+  if (!e) return [backBtn, heading('Not found'), h('p', { class: 'c-empty', text: 'This record is no longer in Contacts.' })];
+  const p = m.personByEntity.get(id);
+  const o = m.orgByEntity.get(id);
+  const n = m.nodeByEntity.get(id);
+  const r = m.reach.get(id);
+  const out: Node[] = [backBtn, heading(e.title)];
+  const level = e.kind === 'person' ? seniorityOf(e) : null;
+  if (level) out.push(h('span', { class: 'c-badge', 'data-testid': 'seniority', text: level }));
+  const sub = subtitle(m, e);
+  if (sub) out.push(h('p', { class: 'c-sub', text: sub }));
+  const cv = cardView(m, id);
+  if (cv.knownFrom.length && e.kind !== 'role') {
+    out.push(
+      h(
+        'p',
+        { class: 'c-fyi', 'data-testid': 'known-from' },
+        'Known from: ',
+        ...cv.knownFrom.flatMap((k, i) => [i ? ', ' : null, h('button', { type: 'button', class: 'c-link', onclick: () => go({ name: 'card', id: k.entity.id }) }, k.entity.title), k.when ? ` (${k.when})` : null]),
+      ),
+    );
+  }
+  if (r) out.push(h('p', { class: 'c-health-line', 'data-testid': 'card-health' }, healthChip(r), r.lastTouch ? ` · last touch ${r.lastTouch}` : ' · never touched'));
+
+  const isPerson = e.kind === 'person';
+  if (!mode) out.push(...reachBar(m, id));
+  if (isPerson && !mode) {
+    out.push(
+      h(
+        'div',
+        { class: 'c-actions' },
+        h('button', { type: 'button', class: 'c-primary', onclick: () => go({ name: 'card', id, mode: 'log' }, false) }, 'Log a touch'),
+        p ? h('button', { type: 'button', onclick: () => go({ name: 'card', id, mode: 'edit' }, false) }, 'Edit') : null,
+      ),
+    );
+  }
+  if (isPerson && !mode) out.push(cadenceControl(m, id));
+  if (isPerson && mode === 'log') out.push(logForm(m, id));
+  if (p && mode === 'edit') out.push(editForm(m, id));
+  if (e.kind === 'organization' && mode === 'departments') out.push(departmentsForm(m, id));
+
+  const points = (m.points.get(id) ?? []).slice().sort((a, b) => Number(!!b.is_primary) - Number(!!a.is_primary));
+  if (points.length) {
+    out.push(h('h3', { text: 'Reach' }));
+    out.push(
+      h(
+        'dl',
+        { class: 'c-dl', 'data-testid': 'card-points' },
+        ...points.flatMap((c) => [
+          h('dt', { text: [c.channel.replace(/_/g, ' '), c.label, c.is_primary ? 'primary' : null].filter(Boolean).join(' · ') }),
+          h('dd', { class: c.is_valid === false ? 'c-invalid' : undefined }, h('span', { class: 'c-select', text: c.value_norm || c.value }), c.is_valid === false ? ' (check this)' : null),
+        ]),
+      ),
+    );
+  } else if (p) out.push(h('p', { class: 'c-empty', text: 'No email or phone yet.' }));
+
+  const details = dl(
+    p
+      ? [
+          ['Location', p.location],
+          ['Preferred channel', p.preferred_channel],
+          ['Cadence', p.cadence_days ? `${cadenceLabel(p.cadence_days)} (every ${p.cadence_days} days)` : null],
+          ['Next touch', p.next_touch],
+          ['Met', [p.met_on, p.how_met].filter(Boolean).join(' · ')],
+          ['Seniority', e.seniority],
+          ['Relationship', e.relationship],
+          ['Status', e.status],
+        ]
+      : o
+        ? [
+            ['Industry', o.industry],
+            ['HQ', o.hq_location],
+            ['Website', o.website],
+            ['Domain', o.domain],
+            ['Relationship', o.relationship_tier],
+          ]
+        : n
+          ? [
+              ['Type', n.node_type],
+              ['Organization', n.org ? m.entities.get(n.org)?.title : null],
+              ['From', n.start_date],
+              ['To', n.end_date],
+              ['On', n.occurred_on],
+              ['About', n.description],
+            ]
+          : [],
+    'card-details',
+  );
+  out.push(h('h3', { text: 'Details' }), typeControl(m, id));
+  if (details) out.push(details);
+  const extras = vaultAttributes(e);
+  if (extras.length) out.push(h('h3', { text: 'More from the vault' }), dl(extras, 'vault-extras')!);
+
+  out.push(...relationshipSections(m, id, !!p));
+  const listed = m.mentions.filter((x) => x.entity === id || x.parent === id);
+  if (listed.length) out.push(h('h3', { text: `Unlinked names (${listed.length})` }), h('p', { class: 'c-sub', text: listed.map((x) => x.text + (x.section ? ` (${x.section})` : '')).join(', ') }));
+
+  const timeline = m.interactions.get(id) ?? [];
+  if (timeline.length) {
+    out.push(h('h3', { text: 'Timeline' }), h('ul', { class: 'c-timeline', 'data-testid': 'card-timeline' }, ...timeline.slice(0, 50).map((i) => h('li', null, h('strong', { text: i.occurred_on }), ` ${i.kind ?? ''}${i.summary ? `: ${i.summary}` : ''}`))));
+  }
+  if (e.body && e.body.trim()) {
+    const body = e.body.trim();
+    const short = body.length > 1200;
+    const pre = h('div', { class: 'c-notes', text: short ? `${body.slice(0, 1200)}…` : body });
+    out.push(h('h3', { text: 'Notes' }), pre);
+    if (short) {
+      const more = h('button', { type: 'button', class: 'c-link' }, 'Show all');
+      more.addEventListener('click', () => {
+        pre.textContent = body;
+        more.remove();
+      });
+      out.push(more);
+    }
+  }
+  return out;
+}
+
+function field(id: string, label: string, input: HTMLInputElement | HTMLTextAreaElement, error?: string): HTMLElement {
+  input.id = id;
+  if (error) {
+    input.setAttribute('aria-invalid', 'true');
+    input.setAttribute('aria-describedby', `${id}-err`);
+  }
+  return h('div', { class: 'c-field' }, h('label', { for: id, class: 'c-label', text: label }), input, error ? h('p', { id: `${id}-err`, class: 'c-error', text: error }) : null);
+}
+
+function editForm(m: Model, id: string, errors: Partial<Record<keyof PersonEdit, string>> = {}, values?: PersonEdit): HTMLElement {
+  const p = m.personByEntity.get(id)!;
+  const v: PersonEdit = values ?? {
+    job_title: p.job_title ?? '',
+    department: p.department ?? '',
+    location: p.location ?? '',
+    preferred_channel: p.preferred_channel ?? '',
+    cadence_days: p.cadence_days ? String(p.cadence_days) : '',
+    next_touch: p.next_touch ?? '',
+    how_met: p.how_met ?? '',
+  };
+  const inp = (k: keyof PersonEdit, extra: Record<string, unknown> = {}) => h('input', { name: k, value: v[k], autocomplete: 'off', ...extra });
+  const form = h(
+    'form',
+    { class: 'c-form', 'data-testid': 'edit-form', 'aria-label': 'Edit contact' },
+    field('f-job', 'Job title', inp('job_title', { maxLength: 200 }), errors.job_title),
+    field('f-loc', 'Location', inp('location', { maxLength: 200 }), errors.location),
+    field('f-chan', 'Preferred channel', inp('preferred_channel', { maxLength: 50 }), errors.preferred_channel),
+    field('f-cad', 'Reach out every (days)', inp('cadence_days', { inputMode: 'numeric' }), errors.cadence_days),
+    field('f-next', 'Next touch (YYYY-MM-DD)', inp('next_touch', { inputMode: 'numeric', placeholder: 'YYYY-MM-DD' }), errors.next_touch),
+    field('f-met', 'How we met', h('textarea', { name: 'how_met', value: v.how_met, maxLength: 1000, rows: 3 }), errors.how_met),
+    h('div', { class: 'c-actions' }, h('button', { type: 'submit', class: 'c-primary' }, 'Save'), h('button', { type: 'button', onclick: () => go({ name: 'card', id }, false) }, 'Cancel')),
+  );
+  form.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    const fd = new FormData(form);
+    const input = Object.fromEntries((['job_title', 'location', 'preferred_channel', 'cadence_days', 'next_touch', 'how_met'] as const).map((k) => [k, String(fd.get(k) ?? '')])) as unknown as PersonEdit;
+    const res = validatePersonEdit({ ...input, department: p.department ?? '' });
+    if (res.ok) delete res.patch.department; // departments live on the organization now (0.3.0)
+    if (!res.ok) {
+      form.replaceWith(editForm(m, id, res.errors, input));
+      return;
+    }
+    void write(form, () => sa.data.update(COLLECTIONS.people, p.id, res.patch), 'Saved.').then((ok) => {
+      if (!ok) return;
+      applyLocal({ person: { id: p.id, patch: res.patch } });
+      go({ name: 'card', id }, false);
+    });
+  });
+  queueMicrotask(() => (form.querySelector<HTMLElement>('[aria-invalid="true"]') ?? $('f-job'))?.focus());
+  return form;
+}
+
+function logForm(m: Model, id: string): HTMLElement {
+  const p = m.personByEntity.get(id);
+  const name = p?.display_name ?? m.entities.get(id)?.title ?? 'this person';
+  let kind: string = logKind && (TOUCH_KINDS as readonly string[]).includes(logKind) ? logKind : TOUCH_KINDS[0];
+  logKind = null;
+  const group = h('div', { class: 'c-chips', role: 'group', 'aria-label': 'How' });
+  const paint = () => group.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(b.textContent === kind)));
+  for (const k of TOUCH_KINDS) group.append(h('button', { type: 'button', class: 'c-chip', onclick: () => ((kind = k), paint()) }, k));
+  paint();
+  const note = h('textarea', { name: 'summary', rows: 3, maxLength: 5000 });
+  const form = h(
+    'form',
+    { class: 'c-form', 'data-testid': 'log-form', 'aria-label': 'Log a touch' },
+    h('p', { class: 'c-label', text: `Log a touch with ${name} today (${m.today})` }),
+    group,
+    field('f-note', 'Note (optional)', note),
+    h('div', { class: 'c-actions' }, h('button', { type: 'submit', class: 'c-primary' }, 'Save'), h('button', { type: 'button', onclick: () => go({ name: 'card', id }, false) }, 'Cancel')),
+  );
+  form.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    const w = touchWrites(id, p, m.today, kind, note.value);
+    let created: Record<string, unknown> | null = null;
+    void write(form, async () => {
+      created = (await sa.data.create<Record<string, unknown>>(COLLECTIONS.interactions, w.interaction)).record;
+      if (p && w.personPatch) await sa.data.update(COLLECTIONS.people, p.id, w.personPatch);
+    }, 'Touch logged.').then((ok) => {
+      if (!ok) return;
+      applyLocal({ interaction: created ?? { ...w.interaction, id: `local${Date.now()}` }, ...(p && w.personPatch ? { person: { id: p.id, patch: w.personPatch } } : {}) });
+      go({ name: 'card', id }, false);
+    });
+  });
+  queueMicrotask(() => group.querySelector('button')?.focus());
+  return form;
+}
+
+async function write(form: HTMLFormElement, fn: () => Promise<unknown>, ok: string): Promise<boolean> {
+  const submit = form.querySelector<HTMLButtonElement>('button[type="submit"]');
+  if (submit?.disabled) return false; // already saving (double tap)
+  if (submit) {
+    submit.disabled = true;
+    submit.textContent = 'Saving…';
+  }
+  try {
+    await fn();
+    toast(ok);
+    return true;
+  } catch (err) {
+    if (submit) {
+      submit.disabled = false;
+      submit.textContent = 'Save';
+    }
+    const code = err instanceof BridgeError ? err.code : 'UNKNOWN';
+    toast(`Couldn't save (${code}). ${(err as Error).message}`, 'error');
+    void sa.sys.log('warn', 'contacts.write_failed', { code });
+    return false;
+  }
+}
+
+// ------------------------------------------------------------------ graph (full-screen overlay)
+let graph: { destroy(): void } | null = null;
+function openGraph(focusId?: string): void {
+  if (!model) return;
+  const m = model;
+  $('app').hidden = true;
+  const style = h('style', { id: 'graph-css', text: viewerCss });
+  document.head.append(style);
+  const root = $('graph');
+  const closeBtn = h('button', { type: 'button', class: 'btn', id: 'graph-back', onclick: () => closeGraph() }, '← Contacts');
+  root.replaceChildren(
+    h('canvas', { id: 'c', 'aria-label': 'Contact graph. Use search to find a person, organization, role or project.' }),
+    h(
+      'div',
+      { class: 'bar' },
+      closeBtn,
+      h('div', { class: 'search' }, h('input', { id: 'q', type: 'search', placeholder: 'Search', 'aria-label': 'Search the graph', role: 'combobox', 'aria-controls': 'res', 'aria-expanded': 'false', autocomplete: 'off' }), h('ul', { id: 'res', class: 'res', role: 'listbox', 'aria-label': 'Matches' })),
+      h('button', { class: 'btn', id: 'filters', type: 'button', 'aria-expanded': 'false', 'aria-controls': 'drawer' }, 'Filters'),
+      h(
+        'select',
+        { class: 'btn', id: 'color', 'aria-label': 'Colour by' },
+        ...[
+          ['kind', 'Colour: type'],
+          ['community', 'Colour: cluster'],
+          ['reach', 'Colour: reach-out'],
+          ['seniority', 'Colour: seniority'],
+          ['relationship', 'Colour: relationship'],
+        ].map(([v, t]) => h('option', { value: v, text: t })),
+      ),
+      h('button', { class: 'btn', id: 'fit', type: 'button' }, 'Fit'),
+    ),
+    h('aside', { class: 'drawer', id: 'drawer', 'aria-label': 'Filters' }),
+    h('aside', { class: 'panel', id: 'panel', 'aria-live': 'polite' }),
+    h('div', { class: 'legend', id: 'legend' }),
+    h('div', { class: 'stats', id: 'stats' }),
+  );
+  root.hidden = false;
+  const mount = (globalThis as unknown as { mountSupraGraph: (d: unknown, o: { onOpen: (id: string) => void }) => { destroy(): void; select?: (id: string) => void } }).mountSupraGraph;
+  graph = mount(graphData(m), { onOpen: (eid) => (closeGraph(), go({ name: 'card', id: eid })) });
+  if (focusId) (window as unknown as { __supraGraph?: { select(id: string): void } }).__supraGraph?.select(focusId);
+  closeBtn.focus();
+  syncBack();
+}
+function closeGraph(): void {
+  graph?.destroy();
+  graph = null;
+  $('graph').replaceChildren();
+  $('graph').hidden = true;
+  $('graph-css')?.remove();
+  $('app').hidden = false;
+  render(true);
+}
+
+// ------------------------------------------------------------------ render
+// ------------------------------------------------------------------ relationships (v0.2)
+function sectionList(sec: CardSection): Node[] {
+  const out: Node[] = [h('h3', { text: `${sec.label} (${sec.items.length})`, 'data-section': sec.key })];
+  let list = h('ul', { class: 'c-list c-compact' });
+  let group: string | undefined;
+  for (const it of sec.items.slice(0, 200)) {
+    if (it.group !== group) {
+      if (list.childNodes.length) out.push(list);
+      list = h('ul', { class: 'c-list c-compact' });
+      group = it.group;
+      if (group) out.push(h('h4', { class: 'c-group', text: group }));
+    }
+    list.append(cardButton(it.entity, it.sub));
+  }
+  if (list.childNodes.length) out.push(list);
+  return out;
+}
+
+function relationshipSections(m: Model, id: string, isPerson: boolean): Node[] {
+  const cv = cardView(m, id);
+  const out: Node[] = [];
+  const order = isPerson ? ['orgs', 'alma', 'projects', 'events', 'people', 'notes'] : ['people', 'projects', 'orgs', 'events', 'notes'];
+  for (const key of order) {
+    if (key === 'alma') {
+      if (!cv.almaMater.length) continue;
+      out.push(h('h3', { text: 'Alma mater', 'data-section': 'alma' }));
+      for (const a of cv.almaMater) {
+        out.push(h('ul', { class: 'c-list c-compact' }, cardButton(a.school, a.fellows.length ? `${a.fellows.length} other ${a.fellows.length === 1 ? 'person' : 'people'} you know went here` : 'school')));
+        if (a.fellows.length) out.push(h('ul', { class: 'c-list c-compact c-indent', 'aria-label': `Also from ${a.school.title}` }, ...a.fellows.slice(0, 30).map((f) => cardButton(f, subtitle(m, f)))));
+      }
+      continue;
+    }
+    const sec = cv.sections.find((s) => s.key === key);
+    if (sec) out.push(...sectionList(sec));
+    if (key === 'people' && !isPerson && m.entities.get(id)?.kind === 'organization' && !(view.name === 'card' && view.mode)) {
+      out.push(h('div', { class: 'c-actions' }, h('button', { type: 'button', onclick: () => go({ name: 'card', id, mode: 'departments' }, false) }, 'Edit departments')));
+    }
+  }
+  if (isPerson) {
+    const shared = sharedBackground(m, id);
+    if (shared.length) {
+      out.push(
+        h('h3', { text: `Shared background (${shared.length})`, 'data-section': 'shared' }),
+        h(
+          'ul',
+          { class: 'c-list c-compact', 'data-testid': 'shared' },
+          ...shared.map((s) => cardButton(s.entity, s.surprising ? '' : s.reasons.join(' · '), s.surprising ? h('span', { class: 'c-row-sub c-surprise', text: `✦ Surprising: ${s.surprising}` }) : null)),
+        ),
+      );
+    }
+  }
+  return out;
+}
+
+/**
+ * One-tap reach-out cadence. "Off" means never in the queue (no_reach_out, also clears a pending
+ * next touch); a preset turns it back on. A linked name without a contact record gets one on first use.
+ */
+function cadenceControl(m: Model, id: string): HTMLElement {
+  const p = m.personByEntity.get(id);
+  const off = !!p?.no_reach_out;
+  const current = p?.cadence_days ?? 0;
+  const isPreset = CADENCE_PRESETS.some(([d]) => d === current);
+  const group = h('div', { class: 'c-chips', role: 'group', 'aria-label': 'Reach out', 'data-testid': 'cadence' });
+  let busy = false;
+  const save = async (patch: Record<string, unknown>, message: string) => {
+    if (busy) return false;
+    busy = true;
+    group.querySelectorAll('button').forEach((b) => (b.disabled = true));
+    try {
+      if (p) {
+        await sa.data.update(COLLECTIONS.people, p.id, patch);
+        applyLocal({ person: { id: p.id, patch } });
+      } else {
+        const title = m.entities.get(id)?.title ?? 'Unknown';
+        const res = await sa.data.create<Record<string, unknown>>(COLLECTIONS.people, { entity: id, display_name: title.slice(0, 200), ...patch });
+        applyLocal({ newPerson: res.record });
+      }
+      toast(message);
+      render(false);
+      return true;
+    } catch (err) {
+      const code = err instanceof BridgeError ? err.code : 'UNKNOWN';
+      toast(`Couldn't save (${code}). ${(err as Error).message}`, 'error');
+      busy = false;
+      group.querySelectorAll('button').forEach((b) => (b.disabled = false));
+      return false;
+    }
+  };
+  for (const [days, label] of CADENCE_PRESETS) {
+    const pressed = days === 0 ? off : !off && days === current;
+    const patch = days === 0 ? { no_reach_out: true, cadence_days: 0, next_touch: '' } : { no_reach_out: false, cadence_days: days };
+    group.append(h('button', { type: 'button', class: 'c-chip', 'aria-pressed': String(pressed), onclick: () => (pressed ? undefined : void save(patch, days ? `Reach out: ${label}.` : 'Off: not in the reach-out queue.')) }, label));
+  }
+  const custom = !off && current > 0 && !isPreset;
+  group.append(
+    h(
+      'button',
+      // Custom: the days field in Edit. A linked name gets its contact record first.
+      { type: 'button', class: 'c-chip', 'aria-pressed': String(custom), onclick: () => (p ? go({ name: 'card', id, mode: 'edit' }, false) : void save({ no_reach_out: false }, 'Contact record created.').then((ok) => ok && go({ name: 'card', id, mode: 'edit' }, false))) },
+      custom ? `Every ${current} days` : 'Custom…',
+    ),
+  );
+  return h('div', { class: 'c-cadence' }, h('p', { class: 'c-label', id: `cad-${id}`, text: off ? 'Reach out (off)' : 'Reach out' }), group);
+}
+
+/** Type of a record (person, organization, project…), for notes the importer classified wrongly. */
+const KIND_LABEL: [string, string][] = [['person', 'Person'], ['organization', 'Organization'], ['project', 'Project'], ['event', 'Event'], ['group', 'Group'], ['role', 'My role'], ['note', 'Other note']];
+function typeControl(m: Model, id: string): HTMLElement {
+  const e = m.entities.get(id)!;
+  const sel = h('select', { id: `type-${id}`, class: 'c-inline-select', 'data-testid': 'type' }, ...KIND_LABEL.map(([k, l]) => h('option', { value: k, text: l, selected: k === e.kind })));
+  sel.addEventListener('change', () => void changeKind(m, id, sel.value, sel));
+  return h('div', { class: 'c-field' }, h('label', { for: `type-${id}`, class: 'c-label', text: 'Type' }), sel);
+}
+async function changeKind(m: Model, id: string, kind: string, sel: HTMLSelectElement): Promise<void> {
+  const e = m.entities.get(id);
+  if (!e || kind === e.kind) return;
+  sel.disabled = true;
+  try {
+    await sa.data.update(COLLECTIONS.entities, id, { kind });
+    const change: Parameters<typeof applyLocal>[0] = { entity: { id, patch: { kind } } };
+    const person = m.personByEntity.get(id);
+    if (kind === 'person' && !person) change.newPerson = (await sa.data.create<Record<string, unknown>>(COLLECTIONS.people, { entity: id, display_name: e.title.slice(0, 200) })).record;
+    if (kind !== 'person' && person) {
+      await sa.data.delete(COLLECTIONS.people, person.id); // restorable for 14 days (ADR-005)
+      change.deletePerson = person.id;
+    }
+    if (kind === 'organization' && !m.orgByEntity.get(id)) change.newOrg = (await sa.data.create<Record<string, unknown>>(COLLECTIONS.organizations, { entity: id, name: e.title.slice(0, 300) })).record;
+    applyLocal(change);
+    toast(`Now a ${KIND_LABEL.find(([k]) => k === kind)?.[1].toLowerCase() ?? kind}.`);
+    render(false);
+  } catch (err) {
+    const code = err instanceof BridgeError ? err.code : 'UNKNOWN';
+    toast(`Couldn't change the type (${code}). ${(err as Error).message}`, 'error');
+    sel.disabled = false;
+    sel.value = e.kind;
+  }
+}
+
+/** Departments belong to the organization: name them and place its people (0.3.0). */
+function departmentsForm(m: Model, orgId: string): HTMLElement {
+  const org = m.orgByEntity.get(orgId);
+  const names = [...new Set((org?.departments ?? []).map((d) => d.name))].sort();
+  const people = consolidatedLinks(m, orgId).filter((r) => r.entity.kind === 'person' && !r.labels.every((l) => l === 'former' || l === 'mentioned' || l === 'listed' || l === 'alumni'));
+  const NEW = '__new__';
+  const rows = people.map((r) => {
+    const current = departmentOf(m, orgId, r.entity.id) ?? '';
+    const sel = h('select', { class: 'c-inline-select', 'aria-label': `Department of ${r.entity.title}`, 'data-person': r.entity.id },
+      h('option', { value: '', text: 'No department', selected: !current }),
+      ...names.map((n) => h('option', { value: n, text: n, selected: n === current })),
+      h('option', { value: NEW, text: 'New department…' }));
+    const other = h('input', { type: 'text', maxLength: 100, placeholder: 'Department name', 'aria-label': `New department for ${r.entity.title}`, hidden: true });
+    sel.addEventListener('change', () => {
+      other.hidden = sel.value !== NEW;
+      if (!other.hidden) other.focus();
+    });
+    return { r, sel, other, row: h('div', { class: 'c-field' }, h('p', { class: 'c-label', text: r.entity.title }), sel, other) };
+  });
+  const form = h('form', { class: 'c-form', 'data-testid': 'departments-form', 'aria-label': 'Departments' },
+    h('p', { class: 'c-sub', text: people.length ? 'Choose each person’s department here. Departments are kept on this organization.' : 'No current people at this organization yet.' }),
+    ...rows.map((x) => x.row),
+    h('div', { class: 'c-actions' }, h('button', { type: 'submit', class: 'c-primary' }, 'Save'), h('button', { type: 'button', onclick: () => go({ name: 'card', id: orgId }, false) }, 'Cancel')));
+  form.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    let departments = org?.departments ?? [];
+    for (const x of rows) {
+      const name = x.sel.value === NEW ? x.other.value.trim() : x.sel.value;
+      departments = withDepartment(departments, x.r.entity.id, name || null);
+    }
+    void write(form, async () => {
+      if (org) await sa.data.update(COLLECTIONS.organizations, org.id, { departments });
+      else {
+        const res = await sa.data.create<Record<string, unknown>>(COLLECTIONS.organizations, { entity: orgId, name: (m.entities.get(orgId)?.title ?? '').slice(0, 300), departments });
+        applyLocal({ newOrg: res.record });
+      }
+    }, 'Departments saved.').then((ok) => {
+      if (!ok) return;
+      if (org) applyLocal({ org: { id: org.id, patch: { departments } } });
+      go({ name: 'card', id: orgId }, false);
+    });
+  });
+  queueMicrotask(() => form.querySelector<HTMLElement>('select')?.focus());
+  return form;
+}
+
+/** Apply a confirmed local write to the in-memory records now, instead of waiting for the next mirror reload. */
+function applyLocal(change: {
+  interaction?: Record<string, unknown>;
+  person?: { id: string; patch: Record<string, unknown> };
+  newPerson?: Record<string, unknown>;
+  newEntity?: Record<string, unknown>;
+  newPoint?: Record<string, unknown>;
+  deletePerson?: string;
+  entity?: { id: string; patch: Record<string, unknown> };
+  org?: { id: string; patch: Record<string, unknown> };
+  newOrg?: Record<string, unknown>;
+  newIdentity?: Record<string, unknown>;
+  deleteIdentity?: string;
+}): void {
+  if (!lastRaw) return;
+  const raw: Raw = { ...lastRaw };
+  if (change.interaction) raw.interactions = [...raw.interactions, change.interaction as unknown as Raw['interactions'][number]];
+  if (change.newEntity) raw.entities = [...raw.entities, change.newEntity as unknown as Raw['entities'][number]];
+  if (change.newPerson) raw.people = [...raw.people, change.newPerson as unknown as Raw['people'][number]];
+  if (change.newPoint) raw.points = [...raw.points, change.newPoint as unknown as Raw['points'][number]];
+  if (change.newIdentity) raw.identities = [...(raw.identities ?? []), change.newIdentity as unknown as Raw['identities'][number]];
+  if (change.deleteIdentity) raw.identities = (raw.identities ?? []).filter((x) => x.id !== change.deleteIdentity);
+  if (change.deletePerson) raw.people = raw.people.filter((x) => x.id !== change.deletePerson);
+  if (change.entity) raw.entities = raw.entities.map((x) => (x.id === change.entity!.id ? { ...x, ...change.entity!.patch } : x));
+  if (change.newOrg) raw.organizations = [...raw.organizations, change.newOrg as unknown as Raw['organizations'][number]];
+  if (change.org) raw.organizations = raw.organizations.map((x) => (x.id === change.org!.id ? { ...x, ...change.org!.patch } : x));
+  if (change.person) raw.people = raw.people.map((x) => (x.id === change.person!.id ? { ...x, ...change.person!.patch } : x));
+  lastRaw = raw;
+  model = buildModel(raw, localToday());
+}
+
+// ------------------------------------------------------------------ Android Back (bridge API 1.2)
+// Contacts takes Back only while it has somewhere to go back to; at Today, Back leaves the app as usual.
+function wantsBack(): boolean {
+  return !!graph || history.length > 0 || view.name !== 'today';
+}
+function syncBack(): void {
+  const want = wantsBack();
+  if (want === backWanted) return;
+  backWanted = want;
+  sa.app.handleBack(want).catch(() => undefined); // shells before API 1.2 don't know the method
+}
+function onAndroidBack(): void {
+  if (graph) closeGraph();
+  else if (view.name === 'card' && view.mode) go({ name: 'card', id: view.id }, false);
+  else back();
+}
+
+// ------------------------------------------------------------------ reach: open apps (0.4.0)
+/** Call / Text / WhatsApp / LinkedIn / Email, through the shell's launcher.open (asks once for consent). */
+function reachBar(m: Model, id: string): Node[] {
+  const targets = reachTargets(m, id);
+  if (!targets.length) return [];
+  const p = m.personByEntity.get(id);
+  let identity = identityFor(m, id);
+  const email = targets.find((t) => t.channel === 'email');
+  const emailBtn = email ? h('button', { type: 'button', class: 'c-primary', 'data-channel': 'email' }) : null;
+  const reminder = h('p', { class: 'c-fyi', 'data-testid': 'from-reminder' });
+  const paintEmail = () => {
+    if (emailBtn) emailBtn.textContent = identity ? `Email from ${identity.label}` : 'Email';
+    const r = fromReminder(identity);
+    reminder.textContent = r ?? '';
+    reminder.hidden = !r;
+  };
+  paintEmail();
+  if (emailBtn && email) emailBtn.addEventListener('click', () => void launch(m, id, email, identity));
+  const bar = h('div', { class: 'c-actions c-reach', role: 'group', 'aria-label': 'Reach out', 'data-testid': 'reach-bar' },
+    ...targets.filter((t) => t.channel !== 'email').map((t) => h('button', { type: 'button', 'data-channel': t.channel, onclick: () => void launch(m, id, t, null) }, t.label)),
+    emailBtn);
+  const out: Node[] = [bar];
+  if (email) out.push(reminder);
+  if (email && m.identities.length > 1) {
+    // Which account the email comes from; the choice is remembered for this person.
+    const group = h('div', { class: 'c-chips', role: 'group', 'aria-label': 'Send email from', 'data-testid': 'from-account' });
+    const paint = () => group.querySelectorAll<HTMLButtonElement>('button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.identity === identity?.id)));
+    for (const acct of m.identities) {
+      group.append(h('button', { type: 'button', class: 'c-chip', 'data-identity': acct.id, onclick: () => {
+        identity = acct;
+        paint();
+        paintEmail();
+        if (p && p.preferred_identity !== acct.id) {
+          void sa.data.update(COLLECTIONS.people, p.id, { preferred_identity: acct.id }).then(() => applyLocal({ person: { id: p.id, patch: { preferred_identity: acct.id } } })).catch(() => undefined);
+        }
+      } }, acct.label));
+    }
+    paint();
+    out.push(h('div', { class: 'c-from' }, h('span', { class: 'c-label', text: 'From' }), group));
+  } else if (email && !m.identities.length) {
+    out.push(h('p', { class: 'c-fyi' }, 'Email opens your default mail app. ', h('button', { type: 'button', class: 'c-link', onclick: () => go({ name: 'settings' }) }, 'Add sending accounts'), ' to choose Gmail or Outlook accounts.'));
+  }
+  return out;
+}
+
+async function launch(m: Model, id: string, t: ReachTarget, identity: Identity | null): Promise<void> {
+  const url = launchUrl(t, identity);
+  const reminder = t.channel === 'email' ? fromReminder(identity) : null;
+  if (reminder) toast(reminder);
+  try {
+    await sa.call('launcher.open', { target: url }, { timeoutMs: 60_000 });
+    void sa.sys.log('info', 'contacts.launch', { channel: t.channel, opener: identity?.opener ?? null }); // no numbers or addresses in logs
+    if (m.entities.get(id)?.kind === 'person') {
+      logKind = TOUCH_FOR[t.channel];
+      go({ name: 'card', id, mode: 'log' }, false); // quick-log for when you come back
+    }
+  } catch (err) {
+    const code = err instanceof BridgeError ? err.code : 'UNKNOWN';
+    const why =
+      code === 'UNKNOWN_METHOD' ? 'This version of Supra can\u2019t open other apps yet; install the latest APK.'
+      : code === 'SCOPE_DENIED' ? 'Supra isn\u2019t allowed to open other apps for Contacts. Allow it in Settings \u2192 Permissions.'
+      : code === 'UNAVAILABLE' ? 'No app on this phone can open it.'
+      : (err as Error).message;
+    toast(`Couldn't open ${t.label} (${code}). ${why}`, 'error');
+  }
+}
+
+// ------------------------------------------------------------------ settings: sending accounts (0.4.0)
+// Neither Gmail nor Outlook lets another app pick the sending account, so the card reminds you
+// which From to set (D10 2026-11-29). 0.4.0's web openers are read as the apps.
+const OPENERS: [Identity['opener'], string][] = [['gmail_app', 'Gmail app'], ['outlook_app', 'Outlook app'], ['mailto', 'Default mail app']];
+const openerLabel = (o: Identity['opener']) => ({ gmail: 'Gmail app', outlook: 'Outlook app', default: 'Default mail app' })[openerApp(o)];
+/** New contact, prefilled from a calendar attendee (0.4.3). Saves an entity, a person and the email. */
+function renderNew(prefill: NewContactPrefill): Node[] {
+  const name = h('input', { name: 'name', maxLength: 200, autocomplete: 'off', value: prefill.name });
+  const email = h('input', { name: 'email', type: 'email', maxLength: 254, autocomplete: 'off', value: prefill.email });
+  const form = h('form', { class: 'c-form', 'data-testid': 'new-form', 'aria-label': 'New contact' },
+    field('n-name', 'Name', name), field('n-email', 'Email (optional)', email),
+    h('div', { class: 'c-actions' }, h('button', { type: 'submit', class: 'c-primary' }, 'Save'), h('button', { type: 'button', onclick: () => back() }, 'Cancel')));
+  form.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    const w = newContactWrites(name.value, email.value);
+    if (!w.ok) return toast(w.error, 'error');
+    let entityId = '';
+    void write(form, async () => {
+      const ent = (await sa.data.create<Record<string, unknown>>(COLLECTIONS.entities, w.entity)).record;
+      entityId = String(ent.id);
+      const person = (await sa.data.create<Record<string, unknown>>(COLLECTIONS.people, w.person(entityId))).record;
+      const point = w.point ? (await sa.data.create<Record<string, unknown>>(COLLECTIONS.points, w.point(entityId))).record : null;
+      applyLocal({ newEntity: ent, newPerson: person, ...(point ? { newPoint: point } : {}) });
+    }, 'Contact added.').then((ok) => ok && go({ name: 'card', id: entityId }, false));
+  });
+  queueMicrotask(() => name.focus());
+  return [heading('New contact'), form];
+}
+
+function renderSettings(m: Model): Node[] {
+  const out: Node[] = [heading('Settings'), h('h3', { text: 'Sending accounts' }),
+    h('p', { class: 'c-sub', text: 'Choose which account an email comes from on each card. Addresses stay in your Supra data, never in the app or the repo.' })];
+  if (m.identities.length) {
+    out.push(h('ul', { class: 'c-list', 'data-testid': 'identities' }, ...m.identities.map((acct) => h('li', null,
+      h('div', { class: 'c-row c-static' },
+        h('span', { class: 'c-row-title', text: acct.label }),
+        h('span', { class: 'c-row-sub', text: `${acct.address} · ${openerLabel(acct.opener)}` })),
+      h('button', { type: 'button', class: 'c-link', 'aria-label': `Remove ${acct.label}`, onclick: () => void sa.data.delete(COLLECTIONS.identities, acct.id).then(() => {
+        applyLocal({ deleteIdentity: acct.id });
+        toast(`Removed ${acct.label}.`);
+        render(false);
+      }) }, 'Remove')))));
+  }
+  const label = h('input', { name: 'label', maxLength: 100, autocomplete: 'off', placeholder: 'e.g. Baypath' });
+  const address = h('input', { name: 'address', type: 'email', maxLength: 254, autocomplete: 'off', placeholder: 'you@example.com' });
+  const opener = h('select', { name: 'opener', class: 'c-inline-select' }, ...OPENERS.map(([v, t]) => h('option', { value: v, text: t })));
+  const form = h('form', { class: 'c-form', 'aria-label': 'Add a sending account', 'data-testid': 'identity-form' },
+    field('id-label', 'Name', label), field('id-address', 'Email address', address),
+    h('div', { class: 'c-field' }, h('label', { for: 'id-opener', class: 'c-label', text: 'Opens with' }), Object.assign(opener, { id: 'id-opener' })),
+    h('div', { class: 'c-actions' }, h('button', { type: 'submit', class: 'c-primary' }, 'Add account')));
+  form.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    const rec = { label: label.value.trim(), kind: 'email', address: address.value.trim().toLowerCase(), opener: opener.value, sort: m.identities.length };
+    if (!rec.label || !/^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]+$/.test(rec.address)) {
+      toast('Enter a name and a valid email address.', 'error');
+      return;
+    }
+    void write(form, async () => {
+      const res = await sa.data.create<Record<string, unknown>>(COLLECTIONS.identities, rec);
+      applyLocal({ newIdentity: res.record });
+    }, `Added ${rec.label}.`).then((ok) => ok && render(false));
+  });
+  out.push(h('h3', { text: 'Add an account' }), form);
+  return out;
+}
+
+function render(moveFocus: boolean): void {
+  if (!model) return;
+  const main = $('main');
+  const tabs = document.querySelectorAll<HTMLButtonElement>('#tabs button[data-view]');
+  tabs.forEach((t) => (t.dataset.view === view.name ? t.setAttribute('aria-current', 'page') : t.removeAttribute('aria-current')));
+  const nodes = view.name === 'today' ? renderToday(model) : view.name === 'people' ? renderPeople(model, moveFocus) : view.name === 'settings' ? renderSettings(model) : view.name === 'new' ? renderNew(view.prefill) : renderCard(model, view.id, view.mode);
+  main.replaceChildren(...nodes);
+  main.dataset.view = view.name;
+  syncBack();
+  if (moveFocus && view.name !== 'people' && !(view.name === 'card' && view.mode)) $('view-heading')?.focus();
+}
+
+document.querySelectorAll<HTMLButtonElement>('#tabs button[data-view]').forEach((b) =>
+  b.addEventListener('click', () => {
+    const v = b.dataset.view;
+    if (v === 'graph') openGraph(view.name === 'card' ? view.id : undefined);
+    else go({ name: v as 'today' | 'people' | 'settings' });
+  }),
+);
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  if (graph) return; // the viewer handles Escape (clear selection); its Back button closes it
+  if (view.name === 'card') back();
+});
+
+async function main(): Promise<void> {
+  const ctx = await sa.ready;
+  document.documentElement.dataset.theme = ctx.theme;
+  await sa.app.ready();
+  const { route } = await sa.app.getContext();
+  if (route && route !== '/') pendingRoute = route;
+  sa.on('app.navigate', (payload) => {
+    const next = (payload as { route?: unknown } | null)?.route;
+    if (typeof next === 'string' && next !== '/' && !openRoute(next)) pendingRoute = next;
+  });
+  let first = true;
+  sa.app.onBack(onAndroidBack);
+  watch = await watchAll(sa, (raw) => {
+    const t0 = performance.now();
+    lastRaw = raw;
+    model = buildModel(raw, localToday());
+    $('main').dataset.loaded = 'true';
+    $('main').dataset.entities = String(model.entities.size);
+    if (first) void sa.sys.log('info', 'contacts.loaded', { entities: model.entities.size, people: model.personByEntity.size, ms: Math.round(performance.now() - t0) });
+    // Don't yank the screen away from someone typing in a form; data refreshes on the next render.
+    const editing = view.name === 'card' && view.mode;
+    if (pendingRoute && !editing && !graph && openRoute(pendingRoute)) pendingRoute = null;
+    else if (!editing && !graph) render(first);
+    first = false;
+  }, (s) => {
+    loadState = s;
+    $('main').dataset.load = s.phase;
+    if (s.phase !== 'ready' && !graph && view.name === 'today') render(false);
+  });
+  sa.data.onSyncFailed((e) => {
+    if (e.collection.startsWith('contacts_')) toast(`A change needs attention (${e.status}). Open the Sync centre in Supra to resolve it.`, 'error');
+  });
+}
+
+model = buildModel(emptyRaw(), localToday());
+render(false);
+main().catch((err: Error) => {
+  $('main').replaceChildren(h('p', { class: 'c-error', role: 'alert', text: `Could not connect: ${err.message}` }));
+});

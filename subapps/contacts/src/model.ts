@@ -1,0 +1,1051 @@
+// Pure data model for the Contacts subapp: turns the synced contacts_* records (schema
+// server/pb_migrations/1764201600_contacts.js) into what the screens show. No DOM, no SDK, so it is
+// unit-tested in node (model.test.ts). Reach-out math matches the server view contacts_reach_out and
+// the importer's v_reach_out_schedule: due = next_touch, else latest touch + cadence, where the latest
+// touch is the newer of last_touch and the interaction log (excluding "Created" entries).
+
+export const COLLECTIONS = {
+  entities: 'contacts_entities',
+  people: 'contacts_people',
+  organizations: 'contacts_organizations',
+  nodes: 'contacts_nodes',
+  points: 'contacts_contact_points',
+  dates: 'contacts_key_dates',
+  interactions: 'contacts_interactions',
+  edges: 'contacts_edges',
+  mentions: 'contacts_mentions',
+  imports: 'contacts_imports',
+  identities: 'contacts_identities',
+} as const;
+export type CollectionKey = keyof typeof COLLECTIONS;
+
+interface Base {
+  id: string;
+  version?: number;
+}
+export interface Entity extends Base {
+  kind: string;
+  title: string;
+  is_ghost?: boolean;
+  status?: string;
+  seniority?: string;
+  relationship?: string;
+  /** Legacy `tier:` as written in the vault (O-6 sorted it into seniority or relationship). */
+  tier_raw?: string;
+  /** Front matter the importer has no column for (pets, hobbies…): [{ key, ordinal, value }]. */
+  attributes?: unknown;
+  aliases?: unknown;
+  tags?: unknown;
+  body?: string;
+}
+export interface Person extends Base {
+  entity: string;
+  display_name: string;
+  first_name?: string;
+  last_name?: string;
+  job_title?: string;
+  /** Department inside a large organization (migration 1764806400); edited in the app only. */
+  department?: string;
+  current_org?: string;
+  alma_mater?: string;
+  location?: string;
+  preferred_channel?: string;
+  cadence_days?: number | null;
+  last_touch?: string;
+  next_touch?: string;
+  /** Sending account to preselect for this person (contacts_identities id). */
+  preferred_identity?: string;
+  /** "Off": never in the reach-out queue (migration 1765152000). */
+  no_reach_out?: boolean;
+  how_met?: string;
+  met_on?: string;
+}
+export interface Organization extends Base {
+  entity: string;
+  name: string;
+  industry?: string;
+  website?: string;
+  domain?: string;
+  hq_location?: string;
+  relationship_tier?: string;
+  /** Departments of this organization with their people's entity ids (migration 1765152000). */
+  departments?: Department[] | null;
+}
+export interface Department {
+  name: string;
+  people: string[];
+}
+export interface NodeRec extends Base {
+  entity: string;
+  node_type: string;
+  org?: string;
+  start_date?: string;
+  end_date?: string;
+  occurred_on?: string;
+  description?: string;
+}
+export interface ContactPoint extends Base {
+  entity: string;
+  channel: string;
+  value: string;
+  value_norm: string;
+  label?: string;
+  is_primary?: boolean;
+  is_valid?: boolean;
+}
+export interface KeyDate extends Base {
+  entity: string;
+  kind: string;
+  label?: string;
+  year?: number | null;
+  month: number;
+  day: number;
+  recurring?: boolean;
+}
+export interface Interaction extends Base {
+  entity: string;
+  occurred_on: string;
+  kind?: string;
+  summary?: string;
+  source?: string;
+}
+export interface Edge extends Base {
+  source: string;
+  target: string;
+  relation: string;
+  origin?: string;
+  field?: string;
+  section?: string;
+  context_note?: string;
+  context?: string;
+}
+export interface Mention extends Base {
+  entity: string;
+  parent?: string;
+  text: string;
+  section?: string;
+}
+/** An account Nick sends from (contacts_identities, ADR-007). */
+export interface Identity extends Base {
+  label: string;
+  kind: 'email';
+  address: string;
+  /**
+   * Which mail app the account lives in: Gmail, Outlook, or whichever is the default. Every email
+   * opens through mailto (Android's chooser); neither app lets another app pick the sending account,
+   * so the card says which app to pick and which From to set (D10 2026-11-29, ADR-007 rows 5-6).
+   * `gmail_web` / `outlook_web` are 0.4.0 values, read the same way.
+   */
+  opener: 'gmail_app' | 'outlook_app' | 'mailto' | 'gmail_web' | 'outlook_web';
+  sort?: number;
+}
+export interface ImportRun extends Base {
+  status: string;
+  newest_note?: string;
+}
+
+export interface Raw {
+  entities: Entity[];
+  people: Person[];
+  organizations: Organization[];
+  nodes: NodeRec[];
+  points: ContactPoint[];
+  dates: KeyDate[];
+  interactions: Interaction[];
+  edges: Edge[];
+  mentions: Mention[];
+  imports: ImportRun[];
+  identities: Identity[];
+}
+
+export const emptyRaw = (): Raw => ({ entities: [], people: [], organizations: [], nodes: [], points: [], dates: [], interactions: [], edges: [], mentions: [], imports: [], identities: [] });
+
+export type Health = 'overdue' | 'due' | 'soon' | 'ok' | 'none';
+
+export interface ReachOut {
+  person: Person;
+  entity: Entity;
+  org: string | null;
+  lastTouch: string | null;
+  due: string | null;
+  /** Days until due (negative = overdue), null without a schedule. */
+  days: number | null;
+  health: Health;
+}
+
+export interface Model {
+  entities: Map<string, Entity>;
+  personByEntity: Map<string, Person>;
+  orgByEntity: Map<string, Organization>;
+  nodeByEntity: Map<string, NodeRec>;
+  points: Map<string, ContactPoint[]>;
+  dates: Map<string, KeyDate[]>;
+  interactions: Map<string, Interaction[]>;
+  out: Map<string, Edge[]>;
+  in: Map<string, Edge[]>;
+  mentions: Mention[];
+  reach: Map<string, ReachOut>;
+  cutover: boolean;
+  today: string;
+  identities: Identity[];
+}
+
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
+export const isDate = (s: unknown): s is string => {
+  if (typeof s !== 'string' || !DATE.test(s)) return false;
+  const t = Date.parse(`${s}T00:00:00Z`);
+  return !Number.isNaN(t) && new Date(t).toISOString().slice(0, 10) === s; // rejects 2026-02-30
+};
+
+export function addDays(date: string, days: number): string {
+  const d = new Date(`${date}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+export function daysBetween(from: string, to: string): number {
+  return Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 864e5);
+}
+/** Local calendar date (the phone's day, not UTC). */
+export function localToday(now = new Date()): string {
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())}`;
+}
+
+function group<T>(items: T[], key: (t: T) => string | undefined): Map<string, T[]> {
+  const m = new Map<string, T[]>();
+  for (const it of items) {
+    const k = key(it);
+    if (!k) continue;
+    const list = m.get(k);
+    if (list) list.push(it);
+    else m.set(k, [it]);
+  }
+  return m;
+}
+
+export function healthOf(days: number | null): Health {
+  if (days === null) return 'none';
+  if (days < 0) return 'overdue';
+  if (days === 0) return 'due';
+  if (days <= 7) return 'soon';
+  return 'ok';
+}
+
+export function buildModel(raw: Raw, today: string): Model {
+  const entities = new Map(raw.entities.map((e) => [e.id, e]));
+  const interactions = group(raw.interactions, (i) => i.entity);
+  for (const list of interactions.values()) list.sort((a, b) => (a.occurred_on < b.occurred_on ? 1 : a.occurred_on > b.occurred_on ? -1 : 0));
+  const m: Model = {
+    entities,
+    personByEntity: new Map(raw.people.map((p) => [p.entity, p])),
+    orgByEntity: new Map(raw.organizations.map((o) => [o.entity, o])),
+    nodeByEntity: new Map(raw.nodes.map((n) => [n.entity, n])),
+    points: group(raw.points, (p) => p.entity),
+    dates: group(raw.dates, (d) => d.entity),
+    interactions,
+    out: group(raw.edges, (e) => e.source),
+    in: group(raw.edges, (e) => e.target),
+    mentions: raw.mentions,
+    reach: new Map(),
+    cutover: raw.imports.some((i) => i.status === 'cutover'),
+    today,
+    identities: [...(raw.identities ?? [])].sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0) || a.label.localeCompare(b.label)),
+  };
+  for (const p of raw.people) {
+    const entity = entities.get(p.entity);
+    if (!entity) continue;
+    m.reach.set(p.entity, reachOut(m, p, entity));
+  }
+  return m;
+}
+
+function reachOut(m: Model, person: Person, entity: Entity): ReachOut {
+  const logged = (m.interactions.get(person.entity) ?? []).find((i) => i.kind !== 'Created' && isDate(i.occurred_on))?.occurred_on ?? null;
+  const own = isDate(person.last_touch) ? person.last_touch : null;
+  const lastTouch = own && logged ? (own > logged ? own : logged) : (own ?? logged);
+  const cadence = typeof person.cadence_days === 'number' && person.cadence_days > 0 ? person.cadence_days : null;
+  const due = person.no_reach_out ? null : isDate(person.next_touch) ? person.next_touch : lastTouch && cadence ? addDays(lastTouch, cadence) : null;
+  const days = due ? daysBetween(m.today, due) : null;
+  const org = person.current_org ? (m.entities.get(person.current_org)?.title ?? null) : null;
+  return { person, entity, org, lastTouch, due, days, health: healthOf(days) };
+}
+
+/** Today screen: overdue and due within `horizon` days, most overdue first. */
+export function dueList(m: Model, horizon = 7): ReachOut[] {
+  return [...m.reach.values()]
+    .filter((r) => r.days !== null && r.days <= horizon && !r.entity.is_ghost)
+    .sort((a, b) => a.days! - b.days! || a.person.display_name.localeCompare(b.person.display_name));
+}
+
+/** The next scheduled person after the due window (for the empty state). */
+export function nextScheduled(m: Model, horizon = 7): ReachOut | null {
+  return [...m.reach.values()].filter((r) => r.days !== null && r.days > horizon).sort((a, b) => a.days! - b.days!)[0] ?? null;
+}
+
+export interface UpcomingDate {
+  entityId: string;
+  title: string;
+  label: string;
+  on: string;
+  days: number;
+  years: number | null;
+}
+
+/** Birthdays, anniversaries and other dates in the next `days` days (recurring dates roll to their next occurrence). */
+export function upcomingDates(m: Model, days = 30): UpcomingDate[] {
+  const out: UpcomingDate[] = [];
+  const year = Number(m.today.slice(0, 4));
+  for (const [entityId, list] of m.dates) {
+    const e = m.entities.get(entityId);
+    if (!e) continue;
+    for (const d of list) {
+      if (d.kind === 'last_touch' || d.kind === 'next_touch' || d.kind === 'created') continue; // reach-out dates: shown under "due", not again here
+      const md = `${String(d.month).padStart(2, '0')}-${String(d.day).padStart(2, '0')}`;
+      let on: string | null = null;
+      if (d.recurring) {
+        for (const y of [year, year + 1]) {
+          const c = `${y}-${md}`;
+          if (isDate(c) && c >= m.today) {
+            on = c;
+            break;
+          }
+        }
+      } else if (d.year) on = `${d.year}-${md}`;
+      if (!on || !isDate(on)) continue;
+      const n = daysBetween(m.today, on);
+      if (n < 0 || n > days) continue;
+      const label = d.label || d.kind.replace(/_/g, ' ');
+      out.push({ entityId, title: e.title, label, on, days: n, years: d.year && d.recurring ? Number(on.slice(0, 4)) - d.year : null });
+    }
+  }
+  return out.sort((a, b) => a.days - b.days || a.title.localeCompare(b.title));
+}
+
+const fold = (s: string) => s.normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase();
+const asStrings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : typeof v === 'string' ? [v] : []);
+
+export interface Hit {
+  entity: Entity;
+  subtitle: string;
+  score: number;
+}
+
+/** Subtitle line for a row: job · org for people, industry for orgs, type for nodes. */
+export function subtitle(m: Model, e: Entity): string {
+  const p = m.personByEntity.get(e.id);
+  if (p) return [p.job_title, p.current_org ? m.entities.get(p.current_org)?.title : null].filter(Boolean).join(' · ');
+  const o = m.orgByEntity.get(e.id);
+  if (o) return [o.industry, o.hq_location].filter(Boolean).join(' · ') || 'Organization';
+  const n = m.nodeByEntity.get(e.id);
+  if (n) return [n.node_type, n.org ? m.entities.get(n.org)?.title : null].filter(Boolean).join(' · ');
+  return e.is_ghost ? `${e.kind} · no note yet` : e.kind;
+}
+
+/**
+ * Local search over names, aliases, job titles, organisations, emails and phone numbers. Every
+ * whitespace-separated term must match somewhere; title prefix matches rank first. Ghost entities
+ * (linked but never written) are included last so they can still be found.
+ */
+export function search(m: Model, query: string, opts: { kinds?: string[]; limit?: number } = {}): Hit[] {
+  const terms = fold(query).split(/\s+/).filter(Boolean);
+  const limit = opts.limit ?? 50;
+  const hits: Hit[] = [];
+  for (const e of m.entities.values()) {
+    if (opts.kinds && !opts.kinds.includes(e.kind)) continue;
+    const title = fold(e.title);
+    const sub = subtitle(m, e);
+    const p = m.personByEntity.get(e.id);
+    const hay = [title, ...asStrings(e.aliases).map(fold), fold(sub), ...(m.points.get(e.id) ?? []).map((c) => fold(c.value_norm)), p?.location ? fold(p.location) : ''].join('\n');
+    if (!terms.every((t) => hay.includes(t))) continue;
+    let score = 0;
+    if (terms.length && title.startsWith(terms[0]!)) score += 4;
+    else if (terms.length && title.split(/\s+/).some((w) => w.startsWith(terms[0]!))) score += 2;
+    if (!e.is_ghost) score += 1;
+    if (e.kind === 'person') score += 0.5;
+    hits.push({ entity: e, subtitle: sub, score });
+  }
+  hits.sort((a, b) => b.score - a.score || a.entity.title.localeCompare(b.entity.title));
+  return terms.length ? hits.slice(0, limit) : hits.sort((a, b) => a.entity.title.localeCompare(b.entity.title)).slice(0, limit);
+}
+
+export const RELATION_LABEL: Record<string, string> = {
+  works_at: 'Works at',
+  worked_at: 'Worked at',
+  involved_in: 'Involved in',
+  alumnus_of: 'Alumnus of',
+  knows: 'Knows',
+  reports_to: 'Reports to',
+  key_contact: 'Key contact',
+  primary_contact: 'Primary contact',
+  related_to: 'Related to',
+  subsidiary_of: 'Part of',
+  member_of: 'Member of',
+  listed_under: 'Listed under',
+  mentions: 'Mentions',
+};
+const INVERSE_LABEL: Record<string, string> = {
+  works_at: 'People here',
+  worked_at: 'Former people',
+  involved_in: 'Involved',
+  alumnus_of: 'Alumni',
+  knows: 'Known by',
+  reports_to: 'Reports',
+  key_contact: 'Key contact for',
+  primary_contact: 'Primary contact for',
+  related_to: 'Related',
+  subsidiary_of: 'Units',
+  member_of: 'Members',
+  listed_under: 'Listed here',
+  mentions: 'Mentioned in',
+};
+
+export interface LinkGroup {
+  label: string;
+  items: { entity: Entity; detail: string }[];
+}
+
+/** Relationships for a card: outgoing edges by relation, then backlinks (incoming) by relation. */
+export function linkGroups(m: Model, entityId: string): LinkGroup[] {
+  const groups = new Map<string, Map<string, { entity: Entity; detail: string }>>();
+  const add = (label: string, otherId: string, e: Edge) => {
+    const other = m.entities.get(otherId);
+    if (!other || otherId === entityId) return;
+    let g = groups.get(label);
+    if (!g) groups.set(label, (g = new Map()));
+    if (g.has(otherId)) return;
+    const via = e.context_note && e.context_note !== otherId ? m.entities.get(e.context_note)?.title : null;
+    g.set(otherId, { entity: other, detail: [e.section, via ? `via ${via}` : null].filter(Boolean).join(' · ') });
+  };
+  for (const e of m.out.get(entityId) ?? []) add(RELATION_LABEL[e.relation] ?? e.relation.replace(/_/g, ' '), e.target, e);
+  for (const e of m.in.get(entityId) ?? []) add(INVERSE_LABEL[e.relation] ?? `${e.relation.replace(/_/g, ' ')} (from)`, e.source, e);
+  return [...groups.entries()].map(([label, items]) => ({ label, items: [...items.values()].sort((a, b) => a.entity.title.localeCompare(b.entity.title)) }));
+}
+
+/** People who share an organisation, role, project, event or group with this person (warm intros). */
+export function sharedContext(m: Model, personId: string, limit = 20, skipVia: (viaId: string) => boolean = () => false): { entity: Entity; via: string[] }[] {
+  const viaOf = (id: string): Set<string> => {
+    const s = new Set<string>();
+    for (const e of [...(m.out.get(id) ?? []), ...(m.in.get(id) ?? [])]) {
+      const other = e.source === id ? e.target : e.source;
+      const k = m.entities.get(other)?.kind;
+      if (k && k !== 'person') s.add(other);
+      if (e.context_note) s.add(e.context_note);
+    }
+    s.delete(id);
+    for (const v of [...s]) if (skipVia(v)) s.delete(v);
+    return s;
+  };
+  const mine = viaOf(personId);
+  const found = new Map<string, Set<string>>();
+  for (const via of mine) {
+    for (const e of [...(m.out.get(via) ?? []), ...(m.in.get(via) ?? [])]) {
+      const other = e.source === via ? e.target : e.source;
+      if (other === personId || m.entities.get(other)?.kind !== 'person') continue;
+      let s = found.get(other);
+      if (!s) found.set(other, (s = new Set()));
+      s.add(via);
+    }
+  }
+  return [...found.entries()]
+    .map(([id, via]) => ({ entity: m.entities.get(id)!, via: [...via].map((v) => m.entities.get(v)?.title ?? v).sort() }))
+    .sort((a, b) => b.via.length - a.via.length || a.entity.title.localeCompare(b.entity.title))
+    .slice(0, limit);
+}
+
+// ------------------------------------------------------------------ graph (same shape as Supra---Contacts src/graph.ts)
+export interface GraphNode {
+  id: string;
+  t: string;
+  k: string;
+  g: 0 | 1;
+  d: number;
+  sen?: string;
+  rel?: string;
+  org?: string;
+  job?: string;
+  email?: string;
+  phone?: string;
+  due?: string;
+}
+export interface GraphLink {
+  s: number;
+  t: number;
+  w: number;
+  r: string;
+}
+export interface GraphData {
+  generated: string;
+  nodes: GraphNode[];
+  links: GraphLink[];
+}
+
+function primaryPoint(m: Model, entityId: string, channels: string[]): string | undefined {
+  const list = (m.points.get(entityId) ?? []).filter((c) => channels.includes(c.channel) && c.is_valid !== false);
+  list.sort((a, b) => Number(!!b.is_primary) - Number(!!a.is_primary));
+  return list[0]?.value_norm;
+}
+const mentionKey = (s: string) => fold(s).replace(/\s+/g, ' ').trim();
+
+export function graphData(m: Model, opts: { contactInfo?: boolean } = {}): GraphData {
+  const contactInfo = opts.contactInfo ?? true;
+  const degree = new Map<string, Set<string>>();
+  const pairs = new Map<string, { a: string; b: string; w: number; r: Set<string> }>();
+  for (const list of m.out.values()) {
+    for (const e of list) {
+      if (e.source === e.target || !m.entities.has(e.source) || !m.entities.has(e.target)) continue;
+      const [a, b] = e.source < e.target ? [e.source, e.target] : [e.target, e.source];
+      const k = `${a}|${b}`;
+      const p = pairs.get(k);
+      if (p) {
+        p.w++;
+        p.r.add(e.relation);
+      } else pairs.set(k, { a, b, w: 1, r: new Set([e.relation]) });
+      for (const [x, y] of [[e.source, e.target], [e.target, e.source]] as const) {
+        let s = degree.get(x);
+        if (!s) degree.set(x, (s = new Set()));
+        s.add(y);
+      }
+    }
+  }
+  const ents = [...m.entities.values()].map((e) => ({ e, d: degree.get(e.id)?.size ?? 0 }));
+  ents.sort((x, y) => y.d - x.d || x.e.title.localeCompare(y.e.title));
+  const nodes: GraphNode[] = [];
+  const index = new Map<string, number>();
+  for (const { e, d } of ents) {
+    const n: GraphNode = { id: e.id, t: e.title, k: e.kind, g: e.is_ghost ? 1 : 0, d };
+    if (e.seniority) n.sen = e.seniority;
+    if (e.relationship) n.rel = e.relationship;
+    const r = m.reach.get(e.id);
+    if (r) {
+      if (r.org) n.org = r.org;
+      if (r.person.job_title) n.job = r.person.job_title;
+      if (r.due) n.due = r.due;
+      if (contactInfo) {
+        const email = primaryPoint(m, e.id, ['email']);
+        const phone = primaryPoint(m, e.id, ['phone', 'google_voice', 'whatsapp']);
+        if (email) n.email = email;
+        if (phone) n.phone = phone;
+      }
+    }
+    index.set(e.id, nodes.length);
+    nodes.push(n);
+  }
+  const links: GraphLink[] = [];
+  const byPair = new Map<string, GraphLink>();
+  const link = (s: number, t: number, w: number, rels: string[]) => {
+    if (s === t) return;
+    const [lo, hi] = s < t ? [s, t] : [t, s];
+    const k = `${lo}|${hi}`;
+    const cur = byPair.get(k);
+    if (cur) {
+      cur.w += w;
+      cur.r = [...new Set([...cur.r.split(','), ...rels])].join(',');
+      return;
+    }
+    const l = { s: lo, t: hi, w, r: rels.join(',') };
+    byPair.set(k, l);
+    links.push(l);
+  };
+  for (const p of pairs.values()) link(index.get(p.a)!, index.get(p.b)!, p.w, [...p.r].sort());
+
+  // Unlinked names as lightweight nodes, as in the desktop export (hidden in the viewer until enabled).
+  const byTitle = new Map([...m.entities.values()].map((e) => [mentionKey(e.title), e.id]));
+  const mentionDeg = new Map<number, number>();
+  for (const mn of [...m.mentions].sort((a, b) => a.entity.localeCompare(b.entity) || a.text.localeCompare(b.text))) {
+    const host = index.get(mn.parent ?? mn.entity) ?? index.get(mn.entity);
+    if (host === undefined) continue;
+    const key = mentionKey(mn.text);
+    let at = index.get(byTitle.get(key) ?? '');
+    if (at === undefined) {
+      const id = `m:${key.includes(' ') ? key : `${key}@${mn.entity}`}`;
+      at = index.get(id);
+      if (at === undefined) {
+        at = nodes.length;
+        index.set(id, at);
+        nodes.push({ id, t: mn.text, k: 'mention', g: 0, d: 0 });
+      }
+    }
+    link(at, host, 1, [mn.parent ? 'listed_under' : 'mentions']);
+    const note = index.get(mn.entity);
+    if (mn.parent && note !== undefined && note !== host) link(note, at, 1, ['mentions']);
+  }
+  for (const l of links) for (const i of [l.s, l.t]) if (nodes[i]!.k === 'mention') mentionDeg.set(i, (mentionDeg.get(i) ?? 0) + 1);
+  for (const [i, d] of mentionDeg) nodes[i]!.d = d;
+  return { generated: new Date().toISOString(), nodes, links };
+}
+
+// ------------------------------------------------------------------ edits (validated before they reach data.*)
+export interface PersonEdit {
+  job_title: string;
+  department: string;
+  location: string;
+  preferred_channel: string;
+  cadence_days: string;
+  next_touch: string;
+  how_met: string;
+}
+
+export function validatePersonEdit(input: PersonEdit): { ok: true; patch: Record<string, unknown> } | { ok: false; errors: Partial<Record<keyof PersonEdit, string>> } {
+  const errors: Partial<Record<keyof PersonEdit, string>> = {};
+  const patch: Record<string, unknown> = {};
+  const text = (k: 'job_title' | 'department' | 'location' | 'preferred_channel' | 'how_met', max: number) => {
+    const v = input[k].trim();
+    if (v.length > max) errors[k] = `At most ${max} characters.`;
+    patch[k] = v;
+  };
+  text('job_title', 200);
+  text('department', 200);
+  text('location', 200);
+  text('preferred_channel', 50);
+  text('how_met', 1000);
+  const cad = input.cadence_days.trim();
+  if (cad === '') patch.cadence_days = 0;
+  else if (!/^\d{1,4}$/.test(cad)) errors.cadence_days = 'Whole days, for example 30.';
+  else patch.cadence_days = Number(cad);
+  const next = input.next_touch.trim();
+  if (next !== '' && !isDate(next)) errors.next_touch = 'Use YYYY-MM-DD.';
+  patch.next_touch = next;
+  return Object.keys(errors).length ? { ok: false, errors } : { ok: true, patch };
+}
+
+export const TOUCH_KINDS = ['Call', 'Message', 'Email', 'Meeting', 'Note'] as const;
+
+/** Records for "log a touch": an interaction plus the person's last_touch (and a next_touch that has passed is cleared so the cadence takes over). */
+export function touchWrites(entityId: string, person: Person | undefined, today: string, kind: string, summary: string): { interaction: Record<string, unknown>; personPatch: Record<string, unknown> | null } {
+  let personPatch: Record<string, unknown> | null = null;
+  if (person) {
+    personPatch = { last_touch: today };
+    // A touch fulfils any pending next touch (one in 3 days used to keep the person due).
+    if (person.next_touch) personPatch.next_touch = '';
+  }
+  return {
+    interaction: { entity: entityId, occurred_on: today, kind, summary: summary.trim().slice(0, 5000), source: 'contacts-app' },
+    personPatch,
+  };
+}
+
+// ------------------------------------------------------------------ card sections (v0.2)
+// One row per linked entity, whatever mix of relations connects them ("current · primary contact"
+// instead of three rows for one person), grouped by what the other side is. Roles (Nick's own past
+// jobs, used as hub notes in Obsidian) become a "Known from" note instead of a relationship list.
+
+/** Neutral labels: they read the same from either side ("B37 — current", "Santiago — current"). */
+const LINK_LABEL: Record<string, string> = {
+  works_at: 'current',
+  worked_at: 'former',
+  primary_contact: 'primary contact',
+  key_contact: 'key contact',
+  member_of: 'member',
+  alumnus_of: 'alumni',
+  involved_in: 'involved',
+  listed_under: 'listed',
+  knows: 'knows',
+  related_to: 'related',
+  mentions: 'mentioned',
+};
+const LABEL_ORDER = ['current', 'former', 'primary contact', 'key contact', 'reports to', 'direct report', 'member', 'part of', 'unit', 'alumni', 'involved', 'knows', 'related', 'listed', 'mentioned'];
+
+function linkLabel(e: Edge, fromSelf: boolean): string {
+  if (e.relation === 'reports_to') return fromSelf ? 'reports to' : 'direct report';
+  if (e.relation === 'subsidiary_of') return fromSelf ? 'part of' : 'unit';
+  return LINK_LABEL[e.relation] ?? e.relation.replace(/_/g, ' ');
+}
+
+export interface LinkRow {
+  entity: Entity;
+  labels: string[];
+  /** Heading the link was written under in the vault (e.g. "Vendors"), when there is one. */
+  sections: string[];
+}
+
+/** Every entity linked to `id`, one row each, relations merged; "mentioned"/"listed" drop out next to stronger links. */
+export function consolidatedLinks(m: Model, id: string): LinkRow[] {
+  const rows = new Map<string, { labels: Set<string>; sections: Set<string> }>();
+  const add = (other: string, label: string, section?: string) => {
+    if (other === id || !m.entities.has(other)) return;
+    let r = rows.get(other);
+    if (!r) rows.set(other, (r = { labels: new Set(), sections: new Set() }));
+    r.labels.add(label);
+    if (section) r.sections.add(section.split(' > ').at(-1)!);
+  };
+  for (const e of m.out.get(id) ?? []) add(e.target, linkLabel(e, true), e.section);
+  for (const e of m.in.get(id) ?? []) add(e.source, linkLabel(e, false), e.section);
+  const p = m.personByEntity.get(id);
+  if (p?.current_org) add(p.current_org, 'current');
+  if (p?.alma_mater) add(p.alma_mater, 'alumni');
+  const out: LinkRow[] = [];
+  for (const [other, r] of rows) {
+    const strong = [...r.labels].filter((l) => l !== 'mentioned' && l !== 'listed');
+    const labels = (strong.length ? (r.labels.has('listed') && !strong.some((l) => l === 'current' || l === 'former') ? [...strong, 'listed'] : strong) : [...r.labels]).sort((a, b) => LABEL_ORDER.indexOf(a) - LABEL_ORDER.indexOf(b));
+    out.push({ entity: m.entities.get(other)!, labels, sections: [...r.sections] });
+  }
+  return out.sort((a, b) => a.entity.title.localeCompare(b.entity.title));
+}
+
+export interface SectionItem {
+  entity: Entity;
+  sub: string;
+  /** Sub-heading inside the section (department on a company card). */
+  group?: string;
+}
+export interface CardSection {
+  key: string;
+  label: string;
+  items: SectionItem[];
+}
+export interface AlmaMater {
+  school: Entity;
+  fellows: Entity[];
+}
+export interface CardView {
+  /** Nick's own roles this card is linked to: an FYI with dates, not a relationship. */
+  knownFrom: { entity: Entity; when: string | null }[];
+  almaMater: AlmaMater[];
+  sections: CardSection[];
+}
+
+function nodeWhen(m: Model, id: string): string | null {
+  const n = m.nodeByEntity.get(id);
+  if (!n) return null;
+  const y = (d?: string) => (d ? d.slice(0, 4) : '');
+  if (n.start_date || n.end_date) return `${y(n.start_date) || '…'}–${y(n.end_date) || 'now'}`;
+  return n.occurred_on ? y(n.occurred_on) : null;
+}
+
+const isSchoolLink = (r: LinkRow) => r.labels.length === 1 && r.labels[0] === 'alumni';
+const joinSub = (...parts: (string | null | undefined | false)[]) => parts.filter(Boolean).join(' · ');
+
+/** People who went to `school`: alumnus_of edges or the alma_mater field. */
+export function alumniOf(m: Model, school: string): Entity[] {
+  const ids = new Set<string>();
+  for (const e of m.in.get(school) ?? []) if (e.relation === 'alumnus_of' && m.entities.get(e.source)?.kind === 'person') ids.add(e.source);
+  for (const p of m.personByEntity.values()) if (p.alma_mater === school) ids.add(p.entity);
+  return [...ids].map((i) => m.entities.get(i)!).filter(Boolean).sort((a, b) => a.title.localeCompare(b.title));
+}
+
+export function cardView(m: Model, id: string): CardView {
+  const self = m.entities.get(id);
+  const links = consolidatedLinks(m, id);
+  const kindOf = (r: LinkRow) => r.entity.kind;
+  const view: CardView = { knownFrom: [], almaMater: [], sections: [] };
+  const push = (key: string, label: string, items: SectionItem[]) => {
+    if (items.length) view.sections.push({ key, label, items });
+  };
+  const personSub = (r: LinkRow) => {
+    const p = m.personByEntity.get(r.entity.id);
+    return joinSub(p?.job_title, r.labels.join(' · '), !p?.job_title && r.sections.length ? r.sections.join(', ') : null);
+  };
+  const plainSub = (r: LinkRow) => joinSub(r.labels.join(' · '), nodeWhen(m, r.entity.id));
+
+  for (const r of links) if (kindOf(r) === 'role') view.knownFrom.push({ entity: r.entity, when: nodeWhen(m, r.entity.id) });
+
+  if (self?.kind === 'person') {
+    const orgs = links.filter((r) => kindOf(r) === 'organization' && !isSchoolLink(r));
+    const rank = (r: LinkRow) => (r.labels.includes('current') ? 0 : r.labels.some((l) => l.includes('contact') || l === 'member') ? 1 : r.labels.includes('former') ? 2 : 3);
+    orgs.sort((a, b) => rank(a) - rank(b) || a.entity.title.localeCompare(b.entity.title));
+    push('orgs', 'Organizations', orgs.map((r) => ({ entity: r.entity, sub: joinSub(r.labels.join(' · '), departmentOf(m, r.entity.id, id)) })));
+    for (const r of links.filter((x) => kindOf(x) === 'organization' && x.labels.includes('alumni'))) {
+      view.almaMater.push({ school: r.entity, fellows: alumniOf(m, r.entity.id).filter((e) => e.id !== id) });
+    }
+    push('projects', 'Projects', links.filter((r) => kindOf(r) === 'project').map((r) => ({ entity: r.entity, sub: plainSub(r) })));
+    push('events', 'Events & groups', links.filter((r) => ['event', 'group'].includes(kindOf(r))).map((r) => ({ entity: r.entity, sub: plainSub(r) })));
+    push('people', 'People', links.filter((r) => kindOf(r) === 'person').map((r) => ({ entity: r.entity, sub: personSub(r) })));
+    push('notes', 'Notes', links.filter((r) => kindOf(r) === 'note').map((r) => ({ entity: r.entity, sub: r.labels.join(' · ') })));
+    return view;
+  }
+
+  // Organizations, projects, events, groups, roles, notes: people first.
+  const people = links.filter((r) => kindOf(r) === 'person');
+  const status = (r: LinkRow) => (r.labels.includes('current') || r.labels.some((l) => l.includes('contact') || l === 'member' || l === 'direct report') ? 0 : r.labels.includes('former') ? 2 : r.labels.includes('alumni') ? 3 : 1);
+  const hasDepartments = people.some((r) => departmentOf(m, id, r.entity.id));
+  const groupOf = (r: LinkRow) => {
+    const s = status(r);
+    if (s === 2) return 'Former';
+    if (s === 3) return 'Alumni';
+    if (!hasDepartments) return undefined;
+    return departmentOf(m, id, r.entity.id) || 'No department';
+  };
+  const personItems = people
+    .map((r) => ({ r, s: status(r), g: groupOf(r) }))
+    .sort((a, b) => a.s - b.s || (a.g ?? '').localeCompare(b.g ?? '') || a.r.entity.title.localeCompare(b.r.entity.title))
+    .map(({ r, g }) => ({ entity: r.entity, sub: personSub(r), ...(g ? { group: g } : {}) }));
+  push('people', 'People', personItems);
+  // Projects at an organization: linked projects plus project nodes whose organization is this one.
+  const projects = new Map(links.filter((r) => kindOf(r) === 'project').map((r) => [r.entity.id, { entity: r.entity, sub: plainSub(r) }]));
+  for (const [eid, n] of m.nodeByEntity) if (n.org === id && n.node_type === 'project' && m.entities.has(eid) && !projects.has(eid)) projects.set(eid, { entity: m.entities.get(eid)!, sub: joinSub(nodeWhen(m, eid)) });
+  push('projects', 'Projects', [...projects.values()].sort((a, b) => a.entity.title.localeCompare(b.entity.title)));
+  push('orgs', 'Organizations', links.filter((r) => kindOf(r) === 'organization').map((r) => ({ entity: r.entity, sub: r.labels.join(' · ') })));
+  push('events', 'Events & groups', links.filter((r) => ['event', 'group'].includes(kindOf(r))).map((r) => ({ entity: r.entity, sub: plainSub(r) })));
+  push('notes', 'Notes', links.filter((r) => kindOf(r) === 'note').map((r) => ({ entity: r.entity, sub: r.labels.join(' · ') })));
+  return view;
+}
+
+/**
+ * Shared background for work: organizations (where someone worked or works), projects, events,
+ * groups. Schools have their own Alma mater section; Nick's past roles are "Known from" notes.
+ */
+export function sharedWork(m: Model, personId: string, limit = 20): { entity: Entity; via: string[] }[] {
+  const workedAt = (id: string) => (m.in.get(id) ?? []).some((x) => x.relation === 'works_at' || x.relation === 'worked_at') || [...m.personByEntity.values()].some((p) => p.current_org === id);
+  const skip = (viaId: string) => {
+    const e = m.entities.get(viaId);
+    if (!e || e.kind === 'role') return true;
+    return e.kind === 'organization' && alumniOf(m, viaId).length > 0 && !workedAt(viaId);
+  };
+  return sharedContext(m, personId, limit, skip);
+}
+
+// ------------------------------------------------------------------ cadence presets (0.2.1)
+/** One-tap reach-out cadences on the card; anything else is "Custom" (days in the edit form). */
+export const CADENCE_PRESETS: readonly [days: number, label: string][] = [
+  [0, 'Off'],
+  [14, '2 weeks'],
+  [30, 'Monthly'],
+  [90, 'Quarterly'],
+  [180, '6 months'],
+  [365, 'Yearly'],
+];
+
+export function cadenceLabel(days: number | null | undefined): string {
+  if (!days) return 'Off';
+  const preset = CADENCE_PRESETS.find(([d]) => d === days);
+  return preset ? preset[1] : `Every ${days} days`;
+}
+
+// ------------------------------------------------------------------ departments (0.3.0: on the organization)
+/**
+ * A person's department at one organization: the organization's own department list (migration
+ * 1765152000), else the older per-person field when that organization is their current one.
+ */
+export function departmentOf(m: Model, orgId: string, personEntityId: string): string | null {
+  const org = m.orgByEntity.get(orgId);
+  const listed = (org?.departments ?? []).find((d) => d.people.includes(personEntityId));
+  if (listed) return listed.name;
+  const p = m.personByEntity.get(personEntityId);
+  return p?.department && p.current_org === orgId && !(org?.departments ?? []).length ? p.department : null;
+}
+
+/** Department list for an organization, with a person moved to `dept` (null removes them from every department). */
+export function withDepartment(departments: Department[] | null | undefined, personEntityId: string, dept: string | null): Department[] {
+  const out = (departments ?? []).map((d) => ({ name: d.name, people: d.people.filter((x) => x !== personEntityId) }));
+  const name = dept?.trim().slice(0, 100);
+  if (name) {
+    let d = out.find((x) => x.name.toLowerCase() === name.toLowerCase());
+    if (!d) out.push((d = { name, people: [] }));
+    d.people.push(personEntityId);
+  }
+  return out.filter((d) => d.people.length || d.name === name).sort((a, b) => a.name.localeCompare(b.name));
+}
+
+// ------------------------------------------------------------------ shared background (0.3.0)
+export interface SharedRow {
+  entity: Entity;
+  /** 1: same department, project, event or group. 2: same organization or school. */
+  tier: 1 | 2;
+  reasons: string[];
+  /** A shared school or former organization with someone otherwise far from this contact. */
+  surprising: string | null;
+}
+
+/**
+ * Who shares background with this person, closest first: same department at an organization,
+ * same project / event / group, then same organization or school. "Surprising" marks a shared
+ * school or former organization with someone more than two steps away from this person in the
+ * network once those shared places are set aside: the connection you wouldn't have guessed.
+ */
+export function sharedBackground(m: Model, personId: string, limit = 30): SharedRow[] {
+  const neighbours = (id: string): string[] => [...(m.out.get(id) ?? []).map((e) => e.target), ...(m.in.get(id) ?? []).map((e) => e.source)];
+  const kind = (id: string) => m.entities.get(id)?.kind;
+  const myLinks = consolidatedLinks(m, personId);
+  const schools = new Set(myLinks.filter((r) => r.labels.includes('alumni')).map((r) => r.entity.id));
+  const formers = new Set(myLinks.filter((r) => r.labels.includes('former')).map((r) => r.entity.id));
+  const rows = new Map<string, { tier: 1 | 2; reasons: Set<string>; weak: Set<string> }>();
+  const note = (q: string, tier: 1 | 2, reason: string, weakVia?: string) => {
+    if (q === personId || kind(q) !== 'person') return;
+    let r = rows.get(q);
+    if (!r) rows.set(q, (r = { tier, reasons: new Set(), weak: new Set() }));
+    r.tier = Math.min(r.tier, tier) as 1 | 2;
+    r.reasons.add(reason);
+    if (weakVia) r.weak.add(weakVia);
+  };
+  for (const link of myLinks) {
+    const v = link.entity;
+    if (v.kind === 'role' || v.kind === 'person' || v.kind === 'note') continue;
+    const others = consolidatedLinks(m, v.id).filter((r) => r.entity.kind === 'person' && r.entity.id !== personId);
+    if (v.kind === 'organization') {
+      const myDept = departmentOf(m, v.id, personId);
+      const isSchool = schools.has(v.id) && !link.labels.some((l) => l === 'current' || l === 'former');
+      for (const o of others) {
+        const theirDept = departmentOf(m, v.id, o.entity.id);
+        if (myDept && theirDept === myDept) note(o.entity.id, 1, `${myDept} at ${v.title}`);
+        else if (isSchool) note(o.entity.id, 2, `went to ${v.title}`, v.id);
+        else note(o.entity.id, 2, v.title, formers.has(v.id) || o.labels.includes('former') ? v.id : undefined);
+      }
+    } else {
+      for (const o of others) note(o.entity.id, 1, v.title); // project, event, group
+    }
+  }
+  // Two-step neighbourhood that doesn't pass through the shared schools and former organizations.
+  const skip = new Set([...schools, ...formers]);
+  const near = new Set<string>([personId]);
+  let frontier = [personId];
+  for (let depth = 0; depth < 2; depth++) {
+    const next: string[] = [];
+    for (const n of frontier) {
+      for (const x of neighbours(n)) {
+        if (skip.has(x) || kind(x) === 'role' || near.has(x)) continue;
+        near.add(x);
+        next.push(x);
+      }
+    }
+    frontier = next;
+  }
+  const out: SharedRow[] = [];
+  for (const [q, r] of rows) {
+    const weakOnly = r.tier === 2 && r.weak.size > 0 && [...r.reasons].every((x) => [...r.weak].some((w) => x === m.entities.get(w)?.title || x === `went to ${m.entities.get(w)?.title}`));
+    const surprising = weakOnly && !near.has(q) ? [...r.reasons].join(', ') : null;
+    out.push({ entity: m.entities.get(q)!, tier: r.tier, reasons: [...r.reasons], surprising });
+  }
+  const rank = (x: SharedRow) => (x.tier === 1 ? 0 : x.surprising ? 1 : 2);
+  return out.sort((a, b) => rank(a) - rank(b) || b.reasons.length - a.reasons.length || a.entity.title.localeCompare(b.entity.title)).slice(0, limit);
+}
+
+// ------------------------------------------------------------------ vault extras (0.3.0)
+export const SENIORITY_LABEL: Record<string, string> = {
+  c_suite: 'C-Suite', csuite: 'C-Suite', executive: 'Executive', vp: 'VP', director: 'Director', manager: 'Manager', individual: 'Individual contributor', ic: 'Individual contributor',
+};
+/** "C-Suite", "Manager"…: seniority, else the vault's legacy tier as written. */
+export function seniorityOf(e: Entity): string | null {
+  const s = e.seniority?.trim();
+  if (s) return SENIORITY_LABEL[s.toLowerCase().replace(/[\s-]+/g, '_')] ?? s.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+  return e.tier_raw?.trim() || null;
+}
+
+/** Front-matter fields without a column of their own (pets, partner, hobbies…), values joined per key. */
+export function vaultAttributes(e: Entity): [string, string][] {
+  const list = Array.isArray(e.attributes) ? (e.attributes as { key?: unknown; ordinal?: unknown; value?: unknown }[]) : [];
+  const by = new Map<string, string[]>();
+  for (const a of list.slice().sort((x, y) => Number(x.ordinal ?? 0) - Number(y.ordinal ?? 0))) {
+    const k = typeof a.key === 'string' ? a.key : null;
+    const v = a.value === null || a.value === undefined ? '' : String(a.value).replace(/\[\[([^\]|]+)(\|[^\]]+)?\]\]/g, '$1').trim();
+    if (!k || !v) continue;
+    by.set(k, [...(by.get(k) ?? []), v]);
+  }
+  return [...by.entries()].map(([k, vs]) => [k.replace(/_/g, ' ').replace(/^\w/, (c) => c.toUpperCase()), vs.join(', ')]);
+}
+
+// ------------------------------------------------------------------ launching (0.4.0, ADR-007 over launcher.open)
+export type Channel = 'call' | 'text' | 'whatsapp' | 'linkedin' | 'email';
+export interface ReachTarget {
+  channel: Channel;
+  label: string;
+  /** Number, address or profile URL the action uses. */
+  value: string;
+}
+
+const digits = (s: string) => s.replace(/[^\d]/g, '');
+const isE164 = (s: string) => /^\+\d{7,15}$/.test(s);
+
+/** What this card can open, from its contact points: primary first, valid only. */
+export function reachTargets(m: Model, entityId: string): ReachTarget[] {
+  const pts = (m.points.get(entityId) ?? []).filter((c) => c.is_valid !== false).sort((a, b) => Number(!!b.is_primary) - Number(!!a.is_primary));
+  const first = (channels: string[]) => pts.find((c) => channels.includes(c.channel));
+  const out: ReachTarget[] = [];
+  const phone = first(['phone', 'google_voice']);
+  const wa = first(['whatsapp']) ?? phone;
+  const mail = first(['email']);
+  const li = pts.find((c) => c.channel === 'linkedin' && /^https:\/\/([a-z]+\.)?linkedin\.com\//i.test(c.value_norm || c.value));
+  if (phone && isE164(phone.value_norm)) {
+    out.push({ channel: 'call', label: 'Call', value: phone.value_norm }, { channel: 'text', label: 'Text', value: phone.value_norm });
+  }
+  if (wa && isE164(wa.value_norm)) out.push({ channel: 'whatsapp', label: 'WhatsApp', value: wa.value_norm });
+  if (li) out.push({ channel: 'linkedin', label: 'LinkedIn', value: li.value_norm || li.value });
+  if (mail && /^[^\s@<>"]+@[^\s@<>"]+$/.test(mail.value_norm)) out.push({ channel: 'email', label: 'Email', value: mail.value_norm });
+  return out;
+}
+
+/**
+ * The URL handed to launcher.open (allowed schemes there: https, tel, sms, mailto). Values are
+ * encoded; nothing from a note can add a parameter or change the scheme.
+ */
+export function launchUrl(t: ReachTarget, _identity?: Identity | null): string {
+  const enc = encodeURIComponent;
+  switch (t.channel) {
+    case 'call':
+      return `tel:${t.value}`;
+    case 'text':
+      return `sms:${t.value}`;
+    case 'whatsapp':
+      return `https://wa.me/${digits(t.value)}`;
+    case 'linkedin':
+      return t.value;
+    case 'email':
+      // Every account opens through mailto: Android's app chooser lets you pick Gmail or Outlook
+      // (D10 2026-11-29: ms-outlook:// did not open the Outlook app; the chooser was judged adequate).
+      return `mailto:${enc(t.value).replace(/%40/g, '@')}`;
+  }
+}
+
+/** Which app an identity's compose opens in (0.4.0's web openers read as the apps). */
+export function openerApp(o: Identity['opener'] | undefined): 'gmail' | 'outlook' | 'default' {
+  return o === 'gmail_app' || o === 'gmail_web' ? 'gmail' : o === 'outlook_app' || o === 'outlook_web' ? 'outlook' : 'default';
+}
+
+/** The reminder shown before an email opens: the app cannot be told which account to send from. */
+export function fromReminder(identity: Identity | null | undefined): string | null {
+  if (!identity) return null;
+  const app = openerApp(identity.opener);
+  if (app === 'default') return `Opens your mail app. Set From to ${identity.address} before you send.`;
+  return `Pick ${app === 'gmail' ? 'Gmail' : 'Outlook'}, then set From to ${identity.address} before you send.`;
+}
+
+/** The touch kind to preselect after a launch. */
+export const TOUCH_FOR: Record<Channel, string> = { call: 'Call', text: 'Message', whatsapp: 'Message', linkedin: 'Message', email: 'Email' };
+
+/** Account to preselect for a person: their remembered one, else the first. */
+export function identityFor(m: Model, entityId: string): Identity | null {
+  const pref = m.personByEntity.get(entityId)?.preferred_identity;
+  return m.identities.find((i) => i.id === pref) ?? m.identities[0] ?? null;
+}
+
+// ------------------------------------------------------------------ new contact from Supra (0.4.3)
+// Supra's calendar event sheet offers "Add to Contacts" for an attendee who is not a contact yet; it
+// opens route `/new?name=…&email=…`, which prefills this form. Nothing is saved until Save.
+
+export interface NewContactPrefill {
+  name: string;
+  email: string;
+}
+
+const EMAIL_OK = /^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]+$/;
+
+/** `/new?name=…&email=…` → the prefill, or null for any other route. Values are trimmed and capped. */
+export function parseNewRoute(route: string): NewContactPrefill | null {
+  const m = /^\/new(?:\?(.*))?$/.exec(route);
+  if (!m) return null;
+  const q = new URLSearchParams(m[1] ?? '');
+  const email = (q.get('email') ?? '').trim().toLowerCase().slice(0, 254);
+  return { name: (q.get('name') ?? '').trim().slice(0, 200), email: EMAIL_OK.test(email) ? email : '' };
+}
+
+/** The entity id of whoever already has this email address, so a second "Add" opens their card instead. */
+export function entityWithEmail(m: Model, email: string): string | null {
+  const e = email.trim().toLowerCase();
+  if (!e) return null;
+  for (const [entity, pts] of m.points) if (pts.some((p) => p.channel === 'email' && (p.value_norm || p.value).toLowerCase() === e)) return entity;
+  return null;
+}
+
+/** Records for a new person: entity, person and (when given) a primary email contact point. */
+export function newContactWrites(name: string, email: string): { ok: false; error: string } | { ok: true; entity: Record<string, unknown>; person: (entityId: string) => Record<string, unknown>; point: ((entityId: string) => Record<string, unknown>) | null } {
+  const title = name.trim().replace(/\s+/g, ' ').slice(0, 200);
+  if (!title) return { ok: false, error: 'Enter a name.' };
+  const e = email.trim().toLowerCase();
+  if (e && !EMAIL_OK.test(e)) return { ok: false, error: 'That email address does not look right.' };
+  return {
+    ok: true,
+    entity: { kind: 'person', kind_source: 'default', title, title_key: title.toLowerCase() },
+    person: (entityId) => ({ entity: entityId, display_name: title }),
+    point: e ? (entityId) => ({ entity: entityId, channel: 'email', value: e, value_norm: e, is_primary: true, is_valid: true, source: 'contacts-app' }) : null,
+  };
+}
+

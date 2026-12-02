@@ -1,11 +1,13 @@
 import type { Capabilities } from '@superapp/contracts/capabilities';
 import type { WelcomeMessage } from '@superapp/contracts/envelope';
+import type { HealthReadMetric, HealthReadResult, HealthStatus, HealthWriteRecord, HealthWriteResult, HealthWriteType } from '@superapp/contracts/health';
 import { BridgeClient, PortTransport, type CallOptions, type HostWindow, type Transport } from './client.ts';
 import { StandaloneTransport } from './standalone.ts';
 
 export { BridgeClient, BridgeError, PortTransport, SDK_VERSION, type CallOptions, type Transport } from './client.ts';
 export { StandaloneTransport } from './standalone.ts';
 export type { Capabilities, WelcomeMessage };
+export type { HealthBucket, HealthReadMetric, HealthReadResult, HealthStatus, HealthWriteRecord, HealthWriteResult, HealthWriteType, HealthMealType } from '@superapp/contracts/health';
 
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
 
@@ -15,6 +17,39 @@ export interface ConnectOptions {
   transport?: Transport;
   /** Forward uncaught errors and unhandled rejections via sys.log (default true). */
   captureErrors?: boolean;
+}
+
+export interface PickedFile {
+  name: string;
+  mime: string;
+  size: number;
+  dataBase64: string;
+}
+
+export interface SharedContent {
+  text?: string;
+  subject?: string;
+  files: PickedFile[];
+}
+
+export interface NotifyInput {
+  title: string;
+  body?: string;
+  /** `superapp://<this app>/...`: opened when the notification is tapped. */
+  deepLink?: string;
+  channel?: 'alerts' | 'nudges' | 'briefs' | 'status';
+  /** Stable id: posting again with the same id replaces the earlier notification. */
+  id?: string;
+  /** Local date-time to show it (`YYYY-MM-DDTHH:MM`); omitted = now. */
+  at?: string;
+  actions?: { id: string; label: string }[];
+}
+
+export interface NotifyResult {
+  id: string;
+  /** When it will show (quiet hours may move a nudge or brief later). */
+  at: string;
+  held: boolean;
 }
 
 export interface SuperApp {
@@ -28,6 +63,13 @@ export interface SuperApp {
     setTitle(title: string): Promise<void>;
     close(): Promise<void>;
     getContext(): Promise<{ appId: string; route: string; hosted: boolean }>;
+    /**
+     * API 1.2. Ask for Android Back while the app has its own screen to go back to (`true`), and
+     * give it back to the shell at the app's first screen (`false`), so Back there still leaves the app.
+     */
+    handleBack(enabled: boolean): Promise<void>;
+    /** Called for each Android Back press while handleBack(true) is in effect. */
+    onBack(handler: () => void): () => void;
   };
   sys: {
     capabilities(): Promise<Capabilities>;
@@ -47,6 +89,55 @@ export interface SuperApp {
     /** A write from this app was dead-lettered or conflicted; the owner resolves it in the Sync centre. */
     onSyncFailed(handler: (e: { collection: string; recordId: string; status: 'dead' | 'conflict'; error: string | null }) => void): () => void;
   };
+  /**
+   * API 1.3 (ADR-015). Declare `notify.post` (and `notify.alerts` for the `alerts` channel) in
+   * app.json. The shell adds the app's name, holds nudges and briefs during quiet hours, limits
+   * nudges to one per 3 hours, and hides the text on the lock screen.
+   */
+  /** API 1.4 (SA-2026-004 S4). Declare files.read / files.write; each asks for consent once. */
+  files: {
+    /** Opens the phone's picker (photo picker or files). Up to 10 files, 25 MB each. */
+    pick(opts?: { accept?: string[]; multiple?: boolean }): Promise<{ files: PickedFile[] }>;
+    /** Stores a file on your server (25 MB max). Apps only ever see their own files. */
+    upload(f: { name: string; mime: string; dataBase64: string; tags?: string[] }): Promise<{ id: string; name: string; mime: string; size: number }>;
+    get(id: string): Promise<PickedFile & { id: string }>;
+    /** A short-lived signed link (for sharing or opening outside Supra). */
+    getUrl(id: string): Promise<{ url: string; expiresAt: string }>;
+  };
+  nav: {
+    /** Android's share sheet (needs nav.open). */
+    share(s: { title?: string; text?: string; url?: string }): Promise<{ shared: boolean }>;
+  };
+  /** Something was shared to this app from Android (declare intents: [{ action: "share.receive", types }]). */
+  onShare(handler: (s: SharedContent) => void): () => void;
+  notify: {
+    post(n: NotifyInput): Promise<NotifyResult>;
+    cancel(id: string): Promise<void>;
+    /** An inline action was tapped (`{ id, action }`) while the app was running. */
+    onAction(handler: (e: { id: string; action: string }) => void): () => void;
+  };
+  device: {
+    haptics(style?: 'light' | 'medium' | 'heavy'): Promise<void>;
+    /** Health Connect through the shell (ADR-010). Declare device.health.read / .write in app.json. */
+    health: {
+      /** Availability and the Health Connect permissions the shell holds. No consent sheet. */
+      status(): Promise<HealthStatus>;
+      /** Shows the shell consent sheet (first time) and then Health Connect's permission dialog. */
+      request(q: { read?: HealthReadMetric[]; write?: HealthWriteType[] }): Promise<HealthStatus>;
+      /** Aggregates per local day (bucket 'day', default) or over the whole range ('none'). */
+      read(metrics: HealthReadMetric[], start: Date | string, end: Date | string, bucket?: 'day' | 'none'): Promise<HealthReadResult>;
+      /** Upserts by clientId (use the app's record id, so edits replace instead of duplicating). */
+      write(records: HealthWriteRecord[]): Promise<HealthWriteResult>;
+      delete(type: HealthWriteType, clientIds: string[]): Promise<{ deleted: number }>;
+    };
+  };
+}
+
+/** ISO instant with the local offset, so day buckets follow the owner's clock, not UTC. */
+export function isoLocal(d: Date): string {
+  const p = (n: number) => String(Math.abs(n)).padStart(2, '0');
+  const off = -d.getTimezoneOffset();
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}${off >= 0 ? '+' : '-'}${p(Math.trunc(off / 60))}:${p(off % 60)}`;
 }
 
 function isFramed(): boolean {
@@ -81,6 +172,8 @@ export function connect(opts: ConnectOptions): SuperApp {
       setTitle: (title) => done(call('app.setTitle', { title })),
       close: () => done(call('app.close')),
       getContext: () => call('app.getContext'),
+      handleBack: (enabled) => done(call('app.handleBack', { enabled })),
+      onBack: (handler) => client.onEvent('app.back', () => handler()),
     },
     sys: {
       capabilities: () => call('sys.capabilities'),
@@ -113,6 +206,32 @@ export function connect(opts: ConnectOptions): SuperApp {
         };
       },
       onSyncFailed: (handler) => client.onEvent('data.sync_failed', (p) => handler(p as Parameters<typeof handler>[0])),
+    },
+    files: {
+      pick: (opts = {}) => call('files.pick', { ...opts }, { timeoutMs: 120_000 }),
+      upload: (f) => call('files.upload', { ...f }, { timeoutMs: 120_000 }),
+      get: (id) => call('files.get', { id }, { timeoutMs: 60_000 }),
+      getUrl: (id) => call('files.getUrl', { id }),
+    },
+    nav: {
+      share: (s) => call('nav.share', { ...s }, { timeoutMs: 120_000 }),
+    },
+    onShare: (handler) => client.onEvent('share.received', (p) => handler(p as SharedContent)),
+    notify: {
+      post: (n) => call('notify.post', { ...n }),
+      cancel: (id) => done(call('notify.cancel', { id })),
+      onAction: (handler) => client.onEvent('notify.action', (p) => handler(p as { id: string; action: string })),
+    },
+    device: {
+      haptics: (style = 'light') => done(call('device.haptics', { style })),
+      health: {
+        status: () => call('device.health.status'),
+        request: (q) => call('device.health.request', q),
+        read: (metrics, start, end, bucket = 'day') =>
+          call('device.health.read', { metrics, start: typeof start === 'string' ? start : isoLocal(start), end: typeof end === 'string' ? end : isoLocal(end), bucket }),
+        write: (records) => call('device.health.write', { records }),
+        delete: (type, clientIds) => call('device.health.delete', { type, clientIds }),
+      },
     },
   };
 

@@ -5,11 +5,14 @@
   import { SHELL_VERSION, syncStatus } from '../shell.ts';
   import type { InspectorEntry, Rejection } from '../bridge/types.ts';
   import type { AppStatus } from '../host/lifecycle.ts';
+  import { DEPRECATED_APPS } from '../host/deprecated.ts';
 
-  const { shell, onBack }: { shell: Shell; onBack: () => void } = $props();
+  const { shell, onBack, onOpen }: { shell: Shell; onBack: () => void; onOpen: (appId: string) => void } = $props();
   // `shell` is a constant composition root and is never reassigned.
   // svelte-ignore state_referenced_locally
   const shellState = shell.state;
+  // svelte-ignore state_referenced_locally
+  const boot = shell.bootTiming;
   let rejections = $state<readonly Rejection[]>([]);
   let inspector = $state<readonly InspectorEntry[]>([]);
   let statuses = $state<readonly AppStatus[]>([]);
@@ -50,6 +53,7 @@
     <dt>Platform</dt><dd>{shell.broker.platform}</dd>
     <dt>WebView</dt><dd class="wrap">{webView}</dd>
     <dt>Live sessions</dt><dd data-testid="diag-sessions">{sessions}</dd>
+    <dt>Last start</dt><dd data-testid="diag-boot">Today shown at {$boot.paintedMs ?? '–'} ms{$boot.snapshotMs !== null ? ' (from snapshot)' : ''}; ready at {$boot.readyMs ?? '–'} ms</dd>
   </dl>
 </section>
 
@@ -68,6 +72,16 @@
       {/each}
     </tbody>
   </table>
+</section>
+
+<section class="section" aria-labelledby="fixtures-h">
+  <h2 id="fixtures-h">Bridge test apps</h2>
+  <p class="muted">Deprecated subapps kept to check the bridge (ADR-012). Not shown on the launcher.</p>
+  <div class="fixtures">
+    {#each statuses.filter((s) => DEPRECATED_APPS.has(s.appId)) as s (s.appId)}
+      <button type="button" data-testid={`tile-${s.appId}`} data-state={s.state} disabled={s.state === 'disabled'} onclick={() => onOpen(s.appId)}>Open {shell.bundles.get(s.appId)?.manifest.name ?? s.appId}</button>
+    {/each}
+  </div>
 </section>
 
 <section class="section">
@@ -114,7 +128,7 @@
     gap: var(--space-2);
     height: var(--header-height);
     padding: 0 var(--space-2);
-    background: var(--color-surface);
+    background: var(--color-bg);
     border-bottom: 1px solid var(--color-border);
   }
   h1 {
@@ -173,6 +187,11 @@
   }
   .muted {
     color: var(--color-text-muted);
+  }
+  .fixtures {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
   }
   label {
     display: block;

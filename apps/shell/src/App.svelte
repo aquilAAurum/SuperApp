@@ -2,18 +2,47 @@
   import { onMount } from 'svelte';
   import type { Shell } from './shell.ts';
   import Setup from './ui/Setup.svelte';
-  import Home from './ui/Home.svelte';
+  import Apps from './ui/Apps.svelte';
+  import Today from './ui/today/Today.svelte';
+  import Week from './ui/today/Week.svelte';
+  import QuickAdd from './ui/today/QuickAdd.svelte';
+  import { ymd } from './today/agenda.ts';
   import Diagnostics from './ui/Diagnostics.svelte';
   import Settings from './ui/Settings.svelte';
   import SyncCentre from './ui/SyncCentre.svelte';
+  import Permissions from './ui/Permissions.svelte';
+  import ShareTarget from './ui/ShareTarget.svelte';
+  import ContactSheet from './ui/today/ContactSheet.svelte';
+  import EventSheet from './ui/today/EventSheet.svelte';
   import Toasts from './ui/Toasts.svelte';
+  import ConsentSheet from './ui/ConsentSheet.svelte';
   import { showToast } from './ui/store.ts';
+  import Glyph from './ui/Glyph.svelte';
 
   const { shell }: { shell: Shell } = $props();
 
-  type View = 'loading' | 'setup' | 'home' | 'app' | 'diagnostics' | 'settings' | 'sync';
+  type View = 'loading' | 'setup' | 'home' | 'week' | 'apps' | 'app' | 'diagnostics' | 'settings' | 'sync' | 'permissions';
   let view = $state<View>('loading');
+  let selectedDay = $state(ymd(new Date()));
+  // First frame of Today (snapshot or live), for Diagnostics → Start-up.
+  $effect(() => {
+    if (view === 'home') requestAnimationFrame(() => shell.markPainted());
+  });
+  // Phone calendars (ADR-013 #2): read around the day being viewed, and every 5 minutes.
+  $effect(() => {
+    void shell.calendars.load(selectedDay);
+    const t = setInterval(() => void shell.calendars.load(selectedDay), 5 * 60_000);
+    return () => clearInterval(t);
+  });
+  let adding = $state(false);
+  const tabbed = $derived(view === 'home' || view === 'week' || view === 'apps' || view === 'settings');
   let activeApp = $state<string | null>(null);
+  // Sync centre and Diagnostics live in Settings (spec §5); Back returns to where they were opened from.
+  let returnTo = $state<View>('home');
+  function navigate(v: 'sync' | 'diagnostics' | 'settings' | 'permissions', from: View) {
+    returnTo = from;
+    view = v;
+  }
   let host: HTMLElement;
   // `shell` is a constant composition root and is never reassigned.
   // svelte-ignore state_referenced_locally
@@ -21,6 +50,12 @@
   // `shell` is a constant composition root and is never reassigned.
   // svelte-ignore state_referenced_locally
   const titles = shell.titles;
+  // svelte-ignore state_referenced_locally
+  const pendingShare = shell.pendingShare;
+  // svelte-ignore state_referenced_locally
+  const contactSheet = shell.contactSheet;
+  // svelte-ignore state_referenced_locally
+  const eventSheet = shell.eventSheet;
 
   $effect(() => {
     const t = $shellState.theme;
@@ -34,10 +69,13 @@
     view = 'home';
   }
 
-  async function open(appId: string) {
+  /** Opens an app, optionally on a route from a deep link (e.g. `/person/<id>`). */
+  async function open(appId: string, route = '/') {
     activeApp = appId;
     view = 'app';
+    shell.setRoute(appId, route);
     const st = await shell.lifecycle.launch(appId);
+    if (route !== '/') shell.navigateRunning(appId, route);
     if (st.state === 'crashed') {
       showToast(`${appId} could not start: ${st.lastError}`, 'error');
       goHome();
@@ -46,6 +84,7 @@
 
   onMount(() => {
     shell.mountHost(host);
+    shell.onNotificationOpen = (appId, route) => void open(appId, route);
     shell.onAppClosed = (appId) => {
       if (activeApp === appId) {
         activeApp = null;
@@ -62,8 +101,28 @@
     });
     let offBack = () => {};
     let offResume = () => {};
-    void shell.broker.onBackButton(() => (view === 'home' ? undefined : goHome())).then((f) => (offBack = f));
-    void shell.broker.onResume(() => void shell.refreshReachability()).then((f) => (offResume = f));
+    // SA-U4: Back closes the topmost surface; an open consent sheet counts as "not now".
+    void shell.broker
+      .onBackButton(() => {
+        if (shell.consent.get()) shell.decideConsent('dismiss');
+        else if (shell.pendingShare.get()) shell.dismissShare();
+        else if (shell.contactSheet.get()) shell.contactSheet.set(null);
+        else if (shell.eventSheet.get()) shell.eventSheet.set(null);
+        else if (adding) adding = false;
+        else if (view === 'app' && activeApp && shell.backToApp(activeApp)) return; // the app goes back one of its own screens
+        else if (view !== 'home') goHome();
+      })
+      .then((f) => (offBack = f));
+    void shell.broker
+      .onResume(() => {
+        void shell.refreshReachability();
+        void shell.calendars.load(selectedDay);
+      })
+      .then((f) => (offResume = f));
+    // R3 S2: paint Today from the snapshot while boot runs; boot's answer still wins (e.g. setup).
+    void shell.paintSnapshot().then((ok) => {
+      if (ok && view === 'loading') view = 'home';
+    });
     shell
       .boot()
       .then((v) => (view = v))
@@ -94,25 +153,99 @@
     {:else if view === 'setup'}
       <Setup {shell} onDone={() => (view = 'home')} />
     {:else if view === 'home'}
-      <Home {shell} onOpen={open} onNavigate={(v) => (view = v)} />
+      <Today {shell} day={selectedDay} onDay={(d) => (selectedDay = d)} onOpen={open} onNavigate={(v) => navigate(v, 'home')} onQuickAdd={() => (adding = true)} />
+    {:else if view === 'week'}
+      <Week {shell} day={selectedDay} onDay={(d) => (selectedDay = d)} onOpenDay={(d) => { selectedDay = d; view = 'home'; }} />
+    {:else if view === 'apps'}
+      <Apps {shell} onOpen={open} />
     {:else if view === 'sync'}
-      <SyncCentre {shell} onBack={() => (view = 'home')} />
+      <SyncCentre {shell} onBack={() => (view = returnTo)} />
+    {:else if view === 'permissions'}
+      <Permissions {shell} onBack={() => (view = returnTo)} />
     {:else if view === 'diagnostics'}
-      <Diagnostics {shell} onBack={() => (view = 'home')} />
+      <Diagnostics {shell} onBack={() => (view = returnTo)} onOpen={open} />
     {:else if view === 'settings'}
-      <Settings {shell} onBack={() => (view = 'home')} onSignedOut={() => (view = 'setup')} />
+      <Settings {shell} onBack={() => (view = 'home')} onSignedOut={() => (view = 'setup')} onNavigate={(v) => navigate(v, 'settings')} />
     {/if}
   </main>
 
   <section class="host" bind:this={host} hidden={view !== 'app'} aria-label="Running app" data-testid="subapp-host"></section>
+  {#if tabbed}
+    <nav class="tabs" aria-label="Main">
+      <button type="button" aria-current={view === 'home' ? 'page' : undefined} onclick={() => { view = 'home'; }}><Glyph name="focus" /><span>Today</span></button>
+      <button type="button" aria-current={view === 'week' ? 'page' : undefined} onclick={() => (view = 'week')}><Glyph name="calendar" /><span>Week</span></button>
+      <button type="button" class="add" aria-label="Add to agenda" data-testid="add-button" onclick={() => (adding = true)}><svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" /></svg></button>
+      <button type="button" aria-current={view === 'apps' ? 'page' : undefined} onclick={() => (view = 'apps')}><Glyph name="apps" /><span>Apps</span></button>
+      <button type="button" aria-current={view === 'settings' ? 'page' : undefined} onclick={() => (view = 'settings')}><Glyph name="settings" /><span>Settings</span></button>
+    </nav>
+  {/if}
+  {#if adding}
+    <QuickAdd {shell} day={selectedDay} onClose={() => (adding = false)} />
+  {/if}
+  {#if $contactSheet}
+    {#key $contactSheet.personId}
+      <ContactSheet
+        {shell}
+        sheet={$contactSheet}
+        onOpenContacts={(id) => {
+          shell.contactSheet.set(null);
+          void open('contacts', `/person/${id}`);
+        }}
+      />
+    {/key}
+  {/if}
+  {#if $eventSheet}
+    {#key $eventSheet.id}
+      <EventSheet {shell} item={$eventSheet} onOpenApp={(appId, route) => void open(appId, route)} />
+    {/key}
+  {/if}
+  {#if $pendingShare}
+    <ShareTarget {shell} item={$pendingShare} onOpen={(appId) => void open(appId)} />
+  {/if}
+  <ConsentSheet {shell} />
   <Toasts />
 </div>
 
 <style>
+  .tabs {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    align-items: center;
+    height: var(--nav-height);
+    background: var(--color-bg);
+    border-top: 1px solid var(--color-border);
+  }
+  .tabs button {
+    min-height: var(--tap-target);
+    padding: 0;
+    border: 0;
+    background: none;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    font-size: var(--font-size-xs);
+    font-weight: var(--weight-medium);
+    color: var(--color-text-muted);
+  }
+  .tabs button[aria-current='page'] {
+    color: var(--color-accent);
+    font-weight: var(--weight-semibold);
+  }
+  .tabs .add {
+    justify-self: center;
+    width: 52px;
+    height: 52px;
+    border-radius: 50%;
+    background: var(--color-accent-fill);
+    color: var(--color-accent-text);
+  }
   .shell {
     display: flex;
     flex-direction: column;
     height: 100%;
+    overflow: hidden;
   }
   .app-bar {
     display: flex;
@@ -120,11 +253,18 @@
     gap: var(--space-2);
     height: var(--header-height);
     padding: 0 var(--space-2);
-    background: var(--color-surface);
+    background: var(--color-bg);
     border-bottom: 1px solid var(--color-border);
+  }
+  .app-bar button {
+    border: 0;
+    background: none;
+    min-width: var(--tap-target);
+    padding: 0;
   }
   .app-bar h1 {
     font-size: var(--font-size-lg);
+    font-weight: var(--weight-semibold);
     margin: 0;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -132,7 +272,10 @@
   }
   .content {
     flex: 1;
-    overflow: auto;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    overscroll-behavior-y: contain;
   }
   .content[hidden],
   .host[hidden] {

@@ -1,3 +1,7 @@
+import { createHash } from 'node:crypto';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { zipSync } from 'fflate';
 import { beforeAll, describe, expect, it } from 'vitest';
 
 const PB = process.env.PB_URL ?? 'http://127.0.0.1:8090';
@@ -89,6 +93,16 @@ describe('POST /api/sa/ops (version + idempotency hooks)', () => {
     expect(stale.body.server.displayName).toBe('B');
   });
 
+  it('restore brings back a soft-deleted record (ADR-005)', async () => {
+    const id = rid();
+    await api('/api/sa/ops', { token: user, body: { opId: opId(), collection: 'core_people', recordId: id, op: 'create', payload: { displayName: 'A' } } });
+    const del = await api('/api/sa/ops', { token: user, body: { opId: opId(), collection: 'core_people', recordId: id, op: 'delete', baseVersion: 1 } });
+    expect(del.body.record).toMatchObject({ deleted: true, version: 2 });
+    const res = await api('/api/sa/ops', { token: user, body: { opId: opId(), collection: 'core_people', recordId: id, op: 'restore', payload: { displayName: 'A2' }, baseVersion: 2 } });
+    expect(res.status).toBe(200);
+    expect(res.body.record).toMatchObject({ deleted: false, version: 3, displayName: 'A2' });
+  });
+
   it('rejects invalid records with 400 and writes nothing', async () => {
     const id = rid();
     const r = await api('/api/sa/ops', { token: user, body: { opId: opId(), collection: 'core_people', recordId: id, op: 'create', payload: { displayName: '' } } });
@@ -100,6 +114,126 @@ describe('POST /api/sa/ops (version + idempotency hooks)', () => {
   it('requires auth', async () => {
     const r = await api('/api/sa/ops', { body: { opId: opId(), collection: 'core_people', recordId: rid(), op: 'create', payload: { displayName: 'x' } } });
     expect(r.status).toBe(401);
+  });
+});
+
+describe('contacts subapp collections (SA-2026-007)', () => {
+  const op = (collection: string, recordId: string, o: string, payload?: Record<string, unknown>, baseVersion?: number) =>
+    api('/api/sa/ops', { token: user, body: { opId: opId(), collection, recordId, op: o, ...(payload ? { payload } : {}), ...(baseVersion ? { baseVersion } : {}) } });
+  const core = async (id: string) => (await api(`/api/collections/core_people/records/${id}`, { token: user })).body;
+
+  it('mirror each contact into core_people (same id), with phones and emails, through delete and restore', async () => {
+    const id = rid();
+    expect((await op('contacts_entities', id, 'create', { kind: 'person', title: 'Ava Torres', title_key: 'ava torres' })).status).toBe(200);
+    expect((await op('contacts_people', id, 'create', { entity: id, display_name: 'Ava Torres' })).status).toBe(200);
+    expect((await op('contacts_contact_points', rid(), 'create', { entity: id, channel: 'phone', value: '(555) 010-2030', value_norm: '+15550102030', is_primary: true, is_valid: true, source: 'vault:phone' })).status).toBe(200);
+    expect((await op('contacts_contact_points', rid(), 'create', { entity: id, channel: 'email', value: 'ava@example.com', value_norm: 'ava@example.com', is_primary: true, is_valid: true, source: 'vault:email' })).status).toBe(200);
+
+    let c = await core(id);
+    expect(c).toMatchObject({ id, displayName: 'Ava Torres', owner: userId, deleted: false, sourceIds: { contacts: id } });
+    expect(c.phones).toEqual([{ e164: '+15550102030', type: 'phone', label: null, primary: true }]);
+    expect(c.emails).toEqual([{ address: 'ava@example.com', label: null, primary: true }]);
+    const person = (await api(`/api/collections/contacts_people/records/${id}`, { token: user })).body;
+    expect(person.core_person).toBe(id);
+
+    const del = await op('contacts_people', id, 'delete', undefined, person.version);
+    expect(del.status).toBe(200);
+    expect((await core(id)).deleted).toBe(true);
+    expect((await op('contacts_people', id, 'restore', undefined, del.body.record.version)).status).toBe(200);
+    c = await core(id);
+    expect(c.deleted).toBe(false);
+    expect(c.phones).toHaveLength(1);
+  });
+
+  it('serve the reach-out and backlinks SQL views to the owner only', async () => {
+    const id = rid();
+    await op('contacts_entities', id, 'create', { kind: 'person', title: 'Ben Okafor', title_key: 'ben okafor' });
+    await op('contacts_people', id, 'create', { entity: id, display_name: 'Ben Okafor', cadence_days: 30, last_touch: '2026-10-01' });
+    const view = await api(`/api/collections/contacts_reach_out/records?filter=${encodeURIComponent(`entity="${id}"`)}`, { token: user });
+    expect(view.body.items[0]).toMatchObject({ display_name: 'Ben Okafor', due_on: '2026-10-31' });
+    const anon = await api('/api/collections/contacts_reach_out/records');
+    expect(anon.body.totalItems ?? 0).toBe(0);
+    const direct = await api('/api/collections/contacts_people/records', { token: user, body: { entity: id, display_name: 'x', owner: userId, version: 1 } });
+    expect(direct.status).toBe(403);
+  });
+});
+
+describe('contacts sending accounts (contacts_identities, ADR-007)', () => {
+  it('sync through the ops route, owner-only, no direct writes; people remember a preferred account', async () => {
+    const op = (collection: string, recordId: string, o: string, payload?: Record<string, unknown>) =>
+      api('/api/sa/ops', { token: user, body: { opId: opId(), collection, recordId, op: o, ...(payload ? { payload } : {}) } });
+    const acct = rid();
+    expect((await op('contacts_identities', acct, 'create', { label: 'Baypath', kind: 'email', address: 'nick@baypath.example', opener: 'gmail_web' })).status).toBe(200);
+    expect((await op('contacts_identities', rid(), 'create', { label: 'Bad', kind: 'email', address: 'x@y.example', opener: 'intent' })).status).toBe(400);
+    // 0.4.1 opens the apps (D10 2026-11-29); the 0.4.0 web values stay valid.
+    for (const o of ['gmail_app', 'outlook_app']) expect((await op('contacts_identities', rid(), 'create', { label: o, kind: 'email', address: `${o}@example.test`, opener: o })).status).toBe(200);
+    const mine = await api(`/api/collections/contacts_identities/records/${acct}`, { token: user });
+    expect(mine.body).toMatchObject({ label: 'Baypath', opener: 'gmail_web', version: 1 });
+    expect((await api(`/api/collections/contacts_identities/records/${acct}`)).status).toBeGreaterThanOrEqual(400);
+    expect((await api('/api/collections/contacts_identities/records', { token: user, body: { label: 'X', kind: 'email', address: 'a@b.c', opener: 'mailto' } })).status).toBeGreaterThanOrEqual(400);
+    const pid = rid();
+    await op('contacts_entities', pid, 'create', { kind: 'person', title: 'Pref Person', title_key: 'pref person' });
+    expect((await op('contacts_people', pid, 'create', { entity: pid, display_name: 'Pref Person', preferred_identity: acct })).status).toBe(200);
+  });
+});
+
+describe('eatwell subapp collections (SA-2026-008)', () => {
+  const op = (collection: string, recordId: string, o: string, payload?: Record<string, unknown>, baseVersion?: number) =>
+    api('/api/sa/ops', { token: user, body: { opId: opId(), collection, recordId, op: o, ...(payload ? { payload } : {}), ...(baseVersion ? { baseVersion } : {}) } });
+
+  it('take diary entries, weights, water and settings through ops, versioned and owner-only', async () => {
+    const e = rid();
+    const created = await op('eatwell_entries', e, 'create', { date: '2026-11-28', meal: 'breakfast', name: 'Banana', servings: 2, serving_label: '1 medium (118 g)', food_ref: 'b:banana', kcal: 210, protein_g: 2.6, carbs_g: 54 });
+    expect(created.status).toBe(200);
+    expect(created.body.record).toMatchObject({ id: e, version: 1, kcal: 210, meal: 'breakfast' });
+    const updated = await op('eatwell_entries', e, 'update', { servings: 1, kcal: 105 }, 1);
+    expect(updated.body.record).toMatchObject({ version: 2, kcal: 105 });
+    expect((await op('eatwell_weights', rid(), 'create', { date: '2026-11-28', kg: 85.2 })).status).toBe(200);
+    expect((await op('eatwell_water', rid(), 'create', { date: '2026-11-28', ml: 250 })).status).toBe(200);
+    expect((await op('eatwell_settings', rid(), 'create', { units: 'imperial', rate_kg_week: -0.5, protein_pct: 30, carbs_pct: 40, fat_pct: 30, exercise_adds: true })).status).toBe(200);
+    const direct = await api('/api/collections/eatwell_entries/records', { token: user, body: { date: '2026-11-28', meal: 'lunch', name: 'x', owner: userId, version: 1 } });
+    expect(direct.status).toBe(403);
+    const anon = await api('/api/collections/eatwell_entries/records');
+    expect(anon.body.totalItems ?? 0).toBe(0);
+  });
+
+  it('take recipes, plan items and groceries (R3) through ops', async () => {
+    const r = rid();
+    const recipe = await op('eatwell_recipes', r, 'create', { name: 'Stir-fry', yield_servings: 4, ingredients: [{ qty: 2, unit: 'cup', name: 'rice' }], kcal: 520 });
+    expect(recipe.status).toBe(200);
+    expect(recipe.body.record.ingredients).toEqual([{ qty: 2, unit: 'cup', name: 'rice' }]);
+    expect((await op('eatwell_plan', rid(), 'create', { date: '2026-11-30', meal: 'dinner', name: 'Stir-fry', recipe_id: r, servings: 2, kcal: 520 })).status).toBe(200);
+    const g = rid();
+    expect((await op('eatwell_groceries', g, 'create', { name: 'rice', qty: 1, unit: 'cup', aisle: 'Pantry', checked: false, source: 'plan:2026-11-30' })).status).toBe(200);
+    expect((await op('eatwell_groceries', g, 'update', { checked: true }, 1)).body.record).toMatchObject({ checked: true, version: 2 });
+    expect((await op('eatwell_groceries', rid(), 'create', { name: 'x', aisle: 'Garden' })).status).toBe(400);
+    expect((await op('eatwell_plan', rid(), 'create', { date: '2026-11-30', meal: 'second breakfast', name: 'x' })).status).toBe(400);
+  });
+
+  it('settings take meal reminder times (R2) and reject bad ones', async () => {
+    const id = rid();
+    const ok = await op('eatwell_settings', id, 'create', { remind_meals: true, remind_breakfast: '07:30', remind_lunch: '', remind_dinner: '19:00' });
+    expect(ok.status).toBe(200);
+    expect(ok.body.record).toMatchObject({ remind_meals: true, remind_breakfast: '07:30', remind_lunch: '' });
+    expect((await op('eatwell_settings', rid(), 'create', { remind_dinner: '7pm' })).status).toBe(400);
+  });
+
+  it('take gut check-ins (R2 slice 3), including a 0 score, and the avoid list', async () => {
+    const id = rid();
+    const ok = await op('eatwell_symptoms', id, 'create', { date: '2026-12-01', at: '2026-12-01T09:00:00.000Z', overall: 0, scores: { bloating: 7 }, bristol: 4, notes: 'fine' });
+    expect(ok.status).toBe(200);
+    expect(ok.body.record).toMatchObject({ overall: 0, scores: { bloating: 7 }, bristol: 4 });
+    expect((await op('eatwell_symptoms', id, 'update', { bristol: null }, 1)).body.record).toMatchObject({ bristol: 0, version: 2 });
+    expect((await op('eatwell_symptoms', rid(), 'create', { date: '2026-12-01', at: 'x', overall: 11 })).status).toBe(400);
+    expect((await op('eatwell_symptoms', rid(), 'create', { date: '2026-12-01', at: 'x', overall: 2, bristol: 9 })).status).toBe(400);
+    const s = await op('eatwell_settings', rid(), 'create', { avoid: ['dairy', 'onion'] });
+    expect(s.body.record.avoid).toEqual(['dairy', 'onion']);
+  });
+
+  it('reject malformed diary records', async () => {
+    expect((await op('eatwell_entries', rid(), 'create', { date: '28/11/2026', meal: 'breakfast', name: 'Bad date' })).status).toBe(400);
+    expect((await op('eatwell_entries', rid(), 'create', { date: '2026-11-28', meal: 'brunch', name: 'Bad meal' })).status).toBe(400);
+    expect((await op('eatwell_weights', rid(), 'create', { date: '2026-11-28', kg: 5000 })).status).toBe(400);
   });
 });
 
@@ -118,5 +252,295 @@ describe('access rules', () => {
     const view = await api(`/api/collections/core_integrations/records/${c.body.id}`, { token: user });
     expect(view.status).toBeGreaterThanOrEqual(403);
     expect(JSON.stringify([list.body, view.body])).not.toContain('sk-test-secret');
+  });
+});
+
+describe('published subapps (ADR-009)', () => {
+  // Must be the inbox of the server under test: <hooksDir>/../subapps_inbox (server/subapps_inbox in the
+  // Linux job; the Windows job sets SUPRA_SUBAPPS_INBOX to the installed copy's inbox).
+  const inbox = `${process.env.SUPRA_SUBAPPS_INBOX ?? fileURLToPath(new URL('../../subapps_inbox', import.meta.url))}/`;
+  const id = `itest${Date.now().toString(36)}`.slice(0, 20);
+  const m = (version: string) => ({ id, name: 'Itest', version, sdk: '>=1.0 <2.0', entry: 'index.html', formFactors: ['phone'], scopes: { required: [], optional: [] }, collections: [], events: { emits: [], listens: [] }, deepLinks: [], intents: [], car: null, background: { tasks: [] } });
+  const put = (version: string, opts: { sha?: string; manifestId?: string } = {}) => {
+    const zip = zipSync({ 'app.json': new TextEncoder().encode(JSON.stringify(m(version))), 'index.html': new TextEncoder().encode(`<p>${version}</p>`) });
+    const sha = createHash('sha256').update(zip).digest('hex');
+    const dir = `${inbox}${id}`;
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(`${dir}/${id}-${version}.zip`, zip);
+    writeFileSync(`${dir}/${id}-${version}.zip.sha256`, `${opts.sha ?? sha}  ${id}-${version}.zip\n`);
+    writeFileSync(`${dir}/${id}-${version}.json`, JSON.stringify({ ...m(version), id: opts.manifestId ?? id }));
+    return { zip, sha };
+  };
+
+  it('imports new bundles from the inbox once, refuses bad ones, and serves zips only with a file token', async () => {
+    const good = put('1.0.0');
+    put('1.0.1', { manifestId: 'someoneelse' });
+    put('not-a-version');
+    try {
+      const denied = await api('/api/sa/subapps/import', { method: 'POST', token: user });
+      expect(denied.status).toBeGreaterThanOrEqual(401); // owner token is not a superuser
+      const r = await api('/api/sa/subapps/import', { method: 'POST', token: su });
+      expect(r.status).toBe(200);
+      // Other bundles may share the inbox (the Windows job syncs published/ first); check only ours.
+      expect(r.body.imported.filter((x: string) => x.startsWith(`${id}@`))).toEqual([`${id}@1.0.0`]);
+      expect(r.body.errors.filter((e: { path: string }) => e.path.startsWith(`${id}/`)).map((e: { reason: string }) => e.reason).sort()).toEqual(['manifest id/version/entry do not match the file name', 'version not-a-version is not semantic (1.2.3)']);
+      const again = await api('/api/sa/subapps/import', { method: 'POST', token: su });
+      expect(again.body.imported.filter((x: string) => x.startsWith(`${id}@`))).toEqual([]);
+
+      const list = await api(`/api/collections/subapps/records?filter=${encodeURIComponent(`appId = "${id}"`)}`, { token: user });
+      expect(list.status).toBe(200);
+      expect(list.body.items).toHaveLength(1);
+      const rec = list.body.items[0];
+      expect(rec).toMatchObject({ appId: id, version: '1.0.0', sha256: good.sha, channel: 'stable' });
+      const anon = await api(`/api/collections/subapps/records?filter=${encodeURIComponent(`appId = "${id}"`)}`);
+      expect(anon.body.items ?? []).toHaveLength(0);
+
+      const fileUrl = `${PB}/api/files/subapps/${rec.id}/${rec.bundle}`;
+      expect((await fetch(fileUrl)).status).toBe(404); // protected field: no token, no file
+      const tok = await api('/api/files/token', { method: 'POST', token: user });
+      const dl = await fetch(`${fileUrl}?token=${tok.body.token}`);
+      expect(dl.status).toBe(200);
+      expect(createHash('sha256').update(new Uint8Array(await dl.arrayBuffer())).digest('hex')).toBe(good.sha);
+
+      const write = await api('/api/collections/subapps/records', { token: user, body: { appId: id, version: '9.9.9' } });
+      expect(write.status).toBeGreaterThanOrEqual(400); // clients cannot publish
+    } finally {
+      rmSync(`${inbox}${id}`, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('files.upload route (SA-2026-004 S4, D4)', () => {
+  const upload = (form: FormData, token?: string) => fetch(`${PB}/api/sa/files`, { method: 'POST', headers: token ? { authorization: token } : {}, body: form }).then(async (r) => ({ status: r.status, body: await r.json().catch(() => null) }));
+  const form = (fields: Record<string, string>, file?: { name: string; data: string; type: string }) => {
+    const f = new FormData();
+    for (const [k, v] of Object.entries(fields)) f.append(k, v);
+    if (file) f.append('file', new Blob([file.data], { type: file.type }), file.name);
+    return f;
+  };
+
+  it('stores an owner file with the app id stamped by the shell, readable with a file token', async () => {
+    const r = await upload(form({ app: 'eatwell', name: 'plate.txt', mime: 'text/plain', tags: '["meal"]' }, { name: 'plate.txt', data: 'chicken and rice', type: 'text/plain' }), user);
+    expect(r.status).toBe(200);
+    expect(r.body).toMatchObject({ name: 'plate.txt', mime: 'text/plain', size: 16 });
+    const rec = await api(`/api/collections/core_files/records/${r.body.id}`, { token: user });
+    expect(rec.body).toMatchObject({ name: 'plate.txt', sourceApp: 'eatwell', owner: userId, version: 1, deleted: false, tags: ['meal'] });
+    const tok = await api('/api/files/token', { method: 'POST', token: user });
+    const file = await fetch(`${PB}/api/files/core_files/${r.body.id}/${rec.body.file}?token=${tok.body.token}`);
+    expect(await file.text()).toBe('chicken and rice');
+    // Protected: no token, no file.
+    expect((await fetch(`${PB}/api/files/core_files/${r.body.id}/${rec.body.file}`)).status).toBeGreaterThanOrEqual(400);
+  });
+
+  it('refuses anonymous callers, bad app ids, bad tags and missing files', async () => {
+    const f = { name: 'x.txt', data: 'x', type: 'text/plain' };
+    expect((await upload(form({ app: 'eatwell' }, f))).status).toBeGreaterThanOrEqual(401);
+    expect((await upload(form({ app: 'Bad App' }, f), user)).status).toBe(400);
+    expect((await upload(form({ app: 'eatwell', tags: 'not json' }, f), user)).status).toBe(400);
+    expect((await upload(form({ app: 'eatwell' }), user)).status).toBe(400);
+  });
+});
+
+describe('log touch route (ADR-012 #3, T-50)', () => {
+  const op = (collection: string, recordId: string, o: string, payload?: Record<string, unknown>) =>
+    api('/api/sa/ops', { token: user, body: { opId: opId(), collection, recordId, op: o, ...(payload ? { payload } : {}) } });
+  const touch = (body: Record<string, unknown>, token: string | undefined = user) => api('/api/sa/contacts/touch', { method: 'POST', token, body });
+
+  it('logs an interaction, moves last_touch, clears the reach-out, and is idempotent per opId', async () => {
+    const id = rid();
+    await op('contacts_entities', id, 'create', { kind: 'person', title: 'Mia Lund', title_key: 'mia lund' });
+    await op('contacts_people', id, 'create', { entity: id, display_name: 'Mia Lund', preferred_channel: 'WhatsApp', cadence_days: 30 });
+    const key = `contacts:reach_out:${id}`;
+    const before = await api(`/api/collections/core_agenda/records?filter=${encodeURIComponent(`source_key="${key}"`)}`, { token: user });
+    expect(before.body.items[0]).toMatchObject({ deleted: false, notes: 'No touch logged yet' });
+    const core = await api(`/api/collections/core_people/records/${id}`, { token: user });
+    expect(core.body).toMatchObject({ displayName: 'Mia Lund', preferredChannel: 'WhatsApp' });
+
+    const o = `op_${rid()}`;
+    const r = await touch({ opId: o, person: id, kind: 'Call', note: 'Caught up' });
+    expect(r.status).toBe(200);
+    expect(r.body).toMatchObject({ duplicate: false });
+    const again = await touch({ opId: o, person: id, kind: 'Call' });
+    expect(again.body).toEqual({ id: r.body.id, duplicate: true });
+
+    const ints = await api(`/api/collections/contacts_interactions/records?filter=${encodeURIComponent(`entity="${id}"`)}`, { token: user });
+    expect(ints.body.items).toHaveLength(1);
+    expect(ints.body.items[0]).toMatchObject({ kind: 'Call', summary: 'Caught up', source: 'supra-today', owner: userId, version: 1 });
+    const person = await api(`/api/collections/contacts_people/records/${id}`, { token: user });
+    expect(person.body.last_touch).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    const after = await api(`/api/collections/core_agenda/records?filter=${encodeURIComponent(`source_key="${key}"`)}`, { token: user });
+    // Touched today with a 30-day cadence: due in a month, so no longer overdue.
+    expect(after.body.items[0].notes).toBe('');
+    expect(after.body.items[0].start > person.body.last_touch).toBe(true);
+  });
+
+  it("refuses anonymous callers, bad input and other owners' contacts", async () => {
+    expect((await touch({ opId: 'op_12345678', person: 'aaaaaaaaaaaaaaa', kind: 'Call' }, undefined)).status).toBeGreaterThanOrEqual(401);
+    expect((await touch({ opId: 'op_12345678', person: 'aaaaaaaaaaaaaaa', kind: 'Hug' })).status).toBe(400);
+    expect((await touch({ opId: 'op_12345678', person: 'aaaaaaaaaaaaaaa', kind: 'Call' })).status).toBe(404);
+  });
+});
+
+describe('news digest (ADR-014, Refresh R2 S3)', () => {
+  it('keeps sources owner-only and adds the starter list once', async () => {
+    const r = await api('/api/sa/digest/starters', { method: 'POST', token: user });
+    expect(r.status).toBe(200);
+    expect(r.body).toEqual({ added: 4 });
+    expect((await api('/api/sa/digest/starters', { method: 'POST', token: user })).status).toBe(409);
+    const list = await api('/api/collections/digest_sources/records?sort=sort', { token: user });
+    expect(list.body.items.map((x: { name: string; status: string }) => [x.name, x.status])).toEqual([
+      ['Milford Daily News', 'pending'],
+      ['Milford Free Press', 'pending'],
+      ['Milford TV', 'pending'],
+      ['Local Raydio', 'pending'],
+    ]);
+    // Someone else's owner id is refused; anonymous callers see nothing.
+    expect((await api('/api/collections/digest_sources/records', { token: user, body: { owner: 'aaaaaaaaaaaaaaa', name: 'x', kind: 'feed', input: 'https://x.example/' } })).status).toBeGreaterThanOrEqual(400);
+    expect((await api('/api/collections/digest_sources/records')).body?.items ?? []).toHaveLength(0);
+    expect((await api('/api/sa/digest/refresh', { method: 'POST' })).status).toBeGreaterThanOrEqual(401);
+    // Remove the starters so the refresh below never reaches the real sites from CI.
+    for (const x of list.body.items as { id: string }[]) expect((await api(`/api/collections/digest_sources/records/${x.id}`, { method: 'DELETE', token: user })).status).toBe(204);
+  });
+
+  it('a refresh records a failing source and publishes "No new local news"; a second refresh within a minute is refused', async () => {
+    const src = await api('/api/collections/digest_sources/records', { token: user, body: { owner: userId, name: 'Nowhere', kind: 'feed', input: 'https://feeds.invalid/rss', status: 'pending' } });
+    expect(src.status).toBe(200);
+    const r = await api('/api/sa/digest/refresh', { method: 'POST', token: user });
+    expect(r.status).toBe(200);
+    expect(r.body).toEqual({ sources: 1, working: 0 });
+    const after = await api(`/api/collections/digest_sources/records/${src.body.id}`, { token: user });
+    expect(after.body).toMatchObject({ status: 'failing', items: 0 });
+    expect(after.body.last_error).not.toBe('');
+    const g = await api(`/api/collections/core_glances/records?filter=${encodeURIComponent('app_id="news"')}`, { token: user });
+    expect(g.body.items).toEqual([expect.objectContaining({ key: 'news_none', title: 'Local news', detail: 'No new local news', deleted: false })]);
+    expect((await api('/api/sa/digest/refresh', { method: 'POST', token: user })).status).toBe(429);
+  });
+});
+
+describe('server push through ntfy (ADR-015, SA-2026-004 S3)', () => {
+  it('gives each device a hidden secret topic and the owner a subscription address', async () => {
+    const rec = await api(`/api/collections/core_devices/records/${deviceId}`, { token: user });
+    expect(rec.status).toBe(200);
+    expect(rec.body).not.toHaveProperty('ntfy_topic'); // hidden from the normal API
+    const sub = await api(`/api/sa/notify/subscription?device=${deviceId}`, { token: user });
+    expect(sub.status).toBe(200);
+    expect(sub.body.topic).toMatch(/^supra-[a-z0-9]{24}$/);
+    // CI sets no public ntfy URL, so there is nothing to subscribe to yet.
+    expect(sub.body).toMatchObject({ url: null, configured: false });
+    const again = await api(`/api/sa/notify/subscription?device=${deviceId}`, { token: user });
+    expect(again.body.topic).toBe(sub.body.topic);
+  });
+
+  it('refuses other people and anonymous callers', async () => {
+    expect((await api(`/api/sa/notify/subscription?device=${deviceId}`)).status).toBeGreaterThanOrEqual(401);
+    expect((await api('/api/sa/notify/subscription?device=aaaaaaaaaaaaaaa', { token: user })).status).toBe(404);
+    expect((await api('/api/sa/notify/test', { method: 'POST' })).status).toBeGreaterThanOrEqual(401);
+  });
+
+  it('a test push reports per-device results without failing when ntfy is not running', async () => {
+    const r = await api('/api/sa/notify/test', { method: 'POST', token: user });
+    expect(r.status).toBe(200);
+    expect(r.body.devices).toBeGreaterThanOrEqual(1);
+    expect(r.body.sent).toBe(0); // no ntfy server in CI
+  });
+});
+
+describe('Today projections (SA-2026-009, ADR-011)', () => {
+  const op = (collection: string, recordId: string, o: string, payload?: Record<string, unknown>, baseVersion?: number) =>
+    api('/api/sa/ops', { token: user, body: { opId: opId(), collection, recordId, op: o, ...(payload ? { payload } : {}), ...(baseVersion ? { baseVersion } : {}) } });
+  const agenda = async (key: string) =>
+    (await api(`/api/collections/core_agenda/records?filter=${encodeURIComponent(`source_key="${key}"`)}`, { token: user })).body.items as Record<string, unknown>[];
+
+  it('projects a contact key date and a reach-out due date into core_agenda', async () => {
+    const id = rid();
+    await op('contacts_entities', id, 'create', { kind: 'person', title: 'Cleo Park', title_key: 'cleo park' });
+    await op('contacts_people', id, 'create', { entity: id, display_name: 'Cleo Park', next_touch: '2030-01-15' });
+    const kd = rid();
+    expect((await op('contacts_key_dates', kd, 'create', { entity: id, kind: 'birthday', month: 6, day: 1, recurring: true, source: 'test' })).status).toBe(200);
+
+    const [birthday] = await agenda(`contacts:key_date:${kd}`);
+    expect(birthday).toMatchObject({ kind: 'date', title: 'Birthday: Cleo Park', all_day: true, source_app: 'contacts', person: id, deleted: false, version: 1 });
+    const [reach] = await agenda(`contacts:reach_out:${id}`);
+    expect(reach).toMatchObject({ kind: 'task', title: 'Reach out to Cleo Park', start: '2030-01-15', person: id });
+  });
+
+  it('a touch logged in the app clears a pending next touch; vault history does not; "Off" removes the reach-out', async () => {
+    const live = async (key: string) => (await agenda(key)).filter((r) => !r.deleted);
+    const person = async (id: string) => (await api(`/api/collections/contacts_people/records/${id}`, { token: user })).body as Record<string, unknown>;
+    const id = rid();
+    await op('contacts_entities', id, 'create', { kind: 'person', title: 'Rae Soon', title_key: 'rae soon' });
+    await op('contacts_people', id, 'create', { entity: id, display_name: 'Rae Soon', next_touch: '2030-03-04', cadence_days: 30 });
+    expect(await live(`contacts:reach_out:${id}`)).toMatchObject([{ start: '2030-03-04' }]);
+    // History pushed from the vault keeps the scheduled next touch.
+    await op('contacts_interactions', rid(), 'create', { entity: id, occurred_on: '2029-01-02', kind: 'Call', source: 'vault:interaction_log' });
+    expect((await person(id)).next_touch).toBe('2030-03-04');
+    // A touch logged now fulfils it: due moves to the touch + cadence.
+    await op('contacts_interactions', rid(), 'create', { entity: id, occurred_on: '2030-02-01', kind: 'Call', source: 'contacts-app' });
+    expect((await person(id)).next_touch).toBe('');
+    expect(await live(`contacts:reach_out:${id}`)).toMatchObject([{ start: '2030-03-03' }]);
+    // "Off" removes it, and a never-touched contact set to Off is not queued either.
+    const p = await person(id);
+    await op('contacts_people', id, 'update', { no_reach_out: true, cadence_days: 0 }, Number(p.version));
+    expect(await live(`contacts:reach_out:${id}`)).toEqual([]);
+    const id2 = rid();
+    await op('contacts_entities', id2, 'create', { kind: 'person', title: 'Ola Off', title_key: 'ola off' });
+    await op('contacts_people', id2, 'create', { entity: id2, display_name: 'Ola Off', no_reach_out: true });
+    expect(await live(`contacts:reach_out:${id2}`)).toEqual([]);
+  });
+
+  it('reach-out dates are not projected again as dated items', async () => {
+    const id = rid();
+    await op('contacts_entities', id, 'create', { kind: 'person', title: 'Dee Dupe', title_key: 'dee dupe' });
+    await op('contacts_people', id, 'create', { entity: id, display_name: 'Dee Dupe', next_touch: '2030-04-05' });
+    const kd = rid();
+    await op('contacts_key_dates', kd, 'create', { entity: id, kind: 'next_touch', year: 2030, month: 4, day: 5, recurring: false, source: 'vault:next_touch' });
+    expect((await agenda(`contacts:key_date:${kd}`)).filter((r) => !r.deleted)).toEqual([]);
+  });
+
+  it('projects EatWell intake into a daily core_glances card', async () => {
+    const date = '2030-02-03';
+    await op('eatwell_entries', rid(), 'create', { date, meal: 'breakfast', name: 'Oats', kcal: 300 });
+    await op('eatwell_water', rid(), 'create', { date, ml: 500 });
+    const res = await api(`/api/collections/core_glances/records?filter=${encodeURIComponent(`app_id="eatwell" && date="${date}"`)}`, { token: user });
+    expect(res.body.items).toHaveLength(1);
+    expect(res.body.items[0]).toMatchObject({ key: 'intake', value: 300, unit: 'kcal', detail: '500 ml water' });
+  });
+
+  it('projects a contact with no logged touch as overdue from today, and keeps that day (ADR-012 #8)', async () => {
+    const id = rid();
+    await op('contacts_entities', id, 'create', { kind: 'person', title: 'Nia Brooks', title_key: 'nia brooks' });
+    await op('contacts_people', id, 'create', { entity: id, display_name: 'Nia Brooks' });
+    const [first] = await agenda(`contacts:reach_out:${id}`);
+    expect(first).toMatchObject({ kind: 'task', title: 'Reach out to Nia Brooks', notes: 'No touch logged yet', all_day: true });
+    expect(String(first!.start)).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    // A rebuild does not restart the clock.
+    expect((await api('/api/sa/agenda/rebuild', { method: 'POST', token: su })).status).toBe(200);
+    const [again] = await agenda(`contacts:reach_out:${id}`);
+    expect(again).toMatchObject({ id: first!.id, start: first!.start });
+  });
+
+  it('rebuild restores projections for data that predates Today (superuser only)', async () => {
+    const id = rid();
+    await op('contacts_entities', id, 'create', { kind: 'person', title: 'Dev Rao', title_key: 'dev rao' });
+    await op('contacts_people', id, 'create', { entity: id, display_name: 'Dev Rao', next_touch: '2030-04-02' });
+    const [reach] = await agenda(`contacts:reach_out:${id}`);
+    expect(reach).toBeTruthy();
+    // Simulate pre-existing data: remove the projection behind the hooks' back.
+    expect((await api(`/api/collections/core_agenda/records/${reach!.id}`, { method: 'DELETE', token: su })).status).toBe(204);
+    expect(await agenda(`contacts:reach_out:${id}`)).toHaveLength(0);
+
+    expect((await api('/api/sa/agenda/rebuild', { method: 'POST', token: user })).status).toBeGreaterThanOrEqual(401);
+    const r = await api('/api/sa/agenda/rebuild', { method: 'POST', token: su });
+    expect(r.status).toBe(200);
+    expect(r.body.people).toBeGreaterThanOrEqual(1);
+    const [again] = await agenda(`contacts:reach_out:${id}`);
+    expect(again).toMatchObject({ id: reach!.id, title: 'Reach out to Dev Rao', start: '2030-04-02', deleted: false });
+  });
+
+  it('core_agenda accepts items from apps through ops and rejects malformed times', async () => {
+    const ok = await op('core_agenda', rid(), 'create', { kind: 'focus', title: 'Deep work', start: '2030-03-01T09:00', end: '2030-03-01T10:30', source_app: 'shell', status: 'open' });
+    expect(ok.status).toBe(200);
+    const bad = await op('core_agenda', rid(), 'create', { kind: 'event', title: 'x', start: 'tomorrow', source_app: 'shell' });
+    expect(bad.status).toBe(400);
   });
 });

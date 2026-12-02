@@ -14,7 +14,14 @@
     "required": [
       "data.own"
     ],
-    "optional": []
+    "optional": [
+      "apps.launch",
+      "device.location",
+      "notify.post",
+      "files.read",
+      "files.write",
+      "nav.open"
+    ]
   },
   "collections": [
     "hello_notes"

@@ -23,8 +23,8 @@ jobs:
     name: Step 0, docs, lint, typecheck, unit, SDK size, audit
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-      - uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .nvmrc
       - run: corepack enable
@@ -49,8 +49,8 @@ jobs:
     name: E2E + accessibility (Playwright, axe-core)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-      - uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .nvmrc
       - run: corepack enable
@@ -61,7 +61,7 @@ jobs:
         run: pnpm test:e2e
       - name: Upload test evidence
         if: always()
-        uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882 # v4.4.3
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: e2e-evidence
           path: |
@@ -76,8 +76,8 @@ jobs:
       PB_SUPERUSER_EMAIL: ci-admin@example.test
       PB_SUPERUSER_PASSWORD: ci-admin-password-123 # throwaway, CI-only data dir
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-      - uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .nvmrc
       - run: corepack enable
@@ -94,8 +94,8 @@ jobs:
     name: Android debug APK (Writer Deploys)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-      - uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .nvmrc
       - run: corepack enable
@@ -103,7 +103,7 @@ jobs:
       - name: Build web assets and sync Capacitor
         run: pnpm build && pnpm --filter @superapp/shell exec cap sync android
       - name: Cache Gradle dependencies (Maven Central throttles repeated downloads)
-        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.gradle/caches
@@ -115,11 +115,36 @@ jobs:
         run: |
           export JAVA_HOME="$JAVA_HOME_21_X64"
           ./gradlew --no-daemon assembleDebug
-      - uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882 # v4.4.3
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: superapp-debug-apk
           path: apps/shell/android/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+
+  windows-install:
+    name: Windows install script (mini PC setup)
+    runs-on: windows-2025
+    env:
+      PB_SUPERUSER_EMAIL: ci-admin@example.test
+      PB_SUPERUSER_PASSWORD: ci-admin-password-123 # throwaway, CI-only data dir
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+      - name: Run tools/install-windows.ps1 (no winget, no service, no Tailscale)
+        shell: powershell
+        run: .\tools\install-windows.ps1 -InstallDir "$env:RUNNER_TEMP\pocketbase" -SkipTools -SkipTailscale -NoService
+      - name: Start the installed PocketBase and run the integration tests against it
+        shell: powershell
+        run: |
+          $dir = "$env:RUNNER_TEMP\pocketbase"
+          Start-Process -FilePath "$dir\pocketbase.exe" -ArgumentList @('serve', '--http', '127.0.0.1:8090', '--dir', "$dir\pb_data", '--migrationsDir', "$dir\pb_migrations", '--hooksDir', "$dir\pb_hooks") -RedirectStandardOutput "$dir\out.log" -RedirectStandardError "$dir\err.log"
+          for ($i = 0; $i -lt 40; $i++) { try { if ((Invoke-RestMethod http://127.0.0.1:8090/api/health).code -eq 200) { break } } catch { Start-Sleep -Milliseconds 500 } }
+          .\tools\sync-subapps.ps1 -Target $dir -NoPull
+          $env:SUPRA_SUBAPPS_INBOX = "$dir\subapps_inbox"
+          corepack pnpm --filter @superapp/server test:integration
+          if ($LASTEXITCODE -ne 0) { Get-Content "$dir\out.log", "$dir\err.log"; exit 1 }
 
   dependency-review:
     name: Dependency review
@@ -129,8 +154,8 @@ jobs:
       contents: read
       pull-requests: write
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-      - uses: actions/dependency-review-action@3b139cfc5fae8b618d3eae3675e383bb1769c019 # v4.5.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
         with:
           fail-on-severity: high
           deny-licenses: GPL-3.0-only, GPL-3.0-or-later, AGPL-3.0-only, AGPL-3.0-or-later

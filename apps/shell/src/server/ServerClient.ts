@@ -9,9 +9,13 @@ import type { Logger } from '../core/logger.ts';
 import type { OutboxRow, SyncRecord } from '../sync/store.ts';
 import type { SendResult } from '../sync/worker.ts';
 import { validateServerUrl } from '../core/url-policy.ts';
+import type { SubappRecord } from '../host/updates.ts';
+import type { GrantsServer } from '../bridge/grants-mirror.ts';
 
 export const SECRET_TOKEN = 'superapp.server.token';
 export const SECRET_DEVICE = 'superapp.device.id';
+/** The signed-in identity (id, name, email), kept with the token so the app starts without a round trip. */
+export const SECRET_USER = 'superapp.server.user';
 
 export interface SecretStore {
   getSecret(key: string): Promise<string | null>;
@@ -94,34 +98,67 @@ export class ServerClient {
       throw new Error(status === 400 ? 'Email or password is incorrect.' : status === 0 ? 'Server is unreachable.' : `Sign-in failed (HTTP ${status}).`, { cause: err });
     }
     await this.secrets.setSecret(SECRET_TOKEN, this.client().authStore.token);
+    await this.rememberUser();
     this.logger.info('auth.signed_in', { userId: this.user?.id });
     return this.user!;
   }
 
-  /** Silent refresh with the stored token. Returns null if the user must sign in again. */
+  private async rememberUser(): Promise<void> {
+    const u = this.user;
+    if (u) await this.secrets.setSecret(SECRET_USER, JSON.stringify(u));
+  }
+
+  /**
+   * Start-up sign-in (R3 S2). With a stored token and identity, the app starts at once and offline,
+   * and refreshAuth() confirms the session in the background. Only an install from before the
+   * identity was stored waits for the server once; offline it reads the user id from the token.
+   * Returns null when the owner must sign in.
+   */
   async restore(): Promise<SignedInUser | null> {
     const token = await this.secrets.getSecret(SECRET_TOKEN);
     if (!token || !this.pb) return null;
-    this.pb.authStore.save(token, null);
+    let cached: SignedInUser | null = null;
+    try {
+      const raw = JSON.parse((await this.secrets.getSecret(SECRET_USER)) ?? 'null') as SignedInUser | null;
+      if (raw && typeof raw.id === 'string' && /^[a-z0-9]{15}$/.test(raw.id)) cached = { id: raw.id, name: String(raw.name ?? ''), email: String(raw.email ?? '') };
+    } catch {
+      cached = null;
+    }
+    this.pb.authStore.save(token, cached ? ({ ...cached, collectionName: 'users' } as never) : null);
+    if (cached) return cached;
+    const r = await this.refreshAuth();
+    if (r === 'ok') return this.user;
+    if (r === 'expired') return null;
+    const id = tokenUserId(token);
+    return id ? { id, name: '', email: '' } : null;
+  }
+
+  /**
+   * Confirms the stored session with the server. `expired` (401/403/404) signs out locally; any
+   * other failure is `offline` and keeps the session, so the app keeps working without the server.
+   */
+  async refreshAuth(): Promise<'ok' | 'expired' | 'offline'> {
+    if (!this.pb || !this.pb.authStore.token) return 'expired';
     try {
       await this.pb.collection('users').authRefresh();
       await this.secrets.setSecret(SECRET_TOKEN, this.pb.authStore.token);
-      return this.user;
+      await this.rememberUser();
+      return 'ok';
     } catch (err) {
       const status = err instanceof ClientResponseError ? err.status : 0;
       if (status === 401 || status === 403 || status === 404) {
         await this.signOut();
-        return null;
+        return 'expired';
       }
-      // Offline: keep the token and continue in offline mode with the cached identity.
       this.logger.warn('auth.refresh_deferred', { status });
-      return null;
+      return 'offline';
     }
   }
 
   async signOut(): Promise<void> {
     this.pb?.authStore.clear();
     await this.secrets.removeSecret(SECRET_TOKEN);
+    await this.secrets.removeSecret(SECRET_USER);
   }
 
   /** Registers this shell install as a `core_devices` row (first run) and returns its id. */
@@ -143,6 +180,114 @@ export class ServerClient {
     await this.secrets.setSecret(SECRET_DEVICE, rec.id);
     this.logger.info('device.registered', { deviceId: rec.id, kind: reg.kind });
     return rec.id;
+  }
+
+  /** The server `grants` collection, mirrored one-way from the phone (SA-2026-004 §4.1, T-45). */
+  grantsServer(): GrantsServer {
+    const col = () => this.client().collection('grants');
+    const owner = () => {
+      const id = this.user?.id;
+      if (!id) throw new Error('Sign in first.');
+      return id;
+    };
+    return {
+      list: async (deviceId) =>
+        (await col().getFullList({ filter: this.client().filter('device = {:d}', { d: deviceId }), fields: 'id,appId,scope,decision', batch: 500 })).map((r) => ({
+          id: String(r.id),
+          appId: String(r.appId),
+          scope: String(r.scope),
+          decision: String(r.decision),
+        })),
+      create: async (deviceId, g, decidedAt) => {
+        await col().create({ device: deviceId, appId: g.appId, scope: g.scope, decision: g.decision, decidedAt, owner: owner() });
+      },
+      update: async (id, g, decidedAt) => {
+        await col().update(id, { decision: g.decision, decidedAt });
+      },
+      remove: async (id) => {
+        await col().delete(id);
+      },
+    };
+  }
+
+  // --- files (SA-2026-004 S4) ---
+
+  /** Uploads through the owner-only /api/sa/files route; the shell stamps the calling app's id. */
+  async uploadFile(appId: string, f: { name: string; mime: string; dataBase64: string; tags: string[] }): Promise<{ id: string; name: string; mime: string; size: number }> {
+    const bytes = Uint8Array.from(atob(f.dataBase64.replace(/\s/g, '')), (c) => c.charCodeAt(0));
+    const form = new FormData();
+    form.append('app', appId);
+    form.append('name', f.name);
+    form.append('mime', f.mime);
+    form.append('tags', JSON.stringify(f.tags));
+    form.append('file', new Blob([bytes], { type: f.mime }), f.name);
+    return this.client().send('/api/sa/files', { method: 'POST', body: form });
+  }
+
+  async fileRecord(id: string): Promise<{ id: string; name: string; mime: string; size: number; sourceApp: string; file: string } | null> {
+    try {
+      const r = await this.client().collection('core_files').getOne(id);
+      if (r.deleted) return null;
+      return { id: r.id, name: String(r.name ?? r.file), mime: String(r.mime ?? ''), size: Number(r.size ?? 0), sourceApp: String(r.sourceApp ?? ''), file: String(r.file ?? '') };
+    } catch (err) {
+      if (err instanceof ClientResponseError && err.status === 404) return null;
+      throw err;
+    }
+  }
+
+  /** Protected files need a short-lived file token (PocketBase default: about 2 minutes). */
+  async signedFileUrl(rec: { id: string; file: string }): Promise<{ url: string; expiresAt: string }> {
+    const pb = this.client();
+    const token = await pb.files.getToken();
+    const url = pb.files.getURL({ id: rec.id, collectionId: 'core_files', collectionName: 'core_files' }, rec.file, { token });
+    return { url, expiresAt: new Date(Date.now() + 110_000).toISOString() };
+  }
+
+  async downloadFile(rec: { id: string; file: string }): Promise<string> {
+    const { url } = await this.signedFileUrl(rec);
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const buf = new Uint8Array(await res.arrayBuffer());
+    let bin = '';
+    for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
+    return btoa(bin);
+  }
+
+  /** ADR-015 #8: this device's ntfy subscription address (null until the server has a public ntfy URL). */
+  async notifySubscription(deviceId: string): Promise<{ topic: string; url: string | null; configured: boolean }> {
+    return this.client().send(`/api/sa/notify/subscription?device=${encodeURIComponent(deviceId)}`, { method: 'GET' });
+  }
+
+  /** ADR-012 #3: Today's "Log touch". Idempotent per opId, so a retry never logs twice. */
+  async logTouch(t: { opId: string; person: string; kind: string; note: string; day: string }): Promise<{ id: string; duplicate: boolean }> {
+    return this.client().send('/api/sa/contacts/touch', { method: 'POST', body: t });
+  }
+
+  // --- News digest (ADR-014): the owner's sources live on the server; the mini PC fetches them.
+  async digestSources(): Promise<DigestSource[]> {
+    return (await this.client().collection('digest_sources').getFullList({ sort: 'sort,created' })) as unknown as DigestSource[];
+  }
+
+  async addDigestSource(s: { name: string; kind: 'feed' | 'youtube'; input: string; sort: number }): Promise<DigestSource> {
+    const owner = this.client().authStore.record?.id ?? '';
+    return (await this.client().collection('digest_sources').create({ ...s, owner, status: 'pending' })) as unknown as DigestSource;
+  }
+
+  async removeDigestSource(id: string): Promise<void> {
+    await this.client().collection('digest_sources').delete(id);
+  }
+
+  async digestStarters(): Promise<{ added: number }> {
+    return this.client().send('/api/sa/digest/starters', { method: 'POST' });
+  }
+
+  async digestRefresh(): Promise<{ sources: number; working: number }> {
+    return this.client().send('/api/sa/digest/refresh', { method: 'POST' });
+  }
+
+  /** Asks the server to push a test notification to every device of this user. */
+  async sendTestPush(): Promise<{ devices: number; sent: number; error?: string; limited?: boolean }> {
+    return this.client().send('/api/sa/notify/test', { method: 'POST' });
   }
 
   async heartbeat(deviceId: string): Promise<void> {
@@ -209,6 +354,25 @@ export class ServerClient {
     return items as unknown as SyncRecord[];
   }
 
+  /** id + version only, for the daily integrity check (spec §Integrity). */
+  async listVersions(collection: string): Promise<{ id: string; version: number }[]> {
+    const items = await this.client().collection(collection).getFullList({ fields: 'id,version', batch: 500 });
+    return items.map((r) => ({ id: String(r.id), version: Number((r as { version?: unknown }).version ?? 0) }));
+  }
+
+  /** Full records by id, 50 per request (integrity repairs). */
+  async getMany(collection: string, ids: string[]): Promise<SyncRecord[]> {
+    const out: SyncRecord[] = [];
+    for (let i = 0; i < ids.length; i += 50) {
+      const filter = ids
+        .slice(i, i + 50)
+        .map((id) => `id="${id.replace(/[^A-Za-z0-9_-]/g, '')}"`)
+        .join(' || ');
+      out.push(...((await this.client().collection(collection).getFullList({ filter, batch: 50 })) as unknown as SyncRecord[]));
+    }
+    return out;
+  }
+
   async getRecord(collection: string, id: string): Promise<SyncRecord | null> {
     try {
       return (await this.client().collection(collection).getOne(id)) as unknown as SyncRecord;
@@ -218,9 +382,55 @@ export class ServerClient {
     }
   }
 
+  /** Published subapp bundles (ADR-009). The phone pulls; the server never pushes code. */
+  async listSubapps(): Promise<SubappRecord[]> {
+    const items = await this.client().collection('subapps').getFullList({ sort: 'appId,version', batch: 200, fields: 'id,collectionId,collectionName,appId,version,sha256,bundle' });
+    return items.map((r) => ({ id: r.id, appId: String(r.appId), version: String(r.version), sha256: String(r.sha256), bundle: String(r.bundle) }));
+  }
+
+  /** Downloads a bundle zip. The `bundle` file field is protected, so the URL carries a short-lived file token. */
+  async downloadSubapp(rec: SubappRecord, timeoutMs = 60_000): Promise<Uint8Array> {
+    const pb = this.client();
+    const token = await pb.files.getToken();
+    const url = pb.files.getURL({ id: rec.id, collectionName: 'subapps', collectionId: 'subapps' }, rec.bundle, { token });
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      const res = await this.fetchImpl(url, { signal: ctrl.signal, cache: 'no-store' });
+      if (!res.ok) throw new Error(`HTTP ${res.status} downloading ${rec.appId}@${rec.version}`);
+      return new Uint8Array(await res.arrayBuffer());
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   /** PocketBase realtime while in the foreground. Returns an unsubscribe function. */
   async subscribe(collection: string, onRecord: (r: SyncRecord) => void): Promise<() => Promise<void>> {
     const unsub = await this.client().collection(collection).subscribe('*', (e) => onRecord(e.record as unknown as SyncRecord));
     return unsub;
+  }
+}
+
+export interface DigestSource {
+  id: string;
+  name: string;
+  kind: 'feed' | 'youtube';
+  input: string;
+  feed_url?: string;
+  status?: 'pending' | 'working' | 'no_feed' | 'failing' | '';
+  last_error?: string;
+  last_checked?: string;
+  items?: number;
+  sort?: number;
+}
+
+/** The user id inside a PocketBase auth token (not verified here; the server verifies it). */
+export function tokenUserId(token: string): string | null {
+  try {
+    const part = token.split('.')[1] ?? '';
+    const json = JSON.parse(atob(part.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(part.length / 4) * 4, '='))) as { id?: unknown };
+    return typeof json.id === 'string' && /^[a-z0-9]{15}$/.test(json.id) ? json.id : null;
+  } catch {
+    return null;
   }
 }

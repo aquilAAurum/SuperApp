@@ -4,23 +4,37 @@
   box-sizing: border-box;
 }
 
+/*
+ * Spec §7.1 viewport containment: the page itself never scrolls (no blank space beside or below the
+ * app). Only the content area scrolls vertically, and only marked strips scroll sideways.
+ */
 html,
 body {
   margin: 0;
   height: 100%;
+  width: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
   background: var(--color-bg);
   color: var(--color-text);
   font-family: var(--font-body);
   font-size: var(--font-size-md);
+  line-height: var(--line-height-body);
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
 }
 
 #app {
   height: 100%;
+  overflow: hidden;
+  /* Keep shell content clear of the Android status and navigation bars. */
+  padding: var(--inset-top) var(--inset-right) var(--inset-bottom) var(--inset-left);
 }
 
 button,
 input,
-select {
+select,
+textarea {
   font: inherit;
   color: inherit;
 }
@@ -28,17 +42,19 @@ select {
 button {
   min-height: var(--tap-target);
   padding: 0 var(--space-4);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   border: 1px solid var(--color-border);
-  background: var(--color-surface);
+  background: var(--color-surface-raised);
+  font-weight: var(--weight-medium);
   cursor: pointer;
-  transition: background var(--motion-duration);
+  transition: background var(--motion-duration) var(--motion-ease);
 }
 
 button.primary {
-  background: var(--color-accent);
+  background: var(--color-accent-fill);
   color: var(--color-accent-text);
-  border-color: var(--color-accent);
+  border-color: var(--color-accent-fill);
+  font-weight: var(--weight-semibold);
 }
 
 button:disabled {
@@ -47,13 +63,46 @@ button:disabled {
 }
 
 input,
-select {
+select,
+textarea {
   min-height: var(--tap-target);
   padding: 0 var(--space-3);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   border: 1px solid var(--color-border);
   background: var(--color-surface);
   width: 100%;
+}
+
+textarea {
+  padding: var(--space-2) var(--space-3);
+}
+
+/* Layout containers may shrink below their content (spec §7.1: min-width: 0). List items keep their
+   size, so carousel cards never squeeze together. */
+:where(main, section, header, nav) {
+  min-width: 0;
+}
+
+/* Times, counts and metrics never jitter as digits change (spec §6.5). */
+time,
+.num {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Translucent badge (spec §3): set --hue on the element. */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 2px var(--space-2);
+  border-radius: var(--radius-pill);
+  font-size: var(--font-size-xs);
+  font-weight: var(--weight-semibold);
+  color: var(--hue, var(--color-text-muted));
+  background: color-mix(in srgb, var(--hue, var(--color-text-muted)) var(--badge-fill), transparent);
+  border: 1px solid color-mix(in srgb, var(--hue, var(--color-text-muted)) var(--badge-border), transparent);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 /* CORE-22: every interactive element has a visible focus state (D-pad ready for TV later). */
@@ -62,8 +111,12 @@ select {
   outline-offset: 2px;
 }
 
+/* Screen-reader-only text. Pinned to its positioned ancestor's corner (or the page's) so it can never
+   stretch the page: unpinned, it sat at its in-flow spot and widened the document on long strips. */
 .visually-hidden {
   position: absolute;
+  top: 0;
+  left: 0;
   width: 1px;
   height: 1px;
   overflow: hidden;

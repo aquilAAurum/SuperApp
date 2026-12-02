@@ -1,0 +1,289 @@
+import AxeBuilder from '@axe-core/playwright';
+import type { Page } from '@playwright/test';
+import { expect, signIn, test, type MockServer } from './fixtures.ts';
+
+// Contacts subapp (SA-2026-007 P2) inside the real shell, against the mocked server.
+// Fictional records only (no real vault data in the repo).
+const contacts = (page: Page) => page.frameLocator('iframe[data-app-id="contacts"]');
+const id = (s: string) => s.padEnd(15, '0').slice(0, 15);
+const iso = (d: Date) => d.toISOString().slice(0, 10);
+const daysAgo = (n: number) => iso(new Date(Date.now() - n * 864e5));
+
+function seed(server: MockServer): void {
+  let clock = 0;
+  const put = (collection: string, rec: Record<string, unknown>) =>
+    server.ops.records.set(`${collection}/${rec.id}`, { owner: 'user00000000001', deleted: false, version: 1, updated: new Date(1_690_000_000_000 + ++clock * 1000).toISOString(), ...rec } as never);
+  put('contacts_entities', { id: id('ava'), kind: 'person', title: 'Ava Torres', body: 'Met at the expo.' });
+  put('contacts_entities', { id: id('ben'), kind: 'person', title: 'Ben Okafor' });
+  put('contacts_entities', { id: id('northwind'), kind: 'organization', title: 'Northwind Foods' });
+  put('contacts_people', { id: id('pava'), entity: id('ava'), display_name: 'Ava Torres', job_title: 'Director of Ops', current_org: id('northwind'), cadence_days: 30, last_touch: daysAgo(40) });
+  put('contacts_people', { id: id('pben'), entity: id('ben'), display_name: 'Ben Okafor', cadence_days: 90, last_touch: daysAgo(10) });
+  put('contacts_organizations', { id: id('onw'), entity: id('northwind'), name: 'Northwind Foods', industry: 'Food' });
+  put('contacts_contact_points', { id: id('cpava'), entity: id('ava'), channel: 'email', value: 'ava@northwind.example', value_norm: 'ava@northwind.example', is_primary: true, is_valid: true, source: 'vault' });
+  put('contacts_edges', { id: id('g1'), source: id('ava'), target: id('northwind'), relation: 'works_at', origin: 'frontmatter' });
+  put('contacts_edges', { id: id('g2'), source: id('ben'), target: id('northwind'), relation: 'worked_at', origin: 'frontmatter' });
+  // The server's reach-out projection for Ava (deep link by person id) and Ben (by entity id).
+  put('core_agenda', { id: id('reachava'), kind: 'task', title: 'Reach out to Ava Torres', start: daysAgo(5), all_day: true, status: 'open', source_app: 'contacts', person: id('pava'), deep_link: `superapp://contacts/person/${id('pava')}` });
+  put('core_agenda', { id: id('reachben'), kind: 'task', title: 'Reach out to Ben Okafor', start: daysAgo(2), all_day: true, status: 'open', source_app: 'contacts', person: id('pben'), deep_link: `superapp://contacts/person/${id('ben')}` });
+}
+
+async function openContacts(page: Page): Promise<void> {
+  await page.getByTestId('tile-contacts').click();
+  await expect(contacts(page).locator('#main[data-loaded="true"][data-entities="3"]')).toBeAttached({ timeout: 10_000 });
+}
+
+test.describe('Contacts subapp', () => {
+  test.beforeEach(async ({ page, server }) => {
+    seed(server);
+    if (process.env.DEBUG_CONTACTS) page.on('console', (m) => console.log('CONSOLE', m.text()));
+    await signIn(page);
+  });
+
+  test('the launcher shows the app under the new name', async ({ page }) => {
+    await expect(page.getByRole('heading', { level: 1, name: '~Supra~' })).toBeVisible();
+    await expect(page.getByTestId('tile-contacts')).toContainText('Contacts');
+  });
+
+  test('a person on Today opens their card in Contacts from the contact sheet, cold and while Contacts is running', async ({ page }) => {
+    const viaSheet = async (name: RegExp) => {
+      await page.getByTestId('reach-aging').getByRole('button', { name }).click();
+      await page.getByTestId('contact-sheet').getByRole('button', { name: 'Open in Contacts' }).click();
+      await expect(page.getByTestId('contact-sheet')).toBeHidden();
+    };
+    await viaSheet(/Reach out to Ava Torres/);
+    await expect(contacts(page).getByRole('heading', { level: 2, name: 'Ava Torres' })).toBeVisible({ timeout: 10_000 });
+    await page.getByRole('button', { name: 'Back to launcher' }).click();
+    await viaSheet(/Reach out to Ben Okafor/);
+    await expect(contacts(page).getByRole('heading', { level: 2, name: 'Ben Okafor' })).toBeVisible();
+  });
+
+  test('Today lists who is overdue from the synced records', async ({ page }) => {
+    await openContacts(page);
+    const f = contacts(page);
+    await expect(f.getByTestId('today-summary')).toHaveText('1 due this week (1 overdue)');
+    await expect(f.getByTestId('due-list').getByRole('button')).toHaveCount(1);
+    await expect(f.getByTestId('due-list')).toContainText('Ava Torres');
+    await expect(f.getByTestId('due-list')).toContainText('Overdue 10d');
+    await expect(f.getByTestId('precutover')).toBeVisible();
+  });
+
+  test('search finds people by org and opens a card with reach and relationships', async ({ page }) => {
+    await openContacts(page);
+    const f = contacts(page);
+    await f.getByRole('button', { name: 'People' }).click();
+    await f.getByLabel('Search').fill('northwind');
+    await expect(f.getByTestId('search-results').getByRole('button')).toHaveCount(1);
+    await f.getByTestId('search-results').getByRole('button', { name: /Ava Torres/ }).click();
+    await expect(f.getByRole('heading', { level: 2, name: 'Ava Torres' })).toBeFocused();
+    await expect(f.getByTestId('card-points')).toContainText('ava@northwind.example');
+    await f.getByRole('button', { name: /^Northwind Foods/ }).click();
+    await expect(f.getByRole('heading', { level: 2, name: 'Northwind Foods' })).toBeVisible();
+    await expect(f.getByRole('button', { name: /Ben Okafor/ })).toBeVisible(); // former people (backlink)
+    await f.getByRole('button', { name: '← Back' }).click();
+    await expect(f.getByRole('heading', { level: 2, name: 'Ava Torres' })).toBeVisible();
+  });
+
+  test('logging a touch writes through the ops route and takes the person off Today', async ({ page, server }) => {
+    await openContacts(page);
+    const f = contacts(page);
+    await f.getByTestId('due-list').getByRole('button', { name: /Ava Torres/ }).click();
+    await f.getByRole('button', { name: 'Log a touch' }).click();
+    await f.getByRole('button', { name: 'Call', exact: true }).click();
+    await f.getByLabel('Note (optional)').fill('Caught up about Q1');
+    await f.getByRole('button', { name: 'Save' }).click();
+    await expect(f.getByTestId('card-timeline')).toContainText('Caught up about Q1');
+    await expect.poll(() => server.ops.liveRecords('contacts_interactions').length, { timeout: 15_000 }).toBe(1);
+    const today = iso(new Date());
+    expect(server.ops.liveRecords('contacts_interactions')[0]).toMatchObject({ entity: id('ava'), kind: 'Call', occurred_on: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/), source: 'contacts-app' });
+    await expect.poll(() => server.ops.liveRecords('contacts_people').find((p) => p.id === id('pava'))?.version).toBe(2);
+    expect(String(server.ops.liveRecords('contacts_people').find((p) => p.id === id('pava'))?.last_touch).slice(0, 7)).toBe(today.slice(0, 7));
+    await f.getByRole('button', { name: 'Today' }).click();
+    await expect(f.getByTestId('today-summary')).toHaveText('0 due this week (0 overdue)');
+  });
+
+  test('editing rejects a bad date and saves a valid cadence', async ({ page, server }) => {
+    await openContacts(page);
+    const f = contacts(page);
+    await f.getByRole('button', { name: 'People' }).click();
+    await f.getByTestId('search-results').getByRole('button', { name: /Ben Okafor/ }).click();
+    await f.getByRole('button', { name: 'Edit' }).click();
+    await f.getByLabel('Next touch (YYYY-MM-DD)').fill('2026-02-30');
+    await f.getByRole('button', { name: 'Save' }).click();
+    await expect(f.getByText('Use YYYY-MM-DD.')).toBeVisible();
+    await f.getByLabel('Next touch (YYYY-MM-DD)').fill('');
+    await f.getByLabel('Reach out every (days)').fill('14');
+    await f.getByRole('button', { name: 'Save' }).click();
+    await expect(f.getByTestId('card-details')).toContainText('every 14 days');
+    await expect.poll(() => server.ops.liveRecords('contacts_people').find((p) => p.id === id('pben'))?.cadence_days, { timeout: 15_000 }).toBe(14);
+  });
+
+  test('the graph view renders the network and opens a card from a node', async ({ page }) => {
+    await openContacts(page);
+    const f = contacts(page);
+    await f.getByRole('button', { name: 'Graph' }).click();
+    await expect(f.locator('canvas#c')).toBeVisible();
+    await expect(f.locator('#stats')).toContainText('3');
+    await f.getByLabel('Search the graph').fill('ava');
+    await f.locator('#res li').first().click();
+    await f.getByRole('button', { name: 'Open card' }).click();
+    await expect(f.getByRole('heading', { level: 2, name: 'Ava Torres' })).toBeVisible();
+  });
+
+  test('Contacts screens meet WCAG 2.1 AA (axe-core)', async ({ page }) => {
+    await openContacts(page);
+    const f = contacts(page);
+    const scan = async () => {
+      const r = await new AxeBuilder({ page }).include('iframe[data-app-id="contacts"]').withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
+      expect(r.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`)).toEqual([]);
+    };
+    await scan();
+    await f.getByRole('button', { name: 'People' }).click();
+    await scan();
+    await f.getByTestId('search-results').getByRole('button', { name: /Ava Torres/ }).click();
+    await scan();
+  });
+
+  test('cards v0.2: one row per person per company with title and roles; department edit groups people; in-app back goes back one card', async ({ page, server }) => {
+    // Ben is also Northwind's primary contact and mentioned in its note: still one row.
+    let clock = 100;
+    const put = (collection: string, rec: Record<string, unknown>) =>
+      server.ops.records.set(`${collection}/${rec.id}`, { owner: 'user00000000001', deleted: false, version: 1, updated: new Date(1_690_000_000_000 + ++clock * 1000).toISOString(), ...rec } as never);
+    put('contacts_edges', { id: id('g3'), source: id('northwind'), target: id('ben'), relation: 'primary_contact', origin: 'frontmatter' });
+    put('contacts_edges', { id: id('g4'), source: id('northwind'), target: id('ben'), relation: 'mentions', origin: 'body' });
+    await openContacts(page);
+    const f = contacts(page);
+    await f.getByRole('button', { name: 'People' }).click();
+    await f.getByTestId('search-results').getByRole('button', { name: /Ava Torres/ }).click();
+    await f.getByRole('button', { name: /^Northwind Foods/ }).click();
+    await expect(f.getByRole('heading', { level: 2, name: 'Northwind Foods' })).toBeVisible();
+    await expect(f.locator('button.c-row', { hasText: 'Ben Okafor' })).toHaveCount(1);
+    await expect(f.locator('button.c-row', { hasText: 'Ben Okafor' })).toContainText('former · primary contact');
+    await expect(f.locator('button.c-row', { hasText: 'Ava Torres' })).toContainText('Director of Ops · current');
+
+    // Departments belong to the company: Edit departments → a new "Operations" department for Ava.
+    await f.getByRole('button', { name: 'Edit departments' }).click();
+    await f.getByLabel('Department of Ava Torres').selectOption('__new__');
+    await f.getByLabel('New department for Ava Torres').fill('Operations');
+    await f.getByTestId('departments-form').getByRole('button', { name: 'Save' }).click();
+    await expect(f.locator('h4.c-group', { hasText: 'Operations' })).toBeVisible(); // instantly, before any reload
+    await expect.poll(() => (server.ops.liveRecords('contacts_organizations').find((o) => o.id === id('onw')) as { departments?: unknown } | undefined)?.departments, { timeout: 15_000 }).toEqual([{ name: 'Operations', people: [id('ava')] }]);
+
+    // Ava's card shows the department next to the company; Back goes one card at a time.
+    await f.locator('button.c-row', { hasText: 'Ava Torres' }).click();
+    await expect(f.locator(`button.c-row[data-entity="${id('northwind')}"]`)).toContainText('current · Operations');
+    await f.getByRole('button', { name: '← Back' }).click();
+    await expect(f.getByRole('heading', { level: 2, name: 'Northwind Foods' })).toBeVisible();
+    await f.getByRole('button', { name: '← Back' }).click();
+    await expect(f.getByRole('heading', { level: 2, name: 'Ava Torres' })).toBeVisible();
+    await f.getByRole('button', { name: '← Back' }).click();
+    await expect(f.getByRole('heading', { level: 2, name: 'People' })).toBeVisible();
+  });
+
+  test('a linked name without a contact record can still be logged, and the card updates at once', async ({ page, server }) => {
+    server.ops.records.set(`contacts_entities/${id('ghost')}`, { id: id('ghost'), owner: 'user00000000001', deleted: false, version: 1, updated: new Date(1_690_000_201_000).toISOString(), kind: 'person', title: 'Gus Ghost', is_ghost: true } as never);
+    await page.getByTestId('tile-contacts').click();
+    const f = contacts(page);
+    await expect(f.locator('#main[data-loaded="true"][data-entities="4"]')).toBeAttached({ timeout: 10_000 });
+    await f.getByRole('button', { name: 'People' }).click();
+    await f.getByTestId('search-results').getByRole('button', { name: /Gus Ghost/ }).click();
+    await f.getByRole('button', { name: 'Log a touch' }).click();
+    await f.getByLabel('Note (optional)').fill('Met at the plant');
+    await f.getByRole('button', { name: 'Save' }).click();
+    await expect(f.getByTestId('card-timeline')).toContainText('Met at the plant');
+    await expect.poll(() => server.ops.liveRecords('contacts_interactions').map((r) => r.entity), { timeout: 15_000 }).toEqual([id('ghost')]);
+  });
+
+  test('cadence is one tap on the card, for contacts and for linked names without a record', async ({ page, server }) => {
+    server.ops.records.set(`contacts_entities/${id('gwen')}`, { id: id('gwen'), owner: 'user00000000001', deleted: false, version: 1, updated: new Date(1_690_000_301_000).toISOString(), kind: 'person', title: 'Gwen Linked', is_ghost: true } as never);
+    await page.getByTestId('tile-contacts').click();
+    const f = contacts(page);
+    await expect(f.locator('#main[data-loaded="true"][data-entities="4"]')).toBeAttached({ timeout: 10_000 });
+    await f.getByRole('button', { name: 'People' }).click();
+    await f.getByTestId('search-results').getByRole('button', { name: /Ben Okafor/ }).click();
+    const cadence = f.getByTestId('cadence');
+    await expect(cadence.getByRole('button', { name: 'Quarterly' })).toHaveAttribute('aria-pressed', 'true'); // seeded at 90 days
+    await cadence.getByRole('button', { name: 'Monthly' }).click();
+    await expect(f.getByTestId('card-details')).toContainText('Monthly (every 30 days)');
+    await expect(cadence.getByRole('button', { name: 'Monthly' })).toHaveAttribute('aria-pressed', 'true');
+    await expect.poll(() => server.ops.liveRecords('contacts_people').find((p) => p.id === id('pben'))?.cadence_days, { timeout: 15_000 }).toBe(30);
+
+    await f.getByRole('button', { name: '← Back' }).click();
+    await f.getByTestId('search-results').getByRole('button', { name: /Gwen Linked/ }).click();
+    await f.getByTestId('cadence').getByRole('button', { name: 'Quarterly' }).click();
+    await expect(f.getByTestId('card-health')).toBeVisible(); // now on a schedule
+    await expect.poll(() => server.ops.liveRecords('contacts_people').find((p) => p.entity === id('gwen'))?.cadence_days, { timeout: 15_000 }).toBe(90);
+  });
+
+  test('0.3.0: fix a record\'s type, browse everyone with the A–Z bar, and "Off" takes a person out of Today', async ({ page, server }) => {
+    let t = 1_690_000_400_000;
+    const put = (collection: string, rec: Record<string, unknown>) =>
+      server.ops.records.set(`${collection}/${rec.id}`, { owner: 'user00000000001', deleted: false, version: 1, updated: new Date((t += 1000)).toISOString(), ...rec } as never);
+    // A company the importer took for a person, and enough people to pass the old 100-row cap.
+    put('contacts_entities', { id: id('acmecorp'), kind: 'person', title: 'Acme Corp' });
+    put('contacts_people', { id: id('pacme'), entity: id('acmecorp'), display_name: 'Acme Corp' });
+    for (let i = 0; i < 126; i++) {
+      const name = `${String.fromCharCode(65 + (i % 26))}ndy Person ${String(i).padStart(3, '0')}`;
+      put('contacts_entities', { id: `zz${String(i).padStart(13, '0')}`, kind: 'person', title: name });
+    }
+    await page.getByTestId('tile-contacts').click();
+    const f = contacts(page);
+    await expect(f.locator('#main[data-loaded="true"][data-entities="130"]')).toBeAttached({ timeout: 15_000 });
+
+    // Everyone is listed and the letter bar jumps.
+    await f.getByRole('button', { name: 'People', exact: true }).click();
+    await expect(f.getByTestId('result-count').or(f.locator('#result-count'))).toHaveText('129 results'); // 129 people (Northwind is an organization), past the old 100 cap
+    await f.getByTestId('letters').getByRole('button', { name: 'Jump to Z' }).click();
+    await expect(f.locator('#letter-Z')).toBeFocused();
+
+    // Acme Corp is a company: change its type on the card.
+    await f.getByLabel('Search').fill('acme');
+    await f.getByTestId('search-results').getByRole('button', { name: /Acme Corp/ }).click();
+    await f.getByTestId('type').selectOption('organization');
+    await expect(f.getByRole('button', { name: 'Log a touch' })).toHaveCount(0);
+    await expect.poll(() => server.ops.liveRecords('contacts_entities').find((e) => e.id === id('acmecorp'))?.kind, { timeout: 15_000 }).toBe('organization');
+    await expect.poll(() => server.ops.liveRecords('contacts_people').some((p) => p.id === id('pacme')), { timeout: 15_000 }).toBe(false);
+    await expect.poll(() => server.ops.liveRecords('contacts_organizations').some((o) => o.entity === id('acmecorp')), { timeout: 15_000 }).toBe(true);
+
+    // Ava is overdue on Today; "Off" removes her and clears any pending next touch.
+    await f.getByRole('button', { name: 'Today' }).click();
+    await f.getByTestId('due-list').getByRole('button', { name: /Ava Torres/ }).click();
+    await f.getByTestId('cadence').getByRole('button', { name: 'Off' }).click();
+    await f.getByRole('button', { name: 'Today' }).click();
+    await expect(f.getByTestId('today-summary')).toHaveText('0 due this week (0 overdue)');
+    await expect.poll(() => server.ops.liveRecords('contacts_people').find((p) => p.id === id('pava'))?.no_reach_out, { timeout: 15_000 }).toBe(true);
+  });
+
+  test('0.4.2: sending accounts in Settings; Email opens the mail app chooser with a From reminder, and the choice is remembered', async ({ page, server }) => {
+    await openContacts(page);
+    const f = contacts(page);
+    await f.getByRole('button', { name: 'Settings' }).click();
+    for (const [label, address, opener] of [['Baypath', 'nick@baypath.example', 'gmail_app'], ['Milford', 'nick@milford.example', 'outlook_app']] as const) {
+      await f.getByLabel('Name').fill(label);
+      await f.getByLabel('Email address').fill(address);
+      await f.getByLabel('Opens with').selectOption(opener);
+      await f.getByRole('button', { name: 'Add account' }).click();
+      await expect(f.getByTestId('identities')).toContainText(label);
+    }
+    await expect.poll(() => server.ops.liveRecords('contacts_identities').length, { timeout: 15_000 }).toBe(2);
+
+    await f.getByRole('button', { name: 'People', exact: true }).click();
+    await f.getByTestId('search-results').getByRole('button', { name: /Ava Torres/ }).click();
+    await expect(f.getByTestId('reach-bar').getByRole('button', { name: 'Email from Baypath' })).toBeVisible();
+    await f.getByTestId('from-account').getByRole('button', { name: 'Milford' }).click();
+    await expect(f.getByTestId('reach-bar').getByRole('button', { name: 'Email from Milford' })).toBeVisible();
+    await expect(f.getByTestId('from-reminder')).toHaveText('Pick Outlook, then set From to nick@milford.example before you send.');
+    await expect.poll(() => server.ops.liveRecords('contacts_people').find((p) => p.id === id('pava'))?.preferred_identity, { timeout: 15_000 }).toBeTruthy();
+
+    // The browser build hands off with window.open; record the link instead of opening it.
+    await page.evaluate(() => {
+      (window as unknown as { opened: string[] }).opened = [];
+      window.open = ((u: string) => void (window as unknown as { opened: string[] }).opened.push(u)) as unknown as typeof window.open;
+    });
+    await f.getByTestId('reach-bar').getByRole('button', { name: 'Email from Milford' }).click();
+    // apps.launch is a consent scope and each test starts without grants: the sheet always asks first.
+    await page.getByRole('button', { name: 'Allow', exact: true }).click();
+    await expect.poll(() => page.evaluate(() => (window as unknown as { opened: string[] }).opened)).toEqual(['mailto:ava@northwind.example']);
+    await expect(f.getByTestId('log-form')).toBeVisible(); // quick-log for when you come back
+    await expect(f.getByRole('button', { name: 'Email', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  });
+});

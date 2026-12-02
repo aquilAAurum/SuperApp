@@ -10,12 +10,17 @@ export const STATIC_SCOPES = [
   'files.read',
   'files.write',
   'notify.post',
+  // ADR-015 #2: the high-importance `alerts` channel needs its own consent.
+  'notify.alerts',
   'device.info',
   'device.battery',
   'device.network',
   'device.location',
   'device.contacts.read',
   'device.haptics',
+  // Health Connect (ADR-010): read activity/body/nutrition; write only what the app itself logged.
+  'device.health.read',
+  'device.health.write',
   'home.read',
   'home.control',
   'media.read',
@@ -30,7 +35,6 @@ export const RESERVED_SCOPES = [
   'device.calllog.read',
   'device.sms.read',
   'device.usage.read',
-  'device.health.read',
 ] as const;
 
 export type StaticScope = (typeof STATIC_SCOPES)[number];
@@ -39,9 +43,12 @@ export type StaticScope = (typeof STATIC_SCOPES)[number];
 export const CONSENT_SCOPES: ReadonlySet<string> = new Set([
   'device.location',
   'device.contacts.read',
+  'device.health.read',
+  'device.health.write',
   'files.read',
   'files.write',
   'notify.post',
+  'notify.alerts',
   'home.control',
   'apps.launch',
   'ai.chat',
