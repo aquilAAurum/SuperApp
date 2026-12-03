@@ -606,6 +606,37 @@ describe('weather collections (SA-2026-011)', () => {
   });
 });
 
+describe('uat collections (SA-2026-013 Test checklist)', () => {
+  const post = (token: string, collection: string, recordId: string, op: string, payload: Record<string, unknown>, baseVersion?: number) => api('/api/sa/ops', { token, body: { opId: opId(), collection, recordId, op, payload, ...(baseVersion ? { baseVersion } : {}) } });
+
+  it('take runs and results through ops, versioned, owner-only, with no direct writes', async () => {
+    const run = rid();
+    const r = await post(user, 'uat_runs', run, 'create', { checklist: 'p2-1', build: 'P2-1 S1 debug APK', started_at: new Date().toISOString() });
+    expect(r.status).toBe(200);
+    expect(r.body.record).toMatchObject({ id: run, version: 1, checklist: 'p2-1' });
+    const id = rid();
+    const res = await post(user, 'uat_results', id, 'create', { run, checklist: 'p2-1', item: 'N-1', result: '', values: {}, note: '', shots: {}, at: new Date().toISOString() });
+    expect(res.status).toBe(200);
+    expect(res.body.record).toMatchObject({ id, version: 1, item: 'N-1', result: '' });
+    const done = await post(user, 'uat_results', id, 'update', { result: 'pass', values: { ready: [412, null, 405] }, note: 'fine', shots: { main: { taken: true, label: 'run 3' } } }, 1);
+    expect(done.status).toBe(200);
+    expect(done.body.record).toMatchObject({ version: 2, result: 'pass', values: { ready: [412, null, 405] }, shots: { main: { taken: true, label: 'run 3' } } });
+    expect((await post(user, 'uat_results', rid(), 'create', { run, checklist: 'p2-1', item: 'N-2', result: 'maybe' })).status).toBe(400);
+    expect((await post(user, 'uat_results', rid(), 'create', { run: 'not-a-run', checklist: 'p2-1', item: 'N-2' })).status).toBe(400);
+    expect((await post(user, 'uat_runs', rid(), 'create', { checklist: 'P2 1!' })).status).toBe(400);
+    for (const c of ['uat_runs', 'uat_results']) {
+      expect((await api(`/api/collections/${c}/records`, { token: user, body: { owner: userId, version: 1, checklist: 'p2-1', run, item: 'x' } })).status).toBe(403);
+    }
+    // Another user sees nothing.
+    const email = `uat-other-${Date.now()}@example.test`;
+    await api('/api/collections/users/records', { token: su, body: { email, password: 'other-password-123', passwordConfirm: 'other-password-123', name: 'Other' } });
+    const other = (await api('/api/collections/users/auth-with-password', { body: { identity: email, password: 'other-password-123' } })).body.token;
+    expect((await api('/api/collections/uat_results/records', { token: other })).body.items).toEqual([]);
+    expect((await api(`/api/collections/uat_runs/records/${run}`, { token: other })).status).toBe(404);
+    expect((await api(`/api/collections/uat_results/records/${id}`, { token: user })).status).toBe(200);
+  });
+});
+
 describe('owner view: inbox and log export (SA-2026-005 S2)', () => {
   const DAY = 24 * 60 * 60 * 1000;
   let other = '';
