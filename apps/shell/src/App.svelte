@@ -103,9 +103,15 @@
   onMount(() => {
     shell.mountHost(host);
     shell.onLinkOpen = (appId, route, openedBy) => void open(appId, route, openedBy);
-    shell.onShowView = (v) => {
+    shell.onShowView = async (v) => {
       goHome();
       if (v === 'settings') view = 'settings';
+      else if (v === 'appmanager') {
+        // D03 §C.4: the "<App> is off" toast opens the App manager list (fresh, even from an App
+        // detail: render Today first so it remounts); Back returns to Settings, its parent.
+        await tick();
+        navigate('appmanager', 'settings');
+      }
     };
     shell.onAppClosed = (appId) => {
       if (activeApp === appId) {

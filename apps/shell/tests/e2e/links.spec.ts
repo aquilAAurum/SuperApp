@@ -117,6 +117,38 @@ test.describe('Links between apps (SA-2026-005 S1)', () => {
     await expect(hello(page).getByTestId('result-link').last()).toHaveText('Link refused: UNAVAILABLE');
   });
 
+  test('the turned-off toast opens the App manager (D03 §C.4)', async ({ page }) => {
+    await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    await page.getByRole('button', { name: /^App manager/ }).click();
+    await page.getByTestId('settings-subapps').locator('[data-app-id="contacts"]').getByRole('button').click();
+    await page.getByTestId('toggle-app').click();
+    await expect(page.getByTestId('detail-state')).toHaveText('Off');
+    // Leave the App manager so the action has to bring it back.
+    await page.getByRole('button', { name: 'Back to App manager' }).click();
+    await page.getByRole('button', { name: 'Back to Settings' }).click();
+    await expect(page.getByLabel(/safe mode/i)).toBeVisible();
+
+    await androidLink(page, `superapp://contacts/person/${AVA}`);
+    await expect(page.getByText('Contacts is off. Turn it on in App manager.')).toBeVisible();
+    await page.getByRole('button', { name: 'Open App manager' }).click();
+    await expect(page.getByRole('heading', { level: 1, name: 'App manager' })).toBeFocused();
+    await expect(page.getByTestId('settings-subapps').locator('[data-app-id="contacts"]')).toContainText('Off');
+    await expect(page.getByText('Contacts is off. Turn it on in App manager.')).toHaveCount(0);
+    await expect(page.locator('iframe[data-app-id]')).toHaveCount(0);
+
+    // Opened from App detail it shows the list, not the detail; Back goes to Settings, its parent.
+    await page.getByTestId('settings-subapps').locator('[data-app-id="contacts"]').getByRole('button').click();
+    await expect(page.getByTestId('detail-state')).toHaveText('Off');
+    // Another link: the same URL again within 2 s is dropped as a re-delivered intent.
+    await androidLink(page, 'superapp://contacts/new?name=Bo');
+    await expect(page.getByText('Contacts is off. Turn it on in App manager.')).toBeVisible();
+    await page.getByRole('button', { name: 'Open App manager' }).click();
+    await expect(page.getByRole('heading', { level: 1, name: 'App manager' })).toBeVisible();
+    await expect(page.getByTestId('detail-state')).toHaveCount(0);
+    await page.getByRole('button', { name: 'Back to Settings' }).click();
+    await expect(page.getByLabel(/safe mode/i)).toBeVisible();
+  });
+
   test('an inbound link never writes', async ({ page, server }) => {
     // Every pattern declared by a built-in subapp (from the manifests, not a hand list). Roots are a
     // plain launch (Weather writes its default settings on first run, link or not), so not listed here.

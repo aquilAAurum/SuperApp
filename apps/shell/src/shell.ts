@@ -120,8 +120,8 @@ export class Shell {
   onAppClosed: (appId: string) => void = () => undefined;
   /** A link opened an app: show it (set by App.svelte, which then launches it). */
   onLinkOpen: (appId: string, route: string, openedBy: Caller) => void = () => undefined;
-  /** Show Today (a `superapp://shell/` link) or Settings (a link toast's action); set by App.svelte. */
-  onShowView: (view: 'home' | 'settings') => void = () => undefined;
+  /** Show Today (a `superapp://shell/` link), Settings or the App manager (a link toast's action); set by App.svelte. */
+  onShowView: (view: 'home' | 'settings' | 'appmanager') => void = () => undefined;
   /** "Share to Supra" waiting for the owner to choose an app (SA-2026-004 S4). */
   readonly pendingShare: Writable<SharedItem | null> = writable(null);
   /** Today's contact sheet (ADR-012 #3, #4): which person it is open for, if any. */
@@ -908,7 +908,7 @@ export class Shell {
     const name = appId ? this.bundles.get(appId)?.manifest.name : undefined;
     if (r.code !== 'UNAVAILABLE') showToast("Supra can't open that link.", 'error');
     else if (this.state.get().safeMode) showToast("Safe mode is on, so apps can't open.", 'error', 6000, { label: 'Open Settings', run: () => this.onShowView('settings') });
-    else showToast(`${name ?? 'That app'} is off. Turn it on in App manager.`, 'error', 6000);
+    else showToast(`${name ?? 'That app'} is off. Turn it on in App manager.`, 'error', 6000, { label: 'Open App manager', run: () => this.onShowView('appmanager') });
     return r;
   }
 
