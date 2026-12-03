@@ -280,7 +280,7 @@ Where the inbox is entered from (Today header, Settings or both) is for Anansi's
 
 - Threat rows **T-66..T-75** (THREAT_MODEL §C.11) are accepted for `2.5`; each has a control and a test mapped in §4. An independent review is still needed at `5_REVIEW` (Janus 4.1.0).
 - New attack surface: an exported `superapp://` intent filter; cross-app `nav.open`; route parameters; notification text stored on the server; a log bundle that leaves the phone.
-- Data inventory delta (THREAT_MODEL §D, planned): `core_notifications` inbox rows and `diagnostics` export records, owner-only, 30-day purge. ~~Priya to confirm before `3_BUILD`.~~ **Confirmed 2026-12-03** (Priya draft, base-agent review; `project-profile.md` §5 rows "Notification inbox" and "Diagnostics export"). This PRD adds two non-personal fields (`at`, `channel`) to the inbox rows.
+- Data inventory delta (THREAT_MODEL §D, planned): `core_notifications` inbox rows and `diagnostics` export records, owner-only, 30-day purge. **Priya to confirm before `3_BUILD`.** This PRD adds two non-personal fields (`at`, `channel`) to the inbox rows.
 - Spec §Security "Subapp isolation" is unchanged: links only navigate; subapps still cannot reach the network or each other's collections.
 
 ## 10. Rationale and constraints
