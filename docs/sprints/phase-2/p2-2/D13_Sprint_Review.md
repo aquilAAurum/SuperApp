@@ -4,7 +4,7 @@ To: Nick
 
 ## Sprint Review Report: Sprints P2-1 and P2-2 (Doc ID D13)
 
-> Draft assembled by Claude acting as Janus from the linked artifacts; finalised by Claude acting as Arthur, 2026-12-03. Awaiting Nick's sign-off. Per [ADR-022](../../../adr/ADR-022_Sprint_Review_Workflow.md) #d (amended §4) it carries the standard package: the PowerShell commands (§6), the APK as a download link (§7), the UAT checklist (§8) and Coach Bill's notes (§10). **Evidence:** P2-1 has CI; **P2-2 has local runs only** until CI runs on PR #PRNUM (CORE-01). Nothing below claims a P2-2 check passed in CI.
+> Draft assembled by Claude acting as Janus from the linked artifacts; finalised by Claude acting as Arthur, 2026-12-03. Awaiting Nick's sign-off. Per [ADR-022](../../../adr/ADR-022_Sprint_Review_Workflow.md) #d (amended §4) it carries the standard package: the PowerShell commands (§6), the APK as a download link (§7), the UAT checklist (§8) and Coach Bill's notes (§10). **Evidence:** P2-1 has CI; **P2-2 has local runs only** until CI runs on PR #58 (CORE-01). Nothing below claims a P2-2 check passed in CI.
 
 ### 1. Sprint goals
 
@@ -36,7 +36,7 @@ To: Nick
 | [D08 §F.2](D08_Peer_Review.md): J-4 flaky test | Jane/Russ (session 3) | **Closed** `d13cea4`: root cause was the start-up update check racing the test; fixed in the app (a tap reads the server after the tap) and in the test's synchronization | — |
 | [D08 §F.3](D08_Peer_Review.md): Test checklist audit | Jane (session 3) | PASS with follow-ups; U-1..U-3 fixed (`bebc241`) | U-4..U-6 Info |
 
-Independence: all authors and reviewers are Claude sessions. Session 3's own fixes (`d13cea4`, `7e8944c`, `bebc241`) have **not** had a second look; Janus does not apply the `5_REVIEW` exit until CI is green on PR #PRNUM and those three commits get one (Nick or another session).
+Independence: all authors and reviewers are Claude sessions. Session 3's own fixes (`d13cea4`, `7e8944c`, `bebc241`) have **not** had a second look; Janus does not apply the `5_REVIEW` exit until CI is green on PR #58 and those three commits get one (Nick or another session).
 
 **Still open from P2-1:** Nick's Pixel run of [P2-1 D10](../p2-1/D10_QA_Test_Report.md); the [v0.1.0 release (D12)](../p2-1/D12_Release_Record_v0.1.0.md) with its signing secrets (`SUPERAPP_KEYSTORE_B64`, `SUPERAPP_KEYSTORE_PASSWORD`, `SUPERAPP_KEY_ALIAS`, `SUPERAPP_KEY_PASSWORD`, environment `release`); decisions **D-1** (tag after D10 passes, recommended, or tag now) and **D-2** (switch the phone to release builds with a one-time reinstall, or stay on debug builds).
 
@@ -58,7 +58,7 @@ Independence: all authors and reviewers are Claude sessions. Session 3's own fix
 | D02 | PRDs | SA-2026-005 v0.3; SA-2026-013 v0.1 | `docs/features/` |
 | D03 | Design briefs | S1/S2 audited; UAT audited | `D03_Design_Brief.md`, `D03_UAT_Design_Brief.md` |
 | D04 | Threat model | §C.11 T-66..T-75, §C.12 T-76, T-77 | `THREAT_MODEL.md` |
-| D06 | PR + evidence | PR #57 merged (P2-1); **PR #PRNUM** open (P2-2) | GitHub |
+| D06 | PR + evidence | PR #57 merged (P2-1); **PR #58** open (P2-2) | GitHub |
 | D07 | Integration report | Not written: no CI on the P2-2 head yet | — |
 | D08 | Peer review | PASS with follow-ups (§A–§F) | `D08_Peer_Review.md` |
 | D09 | Test plan | 28 criteria mapped; Pixel rows P2-2-1..9 | `D09_Test_Plan.md` |
@@ -71,7 +71,7 @@ Independence: all authors and reviewers are Claude sessions. Session 3's own fix
 | D16 | ADRs | ADR-022 accepted and amended | `docs/adr/` |
 | — | Janus log | Updated at close | `janus-log.md` |
 
-### 5. Tests (local; CI pending on PR #PRNUM)
+### 5. Tests (local; CI pending on PR #58)
 
 All **local** runs in this container, on the code at `1e6f124` (later commits change docs only). Labelled local because no CI run exists for any P2-2 commit (CORE-01). No test was skipped, quarantined or weakened.
 
@@ -85,9 +85,9 @@ All **local** runs in this container, on the code at `1e6f124` (later commits ch
 
 ### 6. PowerShell commands for Nick
 
-Checked against `tools/deploy-server.ps1`, `tools/sync-subapps.ps1` and `docs/runbook.md` at this commit. Windows PowerShell 5.1 is enough (`pwsh` not needed). **Order:** P2-1 first. Merge PR #PRNUM (or decide not to yet; see the merge-order note in §11), deploy the mini PC (A), put the **P2-1** APK on the Pixel (B), then run P2-1 D10 with the Test checklist (C–F). The P2-2 APK goes on the Pixel only after P2-1 D10 passes (G).
+Checked against `tools/deploy-server.ps1`, `tools/sync-subapps.ps1` and `docs/runbook.md` at this commit. Windows PowerShell 5.1 is enough (`pwsh` not needed). **Order:** P2-1 first. Merge PR #58 (or decide not to yet; see the merge-order note in §11), deploy the mini PC (A), put the **P2-1** APK on the Pixel (B), then run P2-1 D10 with the Test checklist (C–F). The P2-2 APK goes on the Pixel only after P2-1 D10 passes (G).
 
-**A. Mini PC, after you merge PR #PRNUM.** Windows PowerShell **as Administrator, at the console**. Take a PocketBase backup first: admin UI `http://127.0.0.1:8090/_/` → Settings → Backups. `deploy-server.ps1` installs the new migrations (`core_notifications` fields `at` and `channel`, the `uat_runs` and `uat_results` collections) and the one new hook file `owner.pb.js` (the nightly 03:29 purge of inbox rows and log exports older than 30 days, and the superuser-only `POST /api/sa/owner/purge`), and restarts the service. None of them changes the schema version, so the P2-1 APK keeps syncing. `sync-subapps.ps1` copies `published\` (Test checklist 0.1.0 and 0.1.1) to the server's inbox; the scheduled task would do it within 15 minutes anyway.
+**A. Mini PC, after you merge PR #58.** Windows PowerShell **as Administrator, at the console**. Take a PocketBase backup first: admin UI `http://127.0.0.1:8090/_/` → Settings → Backups. `deploy-server.ps1` installs the new migrations (`core_notifications` fields `at` and `channel`, the `uat_runs` and `uat_results` collections) and the one new hook file `owner.pb.js` (the nightly 03:29 purge of inbox rows and log exports older than 30 days, and the superuser-only `POST /api/sa/owner/purge`), and restarts the service. None of them changes the schema version, so the P2-1 APK keeps syncing. `sync-subapps.ps1` copies `published\` (Test checklist 0.1.0 and 0.1.1) to the server's inbox; the scheduled task would do it within 15 minutes anyway.
 
 ```powershell
 cd C:\superapp\repo
@@ -156,7 +156,7 @@ Remove-Item .\supra-24mib.txt, .\supra-26mib.txt
 | Build | Link | Use |
 | :-- | :-- | :-- |
 | **P2-1** debug APK (`556c9b7`, = `main` at `cc69c1a`) | https://github.com/aquilAAurum/SuperApp/actions/runs/47006056635/artifacts/15671973974 | **The one for the Pixel now**: P2-1 D10 |
-| **P2-2** debug APK | The `superapp-debug-apk` artifact of the **latest CI run on PR #PRNUM**: https://github.com/aquilAAurum/SuperApp/pull/PRNUM/checks (job "Android debug APK (Writer Deploys)", Summary → Artifacts) | **Do not install on the Pixel until P2-1 D10 passes** (Janus mitigation, Janus log 2026-12-03) |
+| **P2-2** debug APK | The `superapp-debug-apk` artifact of the **latest CI run on PR #58**: https://github.com/aquilAAurum/SuperApp/pull/58/checks (job "Android debug APK (Writer Deploys)", Summary → Artifacts) | **Do not install on the Pixel until P2-1 D10 passes** (Janus mitigation, Janus log 2026-12-03) |
 
 ADR-022 §4: links only; no APK or zip is committed or attached.
 
@@ -172,7 +172,7 @@ ADR-022 §4: links only; no APK or zip is committed or attached.
 | ID | Item | Owner | Closes when |
 | :-- | :-- | :-- | :-- |
 | P2-1 D10 | Pixel run of the P2-1 checklist | Nick runs, Russ records | Report attached and reconciled |
-| D12, D-1, D-2 | v0.1.0 tag, signing secrets, the two decisions | Nick, Theo | Tagged (on `cc69c1a` if PR #PRNUM is merged first) |
+| D12, D-1, D-2 | v0.1.0 tag, signing secrets, the two decisions | Nick, Theo | Tagged (on `cc69c1a` if PR #58 is merged first) |
 | P-1 | Contacts 0.6.0 and EatWell 0.7.0 (API 1.6) not published; M5-12 republish deferred | Jules | P2-1 D10 PASS, then publish with the API 1.6 shell |
 | P-2 | Hello stays 1.1.0 (declares `/echo?text` without a bump; never published) | Jules | If Hello is ever published |
 | W-1 | Weather writes its default settings on first launch, so `superapp://weather` is excluded from "an inbound link never writes" (M5-10) | Nick decides | Decision, or Weather defers the write |
@@ -188,12 +188,12 @@ ADR-022 §4: links only; no APK or zip is committed or attached.
 | TR-10 | Export phone heuristic redacts two four-digit groups by design (Info) | — | No change |
 | TR-11 | Link loop guard keyed per pair; Android links to the same app with different URLs within 2 s are dropped (Info) | Mara | Accept, or key Android links by URL |
 | TR-12 | `openedBy: 'shell'` for notification, inbox and Today opens (Info; copy only, J-5) | Anansi | With J-5 |
-| TR-13 | Integration coverage confirmed locally (46 now), not yet in CI (Info) | Kumi Wai | CI green on PR #PRNUM |
+| TR-13 | Integration coverage confirmed locally (46 now), not yet in CI (Info) | Kumi Wai | CI green on PR #58 |
 | **SL-2** (new) | Export over-redacts source locations (`App.svelte:12`) and four-part versions as `[host]` (Minor) | Jules, Mara decides | Pattern narrowed with guard cases |
 | **SL-3** (new) | Export secret-name pattern is quadratic on long `_`/`-` joined runs (57 ms at 8 KB locally) (Low) | Jules | Bounded pattern or length cap, with a timing test |
 | **U-4..U-6** (new) | Test checklist: Previous/Next natively disabled at the ends; arrow keys save each radio; theme read once (Info) | Anansi | Decide or accept |
-| **2nd look** (new) | Session 3's own fixes `d13cea4`, `7e8944c`, `bebc241` need a second look (ADR-002) | Nick or another session | Reviewed on PR #PRNUM |
-| **CI** (new) | No CI run on any P2-2 commit yet | Kumi Wai | Required checks green on PR #PRNUM |
+| **2nd look** (new) | Session 3's own fixes `d13cea4`, `7e8944c`, `bebc241` need a second look (ADR-002) | Nick or another session | Reviewed on PR #58 |
+| **CI** (new) | No CI run on any P2-2 commit yet | Kumi Wai | Required checks green on PR #58 |
 | **Coach drafts** (new) | D15 recommendations 1–10 (draft PR at kickoff, checkpoints, `E2E_PORT`/`PB_PORT`/ESLint ignore, deviation expiry) | Coach drafts, Nick decides | Accepted or declined |
 
 Closed this sprint: **K-1** (keyboard tests), **J-2**, **J-3**, **TR-1..TR-6**, **J-4** (`d13cea4`), **SL-1** (`7e8944c`), **U-1..U-3** (`bebc241`).
@@ -215,7 +215,7 @@ Summary of [D15](D15_Retrospective_Synthesis.md) (root causes with evidence, and
 
 ### 11. Merge-order note
 
-- Merging PR #PRNUM to `main` brings the Test checklist subapp to the phones: the mini PC's 15-minute task pulls `main` and imports `published/uat`, and phones install it on their next check. Contacts and EatWell stay unpublished (P-1).
+- Merging PR #58 to `main` brings the Test checklist subapp to the phones: the mini PC's 15-minute task pulls `main` and imports `published/uat`, and phones install it on their next check. Contacts and EatWell stay unpublished (P-1).
 - Deploying the server after that merge (§6 A) also deploys the P2-2 migrations and hooks. They are additive (no schema version change), and the `uat_*` collections need them.
 - `main`'s tip then carries the P2-2 shell (API 1.6). The v0.1.0 tag (D12, D-1) should go on `cc69c1a`, the PR #57 merge that matches the P2-1 APK, not on the tip.
 - **Do not install the P2-2 APK on the Pixel until P2-1 D10 passes.**
