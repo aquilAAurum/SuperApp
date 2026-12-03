@@ -146,6 +146,7 @@ test.describe('Quick add and suggestions (Refresh R2 S2)', () => {
     await expect(open).toHaveAttribute('aria-disabled', 'true');
     await expect(open).toHaveAccessibleDescription('Safe mode is on');
     await expect(sheet.getByText('Safe mode is on', { exact: true })).toBeVisible();
+    expect((await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).exclude('iframe').analyze()).violations.map((v) => v.id)).toEqual([]); // P2-2 D08 J-3
     await open.focus();
     await expect(open).toBeFocused(); // still reachable by keyboard and D-pad
     await page.keyboard.press('Enter'); // activating it shows the reason (Playwright treats aria-disabled as not clickable)

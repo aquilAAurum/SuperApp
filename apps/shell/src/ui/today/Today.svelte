@@ -716,7 +716,8 @@
     border-radius: var(--radius-md);
     background: color-mix(in srgb, var(--color-warning) var(--badge-fill), transparent);
     border: 1px solid color-mix(in srgb, var(--color-warning) var(--badge-border), transparent);
-    color: var(--color-warning);
+    /* --color-warning text on its own 12% tint is 3.97:1 in the light theme (WCAG 1.4.3 needs 4.5:1). */
+    color: var(--color-text);
   }
 
   .zhead {
