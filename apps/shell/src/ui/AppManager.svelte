@@ -70,7 +70,8 @@
 
   async function rollBack(r: AppManagerRow) {
     if (rollingBack || toggling) return;
-    if (offline) return showToast('Needs your server. Roll back when you are connected.', 'error');
+    // A published target needs the server (Q-3 (a)); the built-in copy does not (D03 A-1).
+    if (offline && !r.builtinRollbackTo) return showToast('Needs your server. Roll back when you are connected.', 'error');
     rollingBack = true;
     try {
       const res = await shell.rollbackApp(r.appId);
@@ -141,6 +142,18 @@
             onclick={() => rollBack(current!)}>{rollingBack ? 'Checking with your server…' : `Roll back to ${current.rollbackTo}`}</button
           >
           <p class="note" id="rollback-note">{offline ? 'Needs your server.' : 'Checks your server first.'}</p>
+        </div>
+      {:else if current.builtinRollbackTo}
+        <div>
+          <button
+            type="button"
+            data-testid="rollback"
+            aria-disabled={toggling || rollingBack ? 'true' : undefined}
+            aria-busy={rollingBack ? 'true' : undefined}
+            aria-describedby="rollback-note"
+            onclick={() => rollBack(current!)}>{rollingBack ? 'Rolling back…' : `Roll back to built-in ${current.builtinRollbackTo}`}</button
+          >
+          <p class="note" id="rollback-note">Uses the copy built into Supra. Works offline.</p>
         </div>
       {/if}
       <div>

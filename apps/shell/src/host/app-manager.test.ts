@@ -20,8 +20,8 @@ describe('App manager rows (SA-2026-005 M5-20)', () => {
       apiVersion: '1.5',
     });
     expect(rows).toEqual([
-      { appId: 'eatwell', name: 'EatWell', state: 'crashed', disabled: true, version: '0.6.1', source: 'built-in', builtinVersion: '0.6.1', rollbackTo: null, bytes: 400_000, sdk: '>=1.6 <2.0', sdkOk: false, lastError: 'No hello within 10 s.', neverAgain: [] },
-      { appId: 'hello', name: 'Hello', state: 'installed', disabled: false, version: '1.2.0', source: 'published', builtinVersion: '1.0.0', rollbackTo: '1.1.0', bytes: 2048, sdk: '>=1.0 <2.0', sdkOk: true, lastError: null, neverAgain: ['1.1.5'] },
+      { appId: 'eatwell', name: 'EatWell', state: 'crashed', disabled: true, version: '0.6.1', source: 'built-in', builtinVersion: '0.6.1', rollbackTo: null, builtinRollbackTo: null, bytes: 400_000, sdk: '>=1.6 <2.0', sdkOk: false, lastError: 'No hello within 10 s.', neverAgain: [] },
+      { appId: 'hello', name: 'Hello', state: 'installed', disabled: false, version: '1.2.0', source: 'published', builtinVersion: '1.0.0', rollbackTo: '1.1.0', builtinRollbackTo: null, bytes: 2048, sdk: '>=1.0 <2.0', sdkOk: true, lastError: null, neverAgain: ['1.1.5'] },
     ]);
   });
 
@@ -34,7 +34,24 @@ describe('App manager rows (SA-2026-005 M5-20)', () => {
       disabled: () => false,
       apiVersion: '1.5',
     });
-    expect(row).toMatchObject({ version: '1.1.0', rollbackTo: null, bytes: null });
+    expect(row).toMatchObject({ version: '1.1.0', rollbackTo: null, builtinRollbackTo: null, bytes: null });
+  });
+
+  it('offers the built-in copy only when a published version runs with nothing kept before it and the built-in copy differs (D03 A-1)', () => {
+    const rows = (previous: string | null, builtin: string | null, running = '1.1.0', source: 'server' | 'builtin' = 'server') =>
+      appManagerRows({
+        running: [{ manifest: manifest({ id: 'hello', version: running }), source }],
+        builtinVersion: () => builtin,
+        summary: [{ appId: 'hello', server: '1.1.0', previous, bad: [], installedAt: null, sha256: null, bytes: 10 }],
+        statuses: [],
+        disabled: () => false,
+        apiVersion: '1.6',
+      })[0]!;
+    expect(rows(null, '1.0.0')).toMatchObject({ rollbackTo: null, builtinRollbackTo: '1.0.0' });
+    expect(rows('1.0.5', '1.0.0')).toMatchObject({ rollbackTo: '1.0.5', builtinRollbackTo: null }); // a kept published version wins
+    expect(rows(null, null)).toMatchObject({ builtinRollbackTo: null }); // no built-in copy
+    expect(rows(null, '1.1.0', '1.1.0', 'builtin')).toMatchObject({ source: 'built-in', builtinRollbackTo: null }); // the built-in copy is what runs
+    expect(rows(null, '1.0.0', '1.0.0', 'builtin')).toMatchObject({ builtinRollbackTo: null }); // a pending update has not replaced it yet
   });
 
   it('formats sizes', () => {

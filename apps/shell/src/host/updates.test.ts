@@ -250,3 +250,79 @@ describe('manual rollback (SA-2026-005 M5-21, M5-22, T-74 amended)', () => {
     expect(await u.manualRollback('hello')).toEqual({ rolledBack: false, reason: 'no_target' });
   });
 });
+
+describe('manual rollback to the built-in copy (D03 A-1, Nick 2026-12-03; T-74 amended)', () => {
+  async function firstPublished() {
+    const ctx = setup({ hello: '1.0.0' });
+    ctx.server.publish('hello', '1.1.0');
+    const u = ctx.make();
+    await u.check();
+    return { ...ctx, u };
+  }
+
+  it('rolls the only published version back to the built-in copy offline, with no server list, logged as manual', async () => {
+    logs.length = 0;
+    const { u, server, make } = await firstPublished();
+    let lists = 0;
+    server.listSubapps = async () => {
+      lists++;
+      throw new Error('offline');
+    };
+    expect(await u.rollbackTarget('hello')).toBeNull(); // no published previous kept
+    expect(await u.builtinRollbackTarget('hello')).toBe('1.0.0');
+    expect(await u.manualRollbackToBuiltin('hello')).toEqual({ rolledBack: true, from: '1.1.0', to: '1.0.0', builtin: true });
+    expect(lists).toBe(0); // covered by the APK signature: no server check
+    expect(await u.current('hello')).toBeNull(); // the built-in copy runs
+    expect(await make().installed()).toEqual([]); // survives a restart
+    expect(logs).toContainEqual({ level: 'error', msg: 'bundles.rolled_back', fields: { appId: 'hello', from: '1.1.0', to: 'builtin', reason: 'manual' } });
+    expect((await u.summary())[0]).toMatchObject({ server: null, previous: null, bad: ['1.1.0'] });
+    expect(await u.builtinRollbackTarget('hello')).toBeNull(); // nothing further back
+  });
+
+  it('never offers the rolled-back version again; a newer one still installs', async () => {
+    const { u, server } = await firstPublished();
+    await u.manualRollbackToBuiltin('hello');
+    expect(await u.check()).toEqual([]); // Q-2 (a)
+    server.publish('hello', '1.2.0');
+    expect((await u.check()).map((r) => r.version)).toEqual(['1.2.0']);
+  });
+
+  it('is not offered while a published previous version is kept, with no built-in copy, or when the built-in copy is what runs', async () => {
+    const kept = setup({ hello: '1.0.0' });
+    kept.server.publish('hello', '1.1.0');
+    const u1 = kept.make();
+    await u1.check();
+    kept.server.publish('hello', '1.2.0');
+    await u1.check();
+    expect(await u1.builtinRollbackTarget('hello')).toBeNull(); // the published 1.1.0 is the target instead
+    expect(await u1.manualRollbackToBuiltin('hello')).toEqual({ rolledBack: false, reason: 'no_target' });
+    expect((await u1.current('hello'))?.manifest.version).toBe('1.2.0');
+
+    const none = setup({});
+    none.server.publish('hello', '1.1.0');
+    const u2 = none.make();
+    await u2.check();
+    expect(await u2.builtinRollbackTarget('hello')).toBeNull();
+    expect(await u2.manualRollbackToBuiltin('hello')).toEqual({ rolledBack: false, reason: 'no_target' });
+
+    const onlyBuiltin = setup({ hello: '1.0.0' });
+    expect(await onlyBuiltin.make().builtinRollbackTarget('hello')).toBeNull();
+    expect(await onlyBuiltin.make().manualRollbackToBuiltin('hello')).toEqual({ rolledBack: false, reason: 'no_target' });
+  });
+
+  it('is offered after a crash rollback leaves a published version with nothing kept before it', async () => {
+    const ctx = setup({ hello: '1.0.0' });
+    ctx.server.publish('hello', '1.1.0');
+    const u = ctx.make();
+    await u.check();
+    ctx.server.publish('hello', '1.2.0');
+    await u.check();
+    await u.onCrashed('hello');
+    ctx.tick(1000);
+    await u.onCrashed('hello'); // 1.2.0 → 1.1.0, nothing kept before it
+    expect(await u.manualRollback('hello')).toEqual({ rolledBack: false, reason: 'no_target' });
+    expect(await u.builtinRollbackTarget('hello')).toBe('1.0.0');
+    expect(await u.manualRollbackToBuiltin('hello')).toEqual({ rolledBack: true, from: '1.1.0', to: '1.0.0', builtin: true });
+    expect((await u.summary())[0]!.bad).toEqual(['1.2.0', '1.1.0']);
+  });
+});

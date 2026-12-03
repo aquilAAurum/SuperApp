@@ -30,7 +30,7 @@ import { SubappLifecycle, type AppStatus } from './host/lifecycle.ts';
 import { domFrameFactory } from './host/frames.ts';
 import { loadBuiltinBundles, type BundleRef } from './host/bundles.ts';
 import { BackRouting } from './host/back.ts';
-import { rollbackRefusal, SubappUpdater, type CheckResult, type InstalledBundle } from './host/updates.ts';
+import { rollbackRefusal, SubappUpdater, type CheckResult, type InstalledBundle, type ManualRollbackResult } from './host/updates.ts';
 import { appManagerRows, type AppManagerRow } from './host/app-manager.ts';
 import { NotificationInbox, type InboxItem } from './notify/inbox.ts';
 import { buildExport, sharePayload, type ExportBundle } from './diagnostics/export.ts';
@@ -724,12 +724,18 @@ export class Shell {
   async rollbackApp(appId: string): Promise<{ ok: boolean; message: string }> {
     const name = this.bundles.get(appId)?.manifest.name ?? appId;
     const target = await this.updater.rollbackTarget(appId);
-    if (this.state.get().reachability.state !== 'online') await this.refreshReachability();
-    if (this.state.get().reachability.state !== 'online') {
-      log.warn('bundles.rollback_refused', { appId, reason: 'needs_server' });
-      return { ok: false, message: rollbackRefusal('needs_server', target) };
+    let r: ManualRollbackResult;
+    if (!target && (await this.updater.builtinRollbackTarget(appId))) {
+      // D03 A-1: the built-in copy is covered by the APK signature; no server check, works offline.
+      r = await this.updater.manualRollbackToBuiltin(appId);
+    } else {
+      if (this.state.get().reachability.state !== 'online') await this.refreshReachability();
+      if (this.state.get().reachability.state !== 'online') {
+        log.warn('bundles.rollback_refused', { appId, reason: 'needs_server' });
+        return { ok: false, message: rollbackRefusal('needs_server', target) };
+      }
+      r = await this.updater.manualRollback(appId);
     }
-    const r = await this.updater.manualRollback(appId);
     if (!r.rolledBack) return { ok: false, message: rollbackRefusal(r.reason, target) };
     if (this.isRunning(appId)) {
       this.lifecycle.close(appId, 'rolled_back');
@@ -743,7 +749,7 @@ export class Shell {
       this.bundles.set(appId, ref);
       this.lifecycle.register(ref);
     }
-    return { ok: true, message: `${name} rolled back to ${r.to}. ${r.from} won't be offered again.` };
+    return { ok: true, message: `${name} rolled back to ${r.builtin ? 'built-in ' : ''}${r.to}. ${r.from} won't be offered again.` };
   }
 
   // --- notification inbox (SA-2026-005 M5-25) ---

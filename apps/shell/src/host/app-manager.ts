@@ -3,7 +3,7 @@
  * updater's state and the lifecycle status into one row per installed app, so the screen, the log
  * export (health.json) and the tests read the same values.
  */
-import { sdkSatisfies, type Manifest } from '@superapp/contracts';
+import { compareVersions, sdkSatisfies, type Manifest } from '@superapp/contracts';
 import type { AppState, AppStatus } from './lifecycle.ts';
 import type { UpdaterSummary } from './updates.ts';
 
@@ -18,6 +18,11 @@ export interface AppManagerRow {
   builtinVersion: string | null;
   /** Kept previous published version (one-tap rollback), or null. */
   rollbackTo: string | null;
+  /**
+   * Built-in version to roll back to by hand (D03 A-1): only when a published version runs, no
+   * published previous version is kept and the built-in copy differs from it. Works offline.
+   */
+  builtinRollbackTo: string | null;
   /** Byte length of the running entry HTML, when known. */
   bytes: number | null;
   sdk: string;
@@ -50,6 +55,8 @@ export function appManagerRows(input: AppManagerInput): AppManagerRow[] {
       const u = byApp.get(m.id);
       const st = status.get(m.id);
       const published = source === 'server';
+      const builtin = input.builtinVersion(m.id);
+      const active = published && u?.server === m.version;
       return {
         appId: m.id,
         name: m.name,
@@ -57,8 +64,9 @@ export function appManagerRows(input: AppManagerInput): AppManagerRow[] {
         disabled: input.disabled(m.id),
         version: m.version,
         source: published ? 'published' : source === 'dev' ? 'dev' : 'built-in',
-        builtinVersion: input.builtinVersion(m.id),
-        rollbackTo: published && u?.server === m.version ? u.previous : null,
+        builtinVersion: builtin,
+        rollbackTo: active ? u.previous : null,
+        builtinRollbackTo: active && !u.previous && builtin && compareVersions(builtin, m.version) < 0 ? builtin : null,
         bytes: published ? (u?.server === m.version ? u.bytes : null) : (input.builtinBytes?.(m.id) ?? null),
         sdk: m.sdk,
         sdkOk: sdkSatisfies(api, m.sdk),

@@ -171,6 +171,49 @@ test.describe('App manager (SA-2026-005 S2)', () => {
     await expect(page.getByTestId('detail-running')).toHaveText('1.3.0 · published');
   });
 
+  test('roll back by hand to the built-in copy, offline, when no published version is kept (D03 A-1)', async ({ page, server }) => {
+    publish(server, '1.2.0', builtinHtml().replace('Hello from a subapp', 'Hello from 1.2.0'));
+    await checkForUpdates(page);
+    await expect(page.getByText('Hello updated to 1.2.0.')).toBeVisible();
+
+    // Offline: the built-in copy is covered by the APK signature, so no server is needed (T-74 as amended).
+    server.offline = true;
+    await page.getByRole('button', { name: 'Back to Settings' }).click();
+    await page.getByRole('button', { name: 'Diagnostics' }).click(); // re-probes reachability
+    await page.getByRole('button', { name: 'Back to launcher' }).click();
+    await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    await page.getByRole('button', { name: /^App manager/ }).click();
+    await expect(page.getByRole('button', { name: 'Check for updates' })).toHaveAttribute('aria-disabled', 'true');
+    await managerRow(page, 'hello').getByRole('button').click();
+    await expect(page.getByTestId('detail-previous')).toHaveText('None kept');
+    const rollback = page.getByTestId('rollback');
+    await expect(rollback).toHaveText('Roll back to built-in 1.1.0');
+    await expect(rollback).not.toHaveAttribute('aria-disabled', 'true');
+    await expect(page.locator('#rollback-note')).toHaveText('Uses the copy built into Supra. Works offline.');
+    const before = server.requests.filter((r) => r === 'GET /api/collections/subapps/records').length;
+    await rollback.click(); // one tap (K5)
+    await expect(page.getByText("Hello rolled back to built-in 1.1.0. 1.2.0 won't be offered again.")).toBeVisible();
+    expect(server.requests.filter((r) => r === 'GET /api/collections/subapps/records').length).toBe(before); // no server check
+    await expect(page.getByTestId('detail-running')).toHaveText('1.1.0 · built-in');
+    await expect(page.getByTestId('detail-never')).toHaveText('1.2.0');
+    await expect(page.getByTestId('rollback')).toHaveCount(0); // nothing further back
+    await expect(page.getByTestId('toggle-app')).toBeFocused();
+
+    // Back online: 1.2.0 is not offered again (Q-2 (a)); the built-in copy runs.
+    server.offline = false;
+    await page.getByRole('button', { name: 'Back to App manager' }).click();
+    await page.getByRole('button', { name: 'Back to Settings' }).click();
+    await page.getByRole('button', { name: 'Diagnostics' }).click();
+    await page.getByRole('button', { name: 'Back to launcher' }).click();
+    await openAppManager(page);
+    await page.getByRole('button', { name: 'Check for updates' }).click();
+    await expect(page.getByText('All subapps are up to date.')).toBeVisible();
+    await expect(managerRow(page, 'hello')).toContainText('1.1.0 · built-in');
+    await leaveAppManager(page);
+    await launchHello(page);
+    await expect(hello(page).getByRole('heading', { level: 1 })).toHaveText('Hello from a subapp');
+  });
+
   test('turned-off app is hidden from the launcher and stays off after reload (M5-23)', async ({ page }) => {
     await openAppManager(page);
     await managerRow(page, 'contacts').getByRole('button').click();

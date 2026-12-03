@@ -66,7 +66,7 @@ export interface UpdaterSummary {
 }
 
 export type ManualRollbackRefusal = 'no_target' | 'missing' | 'needs_server' | 'not_listed' | 'changed' | 'never_again' | 'damaged';
-export type ManualRollbackResult = { rolledBack: true; from: string; to: string } | { rolledBack: false; reason: ManualRollbackRefusal };
+export type ManualRollbackResult = { rolledBack: true; from: string; to: string; builtin?: true } | { rolledBack: false; reason: ManualRollbackRefusal };
 
 /** What the owner reads when a manual rollback is refused (D03 §C.3). Each refusal changes nothing. */
 export function rollbackRefusal(reason: ManualRollbackRefusal, version: string | null): string {
@@ -216,8 +216,40 @@ export class SubappUpdater {
   }
 
   /**
+   * The built-in version a manual rollback would return to (D03 A-1, Nick 2026-12-03): offered only
+   * when a published version is active, no published previous version is kept, and the copy built
+   * into the APK differs from the active version (it is older; a newer or equal built-in copy is
+   * already what runs, see `installed()`).
+   */
+  async builtinRollbackTarget(appId: string): Promise<string | null> {
+    await this.load();
+    const a = this.state[appId];
+    const builtin = this.deps.builtinVersion(appId);
+    if (!a?.current || a.previous || !builtin) return null;
+    return compareVersions(builtin, a.current) < 0 ? builtin : null;
+  }
+
+  /**
+   * One-tap manual rollback to the built-in copy (D03 A-1; T-74 as amended for A-1). The copy ships
+   * inside the APK and is covered by its signature, so there is no server check and it works
+   * offline. Everything else is as for a published target: App manager only, the version rolled
+   * back from is never offered again (Q-2 (a)), logged as `bundles.rolled_back` with
+   * `reason: 'manual'` and `to: 'builtin'`.
+   */
+  async manualRollbackToBuiltin(appId: string): Promise<ManualRollbackResult> {
+    const target = await this.builtinRollbackTarget(appId);
+    if (!target) {
+      this.deps.logger.warn('bundles.rollback_refused', { appId, reason: 'no_target', target: 'builtin' });
+      return { rolledBack: false, reason: 'no_target' };
+    }
+    const r = await this.rollback(appId, 'manual');
+    if (!r.rolledBack || r.to !== null) return { rolledBack: false, reason: 'no_target' };
+    return { rolledBack: true, from: r.from, to: target, builtin: true };
+  }
+
+  /**
    * One-tap manual rollback (SA-2026-005 M5-21, M5-22; T-74 as amended 2026-12-03). Only to the
-   * kept previous *published* version (rolling back to the APK copy, D03 A-1, is not approved).
+   * kept previous *published* version here; the built-in copy is `manualRollbackToBuiltin` (A-1).
    * Before activating: a fresh server list (fetched now, never cached) must hold the target with the
    * SHA-256 stored at install; the target must not be on the never-offered-again list; its stored
    * manifest must still validate with the same id and version. Server unreachable → refused (Q-3 (a)).
