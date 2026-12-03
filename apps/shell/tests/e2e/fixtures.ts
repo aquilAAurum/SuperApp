@@ -24,6 +24,8 @@ export interface MockServer {
   touches: Record<string, unknown>[];
   /** digest_sources (ADR-014), server-side state edited through the API. */
   digest: Record<string, unknown>[];
+  /** Log exports created through POST /api/collections/diagnostics/records (SA-2026-005 M5-28). */
+  diagnostics: { owner: string; device: string; summary: string; filename: string; zip: Buffer }[];
 }
 
 /** Just enough multipart/form-data parsing for the upload route. */
@@ -73,6 +75,7 @@ export async function mockPocketBase(page: Page): Promise<MockServer> {
     fileRecords: new Map(),
     touches: [],
     digest: [],
+    diagnostics: [],
   };
   const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' };
   await page.route(`${SERVER}/**`, async (route) => {
@@ -167,6 +170,16 @@ export async function mockPocketBase(page: Page): Promise<MockServer> {
       state.files.set(`core_files/${id}/${file.filename}`, file.data);
       state.fileRecords.set(id, { id, name: field('name'), mime: field('mime'), size: file.data.length, sourceApp: field('app'), file: file.filename, deleted: false, collectionId: 'core_files', collectionName: 'core_files' });
       return json(200, { id, name: field('name'), mime: field('mime'), size: file.data.length });
+    }
+    // Log export (SA-2026-005 M5-28): one diagnostics record per upload, owner and device as sent.
+    if (url.pathname === '/api/collections/diagnostics/records' && req.method() === 'POST') {
+      const parts = parseMultipart(req.postDataBuffer() ?? Buffer.alloc(0), req.headers()['content-type'] ?? '');
+      const field = (n: string) => parts.find((x) => x.name === n && x.filename === undefined)?.data.toString('utf8') ?? '';
+      const file = parts.find((x) => x.name === 'file' && x.filename);
+      if (!file) return json(400, { status: 400, message: 'Failed to create record.', data: { file: { code: 'validation_required' } } });
+      const id = `diag${String(state.diagnostics.length + 1).padStart(11, '0')}`;
+      state.diagnostics.push({ owner: field('owner'), device: field('device'), summary: field('summary'), filename: file.filename!, zip: file.data });
+      return json(200, { id, owner: field('owner'), device: field('device'), summary: field('summary'), file: file.filename, collectionName: 'diagnostics' });
     }
     const fileRec = /^\/api\/collections\/core_files\/records\/([a-z0-9]{15})$/.exec(url.pathname);
     if (fileRec && req.method() === 'GET') {
