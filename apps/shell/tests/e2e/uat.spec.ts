@@ -1,0 +1,167 @@
+import AxeBuilder from '@axe-core/playwright';
+import type { Page } from '@playwright/test';
+import { expect, SERVER, signIn, test } from './fixtures.ts';
+
+// Test checklist subapp (SA-2026-013) inside the real shell, against the mocked server: run items,
+// persist through ops and a restart, filter, and hand the report over by share and by file upload.
+const uat = (page: Page) => page.frameLocator('iframe[data-app-id="uat"]');
+
+const axe = async (page: Page) => {
+  const r = await new AxeBuilder({ page }).include('iframe[data-app-id="uat"]').withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
+  expect(r.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`)).toEqual([]);
+};
+
+async function openUat(page: Page): Promise<void> {
+  await page.getByTestId('tile-uat').click();
+  await expect(uat(page).getByRole('heading', { level: 1, name: 'Test checklist' })).toBeVisible({ timeout: 10_000 });
+}
+
+async function openItem(page: Page, checklist: string, id: string): Promise<void> {
+  const f = uat(page);
+  await f.getByTestId(`open-${checklist}`).click();
+  await f.getByTestId(`item-${id}`).click();
+  await expect(f.getByRole('heading', { level: 1 })).toContainText(`${id} ·`);
+}
+
+test.describe('Test checklist subapp', () => {
+  test.beforeEach(async ({ page }) => {
+    // Web Share stand-in: records what the shell hands the share sheet.
+    await page.addInitScript(() => {
+      const w = window as unknown as { __shared: unknown[] };
+      w.__shared = [];
+      Object.defineProperty(navigator, 'share', { configurable: true, value: async (data: unknown) => void w.__shared.push(data) });
+    });
+  });
+
+  test('records an item (result, numbers, screenshot, note), syncs it, keeps it after a restart, and filters', async ({ page, server }) => {
+    await signIn(page);
+    await openUat(page);
+    const f = uat(page);
+    await expect(f.getByTestId('open-p2-1')).toContainText('0 of 51 done');
+    await expect(f.getByTestId('open-p2-2')).toContainText('P2-2 Pixel checks');
+    await axe(page);
+
+    await f.getByTestId('open-p2-1').click();
+    await expect(f.getByRole('heading', { level: 1, name: 'P2-1 Pixel checks' })).toBeVisible();
+    await expect(f.getByText("Supra can't take screenshots.").first()).toBeVisible();
+    await axe(page);
+    await f.getByLabel('Build under test').fill('P2-1 S1 debug APK, run 1, 58f849b');
+    await f.getByLabel('Build under test').press('Tab');
+    await f.getByTestId('item-N-1').click();
+
+    // One item per screen: preconditions, numbered steps, expected, record, screenshots, result, note.
+    await expect(f.getByRole('heading', { level: 1 })).toHaveText('N-1 · Cold start');
+    await expect(f.locator('ol.steps > li')).toHaveCount(5);
+    await expect(f.getByText('Taken: P2-1_N-1.png')).toBeVisible();
+    for (const [i, v] of ['412', '398', '405'].entries()) await f.getByLabel(`Ready at (Y), run ${i + 1} (ms)`).fill(v);
+    await f.getByLabel('Taken: P2-1_N-1.png').check();
+    await f.getByLabel('Label for P2-1_N-1.png').fill('run 3');
+    await f.getByLabel('PASS').check();
+    await f.getByLabel('Note').fill('Felt instant');
+    await f.getByLabel('Note').blur();
+    await axe(page);
+
+    await expect
+      .poll(() => server.ops.liveRecords('uat_results').find((r) => r.item === 'N-1'), { timeout: 15_000 })
+      .toMatchObject({ checklist: 'p2-1', result: 'pass', values: { ready: [412, 398, 405] }, note: 'Felt instant', shots: { main: { taken: true, label: 'run 3' } } });
+    expect(server.ops.liveRecords('uat_results').filter((r) => r.item === 'N-1')).toHaveLength(1); // one row per item
+    await expect.poll(() => server.ops.liveRecords('uat_runs')[0]?.build).toBe('P2-1 S1 debug APK, run 1, 58f849b');
+    expect(server.ops.liveRecords('uat_runs')).toHaveLength(1);
+
+    // Next item: FAIL with a note; then Back returns focus to that item's row.
+    await f.getByRole('button', { name: 'Next' }).click();
+    await expect(f.getByRole('heading', { level: 1 })).toHaveText('N-2 · Snapshot first paint');
+    await f.getByLabel('FAIL').check();
+    await f.getByRole('button', { name: 'Back to list' }).click();
+    const row = f.getByTestId('item-N-2');
+    await expect(row).toContainText('FAIL');
+    await expect.poll(() => row.evaluate((el) => el === document.activeElement)).toBe(true);
+    await expect(f.getByTestId('progress')).toHaveText('2 of 51 done · 1 failed · 0 blocked');
+
+    await f.getByRole('button', { name: 'Failed or blocked', exact: true }).click();
+    await expect(f.getByTestId('items').getByRole('button')).toHaveCount(1);
+    await f.getByRole('button', { name: 'Not done', exact: true }).click();
+    await expect(f.getByTestId('items').getByRole('button')).toHaveCount(49);
+    await expect(f.getByRole('button', { name: 'Not done', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await expect.poll(() => server.ops.liveRecords('uat_results').find((r) => r.item === 'N-2')?.result, { timeout: 15_000 }).toBe('fail');
+
+    // Restart: the shell reloads, signs in again, and the run is still there.
+    await page.reload();
+    await page.getByLabel('Server URL').fill(SERVER);
+    await page.getByLabel('Email').fill('nick@example.test');
+    await page.getByLabel('Password').fill('correct-horse');
+    await page.getByRole('button', { name: /sign in/i }).click();
+    await openUat(page);
+    await expect(f.getByTestId('open-p2-1')).toContainText('2 of 51 done · 1 failed · 0 blocked');
+    await openItemAfterRestart(page);
+  });
+
+  test('report: shares concise text and saves a .md file to the server', async ({ page, server }) => {
+    await signIn(page);
+    await openUat(page);
+    await openItem(page, 'p2-1', 'F-2');
+    const f = uat(page);
+    await f.getByLabel('Taken: P2-1_F-2.png').check();
+    await f.getByLabel('FAIL').check();
+    await f.getByLabel('Note').fill('No toast');
+    await f.getByLabel('Note').blur();
+    await expect.poll(() => server.ops.liveRecords('uat_results').find((r) => r.item === 'F-2')?.note, { timeout: 15_000 }).toBe('No toast');
+    await f.getByRole('button', { name: 'Back to list' }).click();
+    await f.getByTestId('open-report').click();
+    await expect(f.getByRole('heading', { level: 1, name: 'Report: P2-1' })).toBeVisible();
+    const preview = f.getByTestId('report-preview');
+    await expect(preview).toContainText('# UAT report: P2-1 Pixel checks');
+    await expect(preview).toContainText('| Bridge API | 1.6 |');
+    await expect(preview).toContainText('- **F-2 · 26 MiB refused with a clear error** · High · **FAIL**');
+    await expect(preview).toContainText('- P2-1_F-2.png');
+    await axe(page);
+
+    await f.getByTestId('share').click();
+    await expect.poll(() => page.evaluate(() => (window as unknown as { __shared: unknown[] }).__shared.length)).toBe(1);
+    const shared = (await page.evaluate(() => (window as unknown as { __shared: Record<string, unknown>[] }).__shared[0]))!;
+    expect(shared.title).toBe('UAT report: P2-1 Pixel checks');
+    expect(String(shared.text).length).toBeLessThanOrEqual(4000);
+    expect(String(shared.text)).toContain('## Failures and blocked (1)');
+    await expect(f.getByText('Shared.')).toBeVisible();
+
+    await f.getByTestId('save').click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Allow', exact: true }).click(); // files.write consent
+    await expect(f.getByText(/Saved to your server as UAT_P2-1_\d{4}-\d{2}-\d{2}\.md\./)).toBeVisible({ timeout: 15_000 });
+    const rec = [...server.fileRecords.values()][0]!;
+    expect(rec).toMatchObject({ mime: 'text/markdown', sourceApp: 'uat' });
+    expect(String(rec.name)).toMatch(/^UAT_P2-1_\d{4}-\d{2}-\d{2}\.md$/);
+    const body = server.files.get(`core_files/${rec.id}/${rec.file}`)!.toString('utf8');
+    expect(body).toContain('| F-2 | 26 MiB refused with a clear error | High | FAIL |');
+  });
+
+  test('keyboard order on an item: Back, heading, screenshot tick and label, results, note, Previous, Next', async ({ page, server }) => {
+    await signIn(page);
+    await openUat(page);
+    await openItem(page, 'p2-1', 'F-2');
+    const f = uat(page);
+    const heading = f.getByRole('heading', { level: 1 });
+    await expect.poll(() => heading.evaluate((el) => el === document.activeElement)).toBe(true);
+    await heading.focus();
+    await page.keyboard.press('Shift+Tab');
+    await expect(f.getByRole('button', { name: 'Back to list' })).toBeFocused();
+    await page.keyboard.press('Tab'); // heading (tabindex -1 is skipped by Tab, so the next stop is the first control)
+    for (const target of [f.getByLabel('Taken: P2-1_F-2.png'), f.getByLabel('Label for P2-1_F-2.png'), f.getByLabel('PASS'), f.getByLabel('Note'), f.getByRole('button', { name: 'Previous' }), f.getByRole('button', { name: 'Next' })]) {
+      await expect(target).toBeFocused();
+      await page.keyboard.press('Tab');
+    }
+    // Moving through an item writes nothing.
+    expect(server.ops.liveRecords('uat_results')).toEqual([]);
+    expect(server.ops.liveRecords('uat_runs')).toEqual([]);
+  });
+});
+
+async function openItemAfterRestart(page: Page): Promise<void> {
+  const f = uat(page);
+  await f.getByTestId('open-p2-1').click();
+  await expect(f.getByLabel('Build under test')).toHaveValue('P2-1 S1 debug APK, run 1, 58f849b');
+  await f.getByTestId('item-N-1').click();
+  await expect(f.getByLabel('Ready at (Y), run 2 (ms)')).toHaveValue('398');
+  await expect(f.getByLabel('PASS')).toBeChecked();
+  await expect(f.getByLabel('Taken: P2-1_N-1.png')).toBeChecked();
+  await expect(f.getByLabel('Note')).toHaveValue('Felt instant');
+}
