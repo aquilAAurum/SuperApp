@@ -3,7 +3,7 @@ import { zipSync } from 'fflate';
 import { describe, expect, it } from 'vitest';
 import { MemoryKv } from '../sync/kv.ts';
 import { compareVersions } from '@superapp/contracts';
-import { SubappUpdater, verifyBundle, type SubappRecord } from './updates.ts';
+import { rollbackRefusal, SubappUpdater, verifyBundle, type SubappRecord } from './updates.ts';
 
 const logs: { level: string; msg: string; fields: Record<string, unknown> }[] = [];
 const logger = {
@@ -142,5 +142,111 @@ describe('SubappUpdater', () => {
   it('verifyBundle refuses oversized input before hashing', async () => {
     const big = new Uint8Array(10 * 1024 * 1024 + 1);
     await expect(verifyBundle({ id: 'x', appId: 'x', version: '1.0.0', sha256: '0'.repeat(64), bundle: 'x.zip' }, big)).rejects.toThrow(/max/);
+  });
+});
+
+describe('manual rollback (SA-2026-005 M5-21, M5-22, T-74 amended)', () => {
+  async function installed(builtin = '1.0.0') {
+    const ctx = setup({ hello: builtin });
+    ctx.server.publish('hello', '1.1.0');
+    const u = ctx.make();
+    await u.check();
+    ctx.server.publish('hello', '1.2.0');
+    await u.check();
+    return { ...ctx, u };
+  }
+
+  it('rolls 1.2.0 back to the kept 1.1.0 in one call, logs it as manual, and never offers 1.2.0 again', async () => {
+    logs.length = 0;
+    const { u, server, make } = await installed();
+    expect(await u.rollbackTarget('hello')).toBe('1.1.0');
+    expect((await u.summary())[0]).toMatchObject({ appId: 'hello', server: '1.2.0', previous: '1.1.0', bad: [], bytes: enc('<p>hello 1.2.0</p>').byteLength });
+    expect(await u.manualRollback('hello')).toEqual({ rolledBack: true, from: '1.2.0', to: '1.1.0' });
+    expect((await u.current('hello'))?.manifest.version).toBe('1.1.0');
+    expect(await (await make().installed())[0]!.loadHtml()).toBe('<p>hello 1.1.0</p>'); // survives a restart
+    expect(logs).toContainEqual({ level: 'error', msg: 'bundles.rolled_back', fields: { appId: 'hello', from: '1.2.0', to: '1.1.0', reason: 'manual' } });
+    expect((await u.summary())[0]).toMatchObject({ server: '1.1.0', previous: null, bad: ['1.2.0'] });
+    expect(await u.rollbackTarget('hello')).toBeNull(); // one step back only
+    expect(await u.check()).toEqual([]); // Q-2 (a): 1.2.0 is not offered again
+    server.publish('hello', '1.3.0');
+    expect((await u.check()).map((r) => r.version)).toEqual(['1.3.0']); // a newer version still installs
+  });
+
+  it('has no target with only the builtin copy or a single published version', async () => {
+    const { server, make } = setup({ hello: '1.0.0' });
+    const u = make();
+    expect(await u.rollbackTarget('hello')).toBeNull();
+    expect(await u.manualRollback('hello')).toEqual({ rolledBack: false, reason: 'no_target' });
+    server.publish('hello', '1.1.0');
+    await u.check();
+    expect(await u.rollbackTarget('hello')).toBeNull();
+    expect(await u.manualRollback('hello')).toEqual({ rolledBack: false, reason: 'no_target' });
+    expect((await u.current('hello'))?.manifest.version).toBe('1.1.0');
+  });
+
+  it('refuses while the server is unreachable (Q-3 (a)) and changes nothing', async () => {
+    const { u, server } = await installed();
+    server.listSubapps = async () => {
+      throw new Error('offline');
+    };
+    expect(await u.manualRollback('hello')).toEqual({ rolledBack: false, reason: 'needs_server' });
+    expect(rollbackRefusal('needs_server', '1.1.0')).toMatch(/^Needs your server/);
+    expect((await u.current('hello'))?.manifest.version).toBe('1.2.0');
+    expect(await u.rollbackTarget('hello')).toBe('1.1.0');
+  });
+
+  it('refuses a target the server no longer lists, or lists with another SHA-256', async () => {
+    logs.length = 0;
+    const { u, server } = await installed();
+    const kept = server.records.find((r) => r.version === '1.1.0')!;
+    server.records = server.records.filter((r) => r !== kept);
+    expect(await u.manualRollback('hello')).toEqual({ rolledBack: false, reason: 'not_listed' });
+    server.records.push({ ...kept, sha256: 'e'.repeat(64) });
+    expect(await u.manualRollback('hello')).toEqual({ rolledBack: false, reason: 'changed' });
+    expect((await u.current('hello'))?.manifest.version).toBe('1.2.0');
+    expect(logs.filter((l) => l.msg === 'bundles.rollback_refused').map((l) => l.fields.reason)).toEqual(['not_listed', 'changed']);
+    expect(logs.some((l) => l.msg === 'bundles.rolled_back')).toBe(false);
+  });
+
+  it('fetches a fresh server list on every attempt (no cached list)', async () => {
+    const { u, server } = await installed();
+    let lists = 0;
+    const real = server.listSubapps.bind(server);
+    server.listSubapps = async () => {
+      lists++;
+      return real();
+    };
+    const kept = server.records.find((r) => r.version === '1.1.0')!;
+    server.records = server.records.filter((r) => r !== kept);
+    expect(await u.manualRollback('hello')).toEqual({ rolledBack: false, reason: 'not_listed' });
+    server.records.push(kept); // listed again a moment later
+    expect(await u.manualRollback('hello')).toEqual({ rolledBack: true, from: '1.2.0', to: '1.1.0' });
+    expect(lists).toBe(2);
+  });
+
+  it('refuses a target on the never-offered-again list, and one whose stored manifest no longer validates', async () => {
+    const { kv, make } = await installed();
+    const state = (await kv.get<Record<string, { bad: string[] }>>('meta', 'subapps:state'))!;
+    state.hello!.bad.push('1.1.0');
+    await kv.commit([{ table: 'meta', key: 'subapps:state', value: state }]);
+    expect(await make().manualRollback('hello')).toEqual({ rolledBack: false, reason: 'never_again' });
+    state.hello!.bad = [];
+    await kv.commit([{ table: 'meta', key: 'subapps:state', value: state }]);
+    const stored = (await kv.get<{ manifest: Record<string, unknown> }>('meta', 'subapps:bundle:hello@1.1.0'))!;
+    await kv.commit([{ table: 'meta', key: 'subapps:bundle:hello@1.1.0', value: { ...stored, manifest: { ...stored.manifest, version: '9.9.9' } } }]);
+    expect(await make().manualRollback('hello')).toEqual({ rolledBack: false, reason: 'damaged' });
+    await kv.commit([{ table: 'meta', key: 'subapps:bundle:hello@1.1.0', value: { ...stored, manifest: { ...stored.manifest, car: {} } } }]);
+    expect(await make().manualRollback('hello')).toEqual({ rolledBack: false, reason: 'damaged' });
+    expect((await make().current('hello'))?.manifest.version).toBe('1.2.0');
+    expect(rollbackRefusal('damaged', '1.1.0')).toBe("Can't roll back: the kept copy of 1.1.0 is damaged.");
+    expect(rollbackRefusal('never_again', '1.1.0')).toBe("Can't roll back: 1.1.0 is on the never-offered list.");
+  });
+
+  it('refuses a version already marked never-offered-again by a crash rollback', async () => {
+    const { u, tick } = await installed();
+    await u.onCrashed('hello');
+    tick(1000);
+    await u.onCrashed('hello'); // 1.2.0 → 1.1.0 automatically, no previous kept
+    expect(await u.manualRollback('hello')).toEqual({ rolledBack: false, reason: 'no_target' });
   });
 });

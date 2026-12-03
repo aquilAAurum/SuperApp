@@ -98,6 +98,25 @@ test.describe('Links between apps (SA-2026-005 S1)', () => {
     await expect(page.getByLabel(/safe mode/i)).toBeChecked();
   });
 
+  test('links to a turned-off app are refused', async ({ page }) => {
+    await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    await page.getByRole('button', { name: /^App manager/ }).click();
+    await page.getByTestId('settings-subapps').locator('[data-app-id="contacts"]').getByRole('button').click();
+    await page.getByTestId('toggle-app').click();
+    await expect(page.getByTestId('detail-state')).toHaveText('Off');
+    await androidLink(page, `superapp://contacts/person/${AVA}`);
+    await expect(page.getByText('Contacts is off. Turn it on in App manager.')).toBeVisible();
+    await expect(page.locator('iframe[data-app-id]')).toHaveCount(0);
+    // Another app's nav.open gets UNAVAILABLE, with no toast (the caller shows its own message).
+    await page.getByRole('button', { name: 'Back to App manager' }).click();
+    await page.getByRole('button', { name: 'Back to Settings' }).click();
+    await page.getByRole('button', { name: 'Diagnostics' }).click();
+    await page.getByTestId('tile-hello').click();
+    await hello(page).getByLabel('Link', { exact: true }).fill(`superapp://contacts/person/${AVA}`);
+    await hello(page).getByRole('button', { name: 'Open link' }).click();
+    await expect(hello(page).getByTestId('result-link').last()).toHaveText('Link refused: UNAVAILABLE');
+  });
+
   test('an inbound link never writes', async ({ page, server }) => {
     // Every pattern declared by a built-in subapp (from the manifests, not a hand list). Roots are a
     // plain launch (Weather writes its default settings on first run, link or not), so not listed here.

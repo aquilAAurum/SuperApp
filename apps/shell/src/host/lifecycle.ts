@@ -47,6 +47,8 @@ export class SubappLifecycle {
   private activeId: string | null = null;
   private subs = new Set<(s: readonly AppStatus[]) => void>();
   private safeMode = false;
+  /** Apps the owner turned off one by one (SA-2026-005 M5-23); safe mode overrides both ways. */
+  private disabledApps = new Set<string>();
   private readonly setTimer: (fn: () => void, ms: number) => () => void;
   private readonly now: () => number;
 
@@ -63,7 +65,8 @@ export class SubappLifecycle {
   register(app: InstalledApp): void {
     this.apps.set(app.manifest.id, app);
     if (!this.status.has(app.manifest.id)) {
-      this.status.set(app.manifest.id, { appId: app.manifest.id, state: this.safeMode ? 'disabled' : 'installed', lastError: null, handshakeMs: null });
+      const off = this.safeMode || this.disabledApps.has(app.manifest.id);
+      this.status.set(app.manifest.id, { appId: app.manifest.id, state: off ? 'disabled' : 'installed', lastError: null, handshakeMs: null });
     }
     this.notify();
   }
@@ -87,19 +90,42 @@ export class SubappLifecycle {
       if (on) {
         this.teardown(id, 'safe_mode');
         this.set(id, { state: 'disabled' });
-      } else if (this.status.get(id)?.state === 'disabled') {
+      } else if (this.status.get(id)?.state === 'disabled' && !this.disabledApps.has(id)) {
         this.set(id, { state: 'installed' });
       }
     }
   }
 
+  /**
+   * Turn one app off or on (App manager). Off ends a running session and keeps the app disabled
+   * through safe mode toggles and re-registration (an update swapping its bundle); the shell
+   * persists the list so it also survives restarts. On while safe mode is on records the choice but
+   * the app stays disabled until safe mode ends.
+   */
   setDisabled(appId: string, disabled: boolean): void {
     if (disabled) {
+      this.disabledApps.add(appId);
       this.teardown(appId, 'disabled');
       this.set(appId, { state: 'disabled' });
-    } else if (!this.safeMode) {
-      this.set(appId, { state: 'installed' });
+    } else {
+      this.disabledApps.delete(appId);
+      if (!this.safeMode && this.status.get(appId)?.state === 'disabled') this.set(appId, { state: 'installed' });
     }
+  }
+
+  /** At start-up, before apps register: the list the shell persisted (local preference `disabledApps`). */
+  restoreDisabled(ids: readonly string[]): void {
+    for (const id of ids) this.setDisabled(id, true);
+  }
+
+  /** Whether the owner turned this app off (not counting safe mode). */
+  isDisabled(appId: string): boolean {
+    return this.disabledApps.has(appId);
+  }
+
+  /** Apps the owner turned off, for persisting. */
+  disabledIds(): string[] {
+    return [...this.disabledApps].sort();
   }
 
   async launch(appId: string): Promise<AppStatus> {

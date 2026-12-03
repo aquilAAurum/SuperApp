@@ -5,7 +5,7 @@
   import DigestSettings from './DigestSettings.svelte';
   import CalendarSettings from './CalendarSettings.svelte';
 
-  const { shell, onBack, onSignedOut, onNavigate }: { shell: Shell; onBack: () => void; onSignedOut: () => void; onNavigate: (v: 'sync' | 'diagnostics' | 'permissions') => void } = $props();
+  const { shell, onBack, onSignedOut, onNavigate }: { shell: Shell; onBack: () => void; onSignedOut: () => void; onNavigate: (v: 'sync' | 'diagnostics' | 'permissions' | 'appmanager' | 'inbox') => void } = $props();
   // svelte-ignore state_referenced_locally
   const syncState = shell.sync.status;
   // `shell` is a constant composition root and is never reassigned.
@@ -30,28 +30,16 @@
     showToast(on ? 'Safe mode on: all subapps disabled.' : 'Safe mode off.');
   }
 
-  type Row = { id: string; name: string; version: string; source: string };
-  const rows = (): Row[] =>
-    [...shell.bundles.values()]
-      .map((b) => ({ id: b.manifest.id, name: b.manifest.name, version: b.manifest.version, source: b.source === 'server' ? 'from server' : 'built in' }))
-      .sort((a, b) => a.name.localeCompare(b.name));
-  let apps = $state<Row[]>(rows());
-  let checking = $state(false);
-
-  async function checkUpdates() {
-    checking = true;
-    try {
-      const res = await shell.checkForUpdates();
-      const rejected = res.filter((r) => r.outcome === 'rejected');
-      if (rejected.length) showToast(`Update rejected: ${rejected.map((r) => `${r.appId} ${r.version} (${r.reason})`).join('; ')}`, 'error', 8000);
-      else if (!res.length) showToast('All subapps are up to date.');
-    } catch (err) {
-      showToast(`Couldn't check for updates: ${(err as Error).message}`, 'error');
-    } finally {
-      checking = false;
-      apps = rows();
-    }
-  }
+  // SA-2026-005 S2 (D03 §C.1): the inbox's unread count and the App manager's attention count.
+  // svelte-ignore state_referenced_locally
+  const inboxUnread = shell.inboxUnread;
+  let appsValue = $state('');
+  $effect(() => {
+    void shell.appManager().then((rows) => {
+      const look = rows.filter((r) => r.lastError || !r.sdkOk || r.state === 'crashed').length;
+      appsValue = look ? `${look} needs a look` : `${rows.length} apps`;
+    });
+  });
 
   // svelte-ignore state_referenced_locally
   const quiet = shell.quietHours;
@@ -134,15 +122,21 @@
   <h2 id="system-h">System</h2>
   <ul class="nav">
     <li>
-      <button type="button" class="navrow" onclick={() => onNavigate('sync')} aria-describedby="sync-row-state">
+      <button type="button" class="navrow" data-nav="sync" onclick={() => onNavigate('sync')} aria-describedby="sync-row-state">
         <span class="nl">Sync centre</span><span class="nv" id="sync-row-state" aria-hidden="true" data-state={$syncState.label}>{$syncState.label === 'Pending' ? `Pending (${$syncState.queued})` : $syncState.label}</span>
       </button>
     </li>
     <li>
-      <button type="button" class="navrow" onclick={() => onNavigate('permissions')} aria-describedby="perm-row-state"><span class="nl">Permissions</span><span class="nv" id="perm-row-state" aria-hidden="true">{grantCount} decided</span></button>
+      <button type="button" class="navrow" data-nav="inbox" data-testid="settings-inbox" onclick={() => onNavigate('inbox')} aria-describedby="inbox-row-state"><span class="nl">Inbox</span><span class="nv" id="inbox-row-state" aria-hidden="true">{$inboxUnread ? `${$inboxUnread} unread` : 'Nothing new'}</span></button>
     </li>
     <li>
-      <button type="button" class="navrow" onclick={() => onNavigate('diagnostics')}><span class="nl">Diagnostics</span></button>
+      <button type="button" class="navrow" data-nav="appmanager" onclick={() => onNavigate('appmanager')} aria-describedby="apps-row-state"><span class="nl">App manager</span><span class="nv" id="apps-row-state" aria-hidden="true">{appsValue}</span></button>
+    </li>
+    <li>
+      <button type="button" class="navrow" data-nav="permissions" onclick={() => onNavigate('permissions')} aria-describedby="perm-row-state"><span class="nl">Permissions</span><span class="nv" id="perm-row-state" aria-hidden="true">{grantCount} decided</span></button>
+    </li>
+    <li>
+      <button type="button" class="navrow" data-nav="diagnostics" onclick={() => onNavigate('diagnostics')}><span class="nl">Diagnostics</span></button>
     </li>
   </ul>
 </section>
@@ -230,16 +224,6 @@
   </div>
 </section>
 
-<section class="section" aria-labelledby="subapps-heading">
-  <h2 id="subapps-heading">Subapps</h2>
-  <ul class="apps" data-testid="settings-subapps">
-    {#each apps as a (a.id)}
-      <li data-app-id={a.id}>{a.name} <span class="muted">{a.version} · {a.source}</span></li>
-    {/each}
-  </ul>
-  <button type="button" onclick={checkUpdates} disabled={checking}>{checking ? 'Checking…' : 'Check for updates'}</button>
-  <p class="muted">Updates are pulled from your server when Supra opens and every 6 hours. An update applies the next time that app starts.</p>
-</section>
 
 
 <section class="section">
@@ -248,13 +232,6 @@
 </section>
 
 <style>
-  .apps {
-    list-style: none;
-    margin: 0 0 var(--space-3);
-    padding: 0;
-    display: grid;
-    gap: var(--space-1);
-  }
   .bar {
     display: flex;
     align-items: center;

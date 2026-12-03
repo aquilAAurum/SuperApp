@@ -259,6 +259,22 @@ export class ServerClient {
     return btoa(bin);
   }
 
+  /**
+   * Log export (SA-2026-005 M5-28): one owner-only `diagnostics` record with the redacted zip. The
+   * collection's create rule requires the owner field to be the caller; nothing can update it.
+   */
+  async uploadDiagnostics(deviceId: string, zip: Uint8Array, summary: string): Promise<{ id: string }> {
+    const owner = this.user?.id;
+    if (!owner) throw new Error('Sign in first.');
+    const form = new FormData();
+    form.append('owner', owner);
+    form.append('device', deviceId);
+    form.append('summary', summary.slice(0, 5000));
+    form.append('file', new Blob([zip as BlobPart], { type: 'application/zip' }), `supra-diagnostics-${new Date().toISOString().slice(0, 10)}.zip`);
+    const r = await this.client().collection('diagnostics').create(form);
+    return { id: r.id };
+  }
+
   /** ADR-015 #8: this device's ntfy subscription address (null until the server has a public ntfy URL). */
   async notifySubscription(deviceId: string): Promise<{ topic: string; url: string | null; configured: boolean }> {
     return this.client().send(`/api/sa/notify/subscription?device=${encodeURIComponent(deviceId)}`, { method: 'GET' });

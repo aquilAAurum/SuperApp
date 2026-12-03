@@ -605,3 +605,107 @@ describe('weather collections (SA-2026-011)', () => {
     expect(bad.status).toBe(400);
   });
 });
+
+describe('owner view: inbox and log export (SA-2026-005 S2)', () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  let other = '';
+  let otherId = '';
+  let otherDevice = '';
+  const pbDate = (ms: number) => new Date(ms).toISOString().replace('T', ' ');
+  const post = (token: string, body: Record<string, unknown>, headers: Record<string, string> = {}) => api('/api/sa/ops', { token, body, headers });
+  const uploadDiag = (token: string, owner: string, device: string, zip: Uint8Array = zipSync({ 'logs.jsonl': new TextEncoder().encode('{"msg":"x"}\n') })) => {
+    const form = new FormData();
+    form.append('owner', owner);
+    form.append('device', device);
+    form.append('summary', 'Supra 0.1.0 · bridge 1.5 · Android 16');
+    form.append('file', new Blob([zip], { type: 'application/zip' }), 'supra-diagnostics.zip');
+    return fetch(`${PB}/api/collections/diagnostics/records`, { method: 'POST', headers: { authorization: token }, body: form }).then(async (r) => ({ status: r.status, body: await r.json().catch(() => null) }));
+  };
+
+  beforeAll(async () => {
+    const email = `other-${Date.now()}@example.test`;
+    await api('/api/collections/users/records', { token: su, body: { email, password: 'other-password-123', passwordConfirm: 'other-password-123', name: 'Other' } });
+    const o = await api('/api/collections/users/auth-with-password', { body: { identity: email, password: 'other-password-123' } });
+    other = o.body.token;
+    otherId = o.body.record.id;
+    const d = await api('/api/collections/core_devices/records', { token: other, body: { name: 'Other phone', kind: 'phone', formFactor: 'phone', owner: otherId } });
+    otherDevice = d.body.id;
+  });
+
+  it('M5-24 core_notifications takes inbox rows from the shell through ops, with at and channel; a bad channel is refused', async () => {
+    const id = rid();
+    const at = new Date(Date.now() - 60_000).toISOString();
+    const r = await post(user, { opId: opId(), collection: 'core_notifications', recordId: id, op: 'create', payload: { appId: 'eatwell', title: 'EatWell: Log lunch', body: 'Chicken salad again?', deepLink: 'superapp://eatwell/log', at, channel: 'nudges', readAt: '', targetDevice: deviceId } }, { 'x-superapp-device': deviceId });
+    expect(r.status).toBe(200);
+    expect(r.body.record).toMatchObject({ id, version: 1, appId: 'eatwell', channel: 'nudges', at: pbDate(Date.parse(at)), readAt: '' });
+    const read = await post(user, { opId: opId(), collection: 'core_notifications', recordId: id, op: 'update', baseVersion: 1, payload: { readAt: new Date().toISOString() } });
+    expect(read.status).toBe(200);
+    expect(read.body.record.readAt).not.toBe('');
+    const repost = await post(user, { opId: opId(), collection: 'core_notifications', recordId: id, op: 'update', baseVersion: 2, payload: { title: 'EatWell: Still no lunch', readAt: '' } });
+    expect(repost.body.record).toMatchObject({ version: 3, readAt: '', title: 'EatWell: Still no lunch' });
+    const bad = await post(user, { opId: opId(), collection: 'core_notifications', recordId: rid(), op: 'create', payload: { appId: 'eatwell', title: 'x', channel: 'shouty' } });
+    expect(bad.status).toBe(400);
+    const direct = await api('/api/collections/core_notifications/records', { token: user, body: { appId: 'eatwell', title: 'x', owner: userId, version: 1 } });
+    expect(direct.status).toBe(403);
+  });
+
+  it('M5-27 core_notifications owner-only: another user cannot list or read the rows', async () => {
+    const id = rid();
+    await post(user, { opId: opId(), collection: 'core_notifications', recordId: id, op: 'create', payload: { appId: 'eatwell', title: 'EatWell: private', at: new Date().toISOString(), channel: 'nudges' } });
+    const mine = await api(`/api/collections/core_notifications/records/${id}`, { token: user });
+    expect(mine.status).toBe(200);
+    const list = await api('/api/collections/core_notifications/records', { token: other });
+    expect(list.status).toBe(200);
+    expect(list.body.items).toEqual([]);
+    expect((await api(`/api/collections/core_notifications/records/${id}`, { token: other })).status).toBe(404);
+    expect((await api(`/api/collections/core_notifications/records/${id}`)).status).toBe(404);
+    // Ops cannot touch another owner's row either.
+    const hijack = await post(other, { opId: opId(), collection: 'core_notifications', recordId: id, op: 'update', baseVersion: 1, payload: { title: 'x' } });
+    expect(hijack.status).toBeGreaterThanOrEqual(400);
+  });
+
+  it('M5-28 diagnostics create by owner: one record with device, zip and summary; no update', async () => {
+    const r = await uploadDiag(user, userId, deviceId);
+    expect(r.status).toBe(200);
+    expect(r.body).toMatchObject({ owner: userId, device: deviceId, summary: 'Supra 0.1.0 · bridge 1.5 · Android 16' });
+    expect(r.body.file).toMatch(/\.zip$/);
+    expect((await fetch(`${PB}/api/files/diagnostics/${r.body.id}/${r.body.file}`)).status).toBe(404); // protected
+    const tok = await api('/api/files/token', { method: 'POST', token: user });
+    expect((await fetch(`${PB}/api/files/diagnostics/${r.body.id}/${r.body.file}?token=${tok.body.token}`)).status).toBe(200);
+    const upd = await api(`/api/collections/diagnostics/records/${r.body.id}`, { method: 'PATCH', token: user, body: { summary: 'changed' } });
+    expect(upd.status).toBeGreaterThanOrEqual(400);
+    const forged = await uploadDiag(user, otherId, deviceId);
+    expect(forged.status).toBeGreaterThanOrEqual(400);
+  });
+
+  it('M5-27 diagnostics owner-only: another user cannot list or read exports', async () => {
+    const r = await uploadDiag(user, userId, deviceId);
+    const list = await api('/api/collections/diagnostics/records', { token: other });
+    expect(list.body.items.map((x: { id: string }) => x.id)).not.toContain(r.body.id);
+    expect((await api(`/api/collections/diagnostics/records/${r.body.id}`, { token: other })).status).toBe(404);
+    const theirs = await uploadDiag(other, otherId, otherDevice);
+    expect(theirs.status).toBe(200);
+    const mine = await api('/api/collections/diagnostics/records', { token: user });
+    expect(mine.body.items.map((x: { id: string }) => x.id)).not.toContain(theirs.body.id);
+  });
+
+  it('M5-26 core_notifications purge and M5-31 diagnostics purge: removed 30 days after posting or creation (superuser route)', async () => {
+    const now = Date.now();
+    const keep = rid();
+    const old = rid();
+    await post(user, { opId: opId(), collection: 'core_notifications', recordId: keep, op: 'create', payload: { appId: 'eatwell', title: 'recent', at: new Date(now - 29 * DAY - 23 * 3600_000).toISOString(), channel: 'nudges' } });
+    await post(user, { opId: opId(), collection: 'core_notifications', recordId: old, op: 'create', payload: { appId: 'eatwell', title: 'old', at: new Date(now - 30 * DAY - 60_000).toISOString(), channel: 'nudges', readAt: '' } });
+    const diag = await uploadDiag(user, userId, deviceId);
+    expect((await api('/api/sa/owner/purge', { method: 'POST', token: user, body: {} })).status).toBeGreaterThanOrEqual(401);
+    const r = await api('/api/sa/owner/purge', { method: 'POST', token: su, body: { nowMs: now } });
+    expect(r.status).toBe(200);
+    expect(r.body.core_notifications).toBeGreaterThanOrEqual(1);
+    expect((await api(`/api/collections/core_notifications/records/${old}`, { token: user })).status).toBe(404);
+    expect((await api(`/api/collections/core_notifications/records/${keep}`, { token: user })).status).toBe(200);
+    expect((await api(`/api/collections/diagnostics/records/${diag.body.id}`, { token: user })).status).toBe(200);
+    // 30 days after creation, the export goes too.
+    const later = await api('/api/sa/owner/purge', { method: 'POST', token: su, body: { nowMs: now + 30 * DAY + 60_000 } });
+    expect(later.body.diagnostics).toBeGreaterThanOrEqual(1);
+    expect((await api(`/api/collections/diagnostics/records/${diag.body.id}`, { token: user })).status).toBe(404);
+  });
+});

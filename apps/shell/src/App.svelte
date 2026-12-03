@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import type { Shell } from './shell.ts';
   import Setup from './ui/Setup.svelte';
   import Apps from './ui/Apps.svelte';
@@ -11,6 +11,9 @@
   import Settings from './ui/Settings.svelte';
   import SyncCentre from './ui/SyncCentre.svelte';
   import Permissions from './ui/Permissions.svelte';
+  import AppManager from './ui/AppManager.svelte';
+  import Inbox from './ui/Inbox.svelte';
+  import ExportLogs from './ui/ExportLogs.svelte';
   import ShareTarget from './ui/ShareTarget.svelte';
   import ContactSheet from './ui/today/ContactSheet.svelte';
   import EventSheet from './ui/today/EventSheet.svelte';
@@ -22,7 +25,7 @@
 
   const { shell }: { shell: Shell } = $props();
 
-  type View = 'loading' | 'setup' | 'home' | 'week' | 'apps' | 'app' | 'diagnostics' | 'settings' | 'sync' | 'permissions';
+  type View = 'loading' | 'setup' | 'home' | 'week' | 'apps' | 'app' | 'diagnostics' | 'settings' | 'sync' | 'permissions' | 'appmanager' | 'inbox' | 'exportlogs';
   let view = $state<View>('loading');
   let selectedDay = $state(ymd(new Date()));
   // First frame of Today (snapshot or live), for Diagnostics → Start-up.
@@ -40,9 +43,15 @@
   let activeApp = $state<string | null>(null);
   // Sync centre and Diagnostics live in Settings (spec §5); Back returns to where they were opened from.
   let returnTo = $state<View>('home');
-  function navigate(v: 'sync' | 'diagnostics' | 'settings' | 'permissions', from: View) {
+  function navigate(v: 'sync' | 'diagnostics' | 'settings' | 'permissions' | 'appmanager' | 'inbox' | 'exportlogs', from: View) {
     returnTo = from;
     view = v;
+  }
+  /** Back from a sub-screen (D03 §C.2): return to where it was opened from, focus on its opener. */
+  async function backFrom(v: View, to: View = returnTo) {
+    view = to;
+    await tick();
+    document.querySelector<HTMLElement>(`[data-nav="${v}"]`)?.focus();
   }
   let host: HTMLElement;
   // `shell` is a constant composition root and is never reassigned.
@@ -180,8 +189,14 @@
       <SyncCentre {shell} onBack={() => (view = returnTo)} />
     {:else if view === 'permissions'}
       <Permissions {shell} onBack={() => (view = returnTo)} />
+    {:else if view === 'appmanager'}
+      <AppManager {shell} onBack={() => backFrom('appmanager')} />
+    {:else if view === 'inbox'}
+      <Inbox {shell} onBack={() => backFrom('inbox')} />
+    {:else if view === 'exportlogs'}
+      <ExportLogs {shell} onBack={() => backFrom('exportlogs', 'diagnostics')} />
     {:else if view === 'diagnostics'}
-      <Diagnostics {shell} onBack={() => (view = returnTo)} onOpen={open} />
+      <Diagnostics {shell} onBack={() => (view = returnTo)} onOpen={open} onExport={() => (view = 'exportlogs')} />
     {:else if view === 'settings'}
       <Settings {shell} onBack={() => (view = 'home')} onSignedOut={() => (view = 'setup')} onNavigate={(v) => navigate(v, 'settings')} />
     {/if}

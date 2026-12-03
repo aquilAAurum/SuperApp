@@ -93,6 +93,21 @@ export class DataService {
     return { pending: true };
   }
 
+  /**
+   * Bring back a soft-deleted record (ADR-005 `restore` op), applying `data`; for a record the shell
+   * itself re-creates under the same id (an inbox row reposted after it was cancelled).
+   */
+  async restore(appId: string, collection: string, id: string, data: Record<string, unknown>): Promise<{ record: SyncRecord; pending: true }> {
+    const e = await this.store.getEntry(collection, id);
+    if (!e || !e.record.deleted) throw new ShellError('NOT_FOUND', `Record ${id} is not deleted.`);
+    const current = e.confirmedVersion + e.pending;
+    const payload = clean(data);
+    const entry: MirrorEntry = { ...e, record: { ...e.record, ...payload, deleted: false }, pending: e.pending + 1 };
+    await this.store.applyLocalWrite(entry, this.row(appId, collection, id, 'restore', payload, current));
+    this.deps.onLocalChange(collection, [id]);
+    return { record: visible(entry), pending: true };
+  }
+
   async get(collection: string, id: string): Promise<SyncRecord | null> {
     const e = await this.store.getEntry(collection, id);
     return e && !e.record.deleted ? visible(e) : null;

@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { zipSync } from 'fflate';
+import AxeBuilder from '@axe-core/playwright';
 import type { Page } from '@playwright/test';
-import { expect, launchHello, signIn, test, type MockServer } from './fixtures.ts';
+import { SERVER, expect, launchHello, signIn, test, type MockServer } from './fixtures.ts';
 
 // ADR-009: subapps pulled from the server's `subapps` collection, verified on the phone, applied on
 // the next start, rolled back when an update keeps crashing. The builtin Hello (1.1.0) is the base.
@@ -19,9 +20,30 @@ function publish(server: MockServer, version: string, html: string, opts: { sha?
 }
 const builtinHtml = () => readFileSync(`${BUILTIN}index.html`, 'utf8');
 
-async function checkForUpdates(page: Page): Promise<void> {
+/** SA-2026-005 S2 (D03): the subapp list and "Check for updates" live in Settings → System → App manager. */
+async function openAppManager(page: Page): Promise<void> {
+  if (await page.getByRole('button', { name: 'Back to launcher' }).isVisible()) await page.getByRole('button', { name: 'Back to launcher' }).click();
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.getByRole('button', { name: /^App manager/ }).click();
+  await expect(page.getByRole('heading', { level: 1, name: 'App manager' })).toBeFocused();
+}
+
+/** From the App manager list back to Settings, where the tab bar (and launchHello) work. */
+async function leaveAppManager(page: Page): Promise<void> {
+  if (await page.getByRole('button', { name: 'Back to App manager' }).isVisible()) await page.getByRole('button', { name: 'Back to App manager' }).click();
+  await page.getByRole('button', { name: 'Back to Settings' }).click();
+}
+
+async function checkForUpdates(page: Page): Promise<void> {
+  await openAppManager(page);
   await page.getByRole('button', { name: 'Check for updates' }).click();
+}
+
+const managerRow = (page: Page, appId: string) => page.getByTestId('settings-subapps').locator(`[data-app-id="${appId}"]`);
+
+async function expectNoAxeViolations(page: Page) {
+  const results = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).exclude('iframe').analyze();
+  expect(results.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`)).toEqual([]);
 }
 
 test.describe('subapp updates by pull', () => {
@@ -34,7 +56,8 @@ test.describe('subapp updates by pull', () => {
     publish(server, '1.2.0', builtinHtml().replace('Hello from a subapp', 'Hello from a pulled update'));
     await checkForUpdates(page);
     await expect(page.getByText('Hello updated to 1.2.0.')).toBeVisible();
-    await expect(page.getByTestId('settings-subapps').locator('[data-app-id="hello"]')).toContainText('1.2.0 · from server');
+    await expect(managerRow(page, 'hello')).toContainText('1.2.0 · published');
+    await leaveAppManager(page);
     await launchHello(page);
     await expect(hello(page).getByRole('heading', { level: 1 })).toHaveText('Hello from a pulled update');
     await expect(hello(page).locator('#status[data-connected="true"]')).toBeVisible();
@@ -44,7 +67,7 @@ test.describe('subapp updates by pull', () => {
     publish(server, '1.2.0', builtinHtml().replace('Hello from a subapp', 'TAMPERED'), { sha: 'a'.repeat(64) });
     await checkForUpdates(page);
     await expect(page.getByText(/Update rejected: hello 1\.2\.0 \(SHA-256 does not match/)).toBeVisible();
-    await expect(page.getByTestId('settings-subapps').locator('[data-app-id="hello"]')).toContainText('1.1.0 · built in');
+    await expect(managerRow(page, 'hello')).toContainText('1.1.0 · built-in');
   });
 
   test('an update that crashes twice within 60 s is rolled back to the builtin version', async ({ page, server }) => {
@@ -52,6 +75,7 @@ test.describe('subapp updates by pull', () => {
     publish(server, '1.3.0', '<!doctype html><title>broken</title><p>never says hello</p>');
     await checkForUpdates(page);
     await expect(page.getByText('Hello updated to 1.3.0.')).toBeVisible();
+    await leaveAppManager(page);
     for (let i = 0; i < 2; i++) {
       await launchHello(page);
       await expect(page.getByTestId('tile-contacts')).toBeVisible({ timeout: 15_000 }); // handshake timeout → back on the launcher
@@ -59,5 +83,126 @@ test.describe('subapp updates by pull', () => {
     await expect(page.getByText(/rolled back to the built-in version/)).toBeVisible({ timeout: 5_000 });
     await launchHello(page);
     await expect(hello(page).getByRole('heading', { level: 1 })).toHaveText('Hello from a subapp');
+  });
+});
+
+test.describe('App manager (SA-2026-005 S2)', () => {
+  test.beforeEach(async ({ page, server }) => {
+    void server;
+    await signIn(page);
+  });
+
+  test('App manager shows every installed app (M5-20)', async ({ page }) => {
+    await openAppManager(page);
+    const list = page.getByTestId('settings-subapps');
+    for (const id of ['contacts', 'eatwell', 'hello']) await expect(list.locator(`[data-app-id="${id}"]`)).toBeVisible();
+    await expect(managerRow(page, 'hello')).toContainText('1.1.0 · built-in');
+    // Hello is a bridge test app (ADR-012 #6): listed under its own sub-heading.
+    await expect(page.getByRole('heading', { level: 2, name: 'Bridge test apps' })).toBeVisible();
+    await expectNoAxeViolations(page);
+
+    await managerRow(page, 'hello').getByRole('button').click();
+    const detail = page.getByTestId('app-detail');
+    await expect(page.getByRole('heading', { level: 1, name: 'Hello' })).toBeFocused();
+    await expect(detail.getByTestId('detail-running')).toHaveText('1.1.0 · built-in');
+    await expect(detail.getByTestId('detail-previous')).toHaveText('None kept');
+    await expect(detail.getByTestId('detail-sdk')).toContainText('OK');
+    await expect(detail.getByTestId('detail-never')).toHaveText('—');
+    // M5-22: no kept published version, no rollback button.
+    await expect(detail.getByTestId('rollback')).toHaveCount(0);
+    await expectNoAxeViolations(page);
+    // Back returns focus to the app's row (D03 §C.2).
+    await page.getByRole('button', { name: 'Back to App manager' }).click();
+    await expect(page.locator('[data-manager-app="hello"]')).toBeFocused();
+  });
+
+  test('roll back by hand from the App manager (M5-21)', async ({ page, server }) => {
+    publish(server, '1.2.0', builtinHtml().replace('Hello from a subapp', 'Hello from 1.2.0'));
+    await checkForUpdates(page);
+    await expect(page.getByText('Hello updated to 1.2.0.')).toBeVisible();
+    publish(server, '1.3.0', builtinHtml().replace('Hello from a subapp', 'Hello from 1.3.0'));
+    await page.getByRole('button', { name: 'Check for updates' }).click();
+    await expect(page.getByText('Hello updated to 1.3.0.')).toBeVisible();
+    await expect(managerRow(page, 'hello')).toContainText('1.3.0 · published');
+
+    await managerRow(page, 'hello').getByRole('button').click();
+    await expect(page.getByTestId('detail-previous')).toHaveText('1.2.0');
+    const before = server.requests.filter((r) => r === 'GET /api/collections/subapps/records').length;
+    await page.getByTestId('rollback').click(); // one tap (K5)
+    await expect(page.getByText("Hello rolled back to 1.2.0. 1.3.0 won't be offered again.")).toBeVisible();
+    // T-74: the server's list was read at tap time.
+    expect(server.requests.filter((r) => r === 'GET /api/collections/subapps/records').length).toBeGreaterThan(before);
+    await expect(page.getByTestId('detail-running')).toHaveText('1.2.0 · published');
+    await expect(page.getByTestId('detail-never')).toHaveText('1.3.0');
+    await expect(page.getByTestId('toggle-app')).toBeFocused();
+
+    // Q-2 (a): 1.3.0 is not offered again.
+    await page.getByRole('button', { name: 'Back to App manager' }).click();
+    await page.getByRole('button', { name: 'Check for updates' }).click();
+    await expect(page.getByText('All subapps are up to date.')).toBeVisible();
+    await expect(managerRow(page, 'hello')).toContainText('1.2.0 · published');
+
+    await leaveAppManager(page);
+    await launchHello(page);
+    await expect(hello(page).getByRole('heading', { level: 1 })).toHaveText('Hello from 1.2.0');
+  });
+
+  test('offline: Roll back is aria-disabled with its reason and changes nothing (M5-22, Q-3)', async ({ page, server }) => {
+    publish(server, '1.2.0', builtinHtml().replace('Hello from a subapp', 'Hello from 1.2.0'));
+    await checkForUpdates(page);
+    await expect(page.getByText('Hello updated to 1.2.0.')).toBeVisible();
+    publish(server, '1.3.0', builtinHtml().replace('Hello from a subapp', 'Hello from 1.3.0'));
+    await page.getByRole('button', { name: 'Check for updates' }).click();
+    await expect(page.getByText('Hello updated to 1.3.0.')).toBeVisible();
+
+    server.offline = true;
+    await page.getByRole('button', { name: 'Back to Settings' }).click();
+    await page.getByRole('button', { name: 'Diagnostics' }).click(); // re-probes reachability
+    await page.getByRole('button', { name: 'Back to launcher' }).click();
+    await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    await page.getByRole('button', { name: /^App manager/ }).click();
+    await expect(page.getByRole('button', { name: 'Check for updates' })).toHaveAttribute('aria-disabled', 'true');
+    await managerRow(page, 'hello').getByRole('button').click();
+    const rollback = page.getByTestId('rollback');
+    await expect(rollback).toHaveAttribute('aria-disabled', 'true');
+    await expect(page.locator('#rollback-note')).toHaveText('Needs your server.');
+    await rollback.click({ force: true }); // aria-disabled stays focusable and clickable (D03)
+    await expect(page.getByText('Needs your server. Roll back when you are connected.')).toBeVisible();
+    await expect(page.getByTestId('detail-running')).toHaveText('1.3.0 · published');
+  });
+
+  test('turned-off app is hidden from the launcher and stays off after reload (M5-23)', async ({ page }) => {
+    await openAppManager(page);
+    await managerRow(page, 'contacts').getByRole('button').click();
+    await page.getByTestId('toggle-app').click();
+    await expect(page.getByText("Contacts is off. It's hidden from Apps and links to it won't open.")).toBeVisible();
+    await expect(page.getByTestId('detail-state')).toHaveText('Off');
+    await expect(page.getByTestId('toggle-app')).toHaveText('Turn on');
+
+    await page.getByRole('button', { name: 'Back to App manager' }).click();
+    await expect(managerRow(page, 'contacts')).toContainText('Off');
+    await page.getByRole('button', { name: 'Back to Settings' }).click();
+    await page.getByRole('button', { name: 'Apps', exact: true }).click();
+    await expect(page.getByTestId('tile-eatwell')).toBeVisible();
+    await expect(page.getByTestId('tile-contacts')).toHaveCount(0);
+
+    // Restart: web builds keep the session in memory, so sign in again; the choice persisted.
+    await page.reload();
+    await page.getByLabel('Server URL').fill(SERVER);
+    await page.getByLabel('Email').fill('nick@example.test');
+    await page.getByLabel('Password').fill('correct-horse');
+    await page.getByRole('button', { name: /sign in/i }).click();
+    await expect(page.getByTestId('tile-eatwell')).toBeVisible();
+    await expect(page.getByTestId('tile-contacts')).toHaveCount(0);
+
+    await openAppManager(page);
+    await managerRow(page, 'contacts').getByRole('button').click();
+    await expect(page.getByTestId('detail-state')).toHaveText('Off');
+    await page.getByTestId('toggle-app').click();
+    await expect(page.getByText('Contacts is on.')).toBeVisible();
+    await page.getByRole('button', { name: 'Back to App manager' }).click();
+    await page.getByRole('button', { name: 'Back to Settings' }).click();
+    await page.getByRole('button', { name: 'Apps', exact: true }).click();
+    await expect(page.getByTestId('tile-contacts')).toBeVisible();
   });
 });

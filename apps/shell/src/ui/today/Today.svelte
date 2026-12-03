@@ -50,11 +50,15 @@
     day: string;
     onDay: (d: string) => void;
     onOpen: (appId: string, route?: string) => void;
-    onNavigate: (v: 'sync') => void;
+    onNavigate: (v: 'sync' | 'inbox') => void;
     onQuickAdd: () => void;
   } = $props();
 
   // `shell` is a constant composition root and is never reassigned.
+  // svelte-ignore state_referenced_locally
+  const inboxUnread = shell.inboxUnread;
+  // svelte-ignore state_referenced_locally
+  const disabledApps = shell.disabledApps;
   // svelte-ignore state_referenced_locally
   const items = shell.today.items;
   // svelte-ignore state_referenced_locally
@@ -124,7 +128,7 @@
 
   const apps = $derived(
     statuses
-      .filter((s) => isLauncherApp(s.appId))
+      .filter((s) => isLauncherApp(s.appId) && !$disabledApps.includes(s.appId)) // turned off in App manager: hidden (M5-23)
       .map((s) => ({ status: s, bundle: shell.bundles.get(s.appId) }))
       .filter((x) => x.bundle)
       .sort((a, b) => a.bundle!.manifest.name.localeCompare(b.bundle!.manifest.name)),
@@ -236,6 +240,10 @@
   <h1 class="title"><span class="visually-hidden">~Supra~, </span><time datetime={day}>{dateShort(day)}</time></h1>
   {#if day !== today}
     <button type="button" class="today-btn" onclick={() => onDay(today)}>Today</button>
+  {/if}
+  {#if $inboxUnread > 0}
+    <!-- SA-2026-005 D03: shown only while something is unread. -->
+    <button type="button" class="inbox-btn" data-nav="inbox" data-testid="today-inbox" onclick={() => onNavigate('inbox')} aria-label={`Inbox, ${$inboxUnread} unread`}><Glyph name="inbox" size={18} /><span aria-hidden="true">{$inboxUnread}</span></button>
   {/if}
   <button type="button" class="andon" hidden={syncHealthy} data-testid="sync-status" data-state={$syncState.label} onclick={() => onNavigate('sync')} aria-label={`Sync status: ${syncLabel}. ${$syncState.detail} Open Sync centre.`}>
     <span class="dot" aria-hidden="true"></span>{syncLabel}
@@ -522,6 +530,19 @@
     background: transparent;
     color: var(--color-accent);
     border-color: color-mix(in srgb, var(--color-accent) var(--badge-border), transparent);
+  }
+  .inbox-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+    min-height: var(--tap-target);
+    padding: 0 var(--space-3);
+    border-radius: var(--radius-pill);
+    font-size: var(--font-size-xs);
+    font-weight: var(--weight-semibold);
+    color: var(--color-accent);
+    background: var(--color-surface);
+    border: 1px solid var(--color-border);
   }
   .andon {
     --hue: var(--color-danger);

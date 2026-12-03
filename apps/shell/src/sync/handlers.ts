@@ -37,6 +37,24 @@ function assertOwnLink(appId: string, collection: string, data: Record<string, u
   }
 }
 
+/**
+ * Core collections only the shell reads and writes (SA-2026-005 T-72): the notification inbox holds
+ * every app's notification text, so no subapp may list it, read it or forge rows in it, whatever
+ * `core.<x>.*` scope its manifest declares.
+ */
+export const SHELL_ONLY_COLLECTIONS: ReadonlySet<string> = new Set(['core_notifications']);
+
+function shellOnly(handlers: Partial<Record<MethodName, Handler>>): Partial<Record<MethodName, Handler>> {
+  const out: Partial<Record<MethodName, Handler>> = {};
+  for (const [m, h] of Object.entries(handlers) as [MethodName, Handler][]) {
+    out[m] = (ctx, p) => {
+      if (typeof p.collection === 'string' && SHELL_ONLY_COLLECTIONS.has(p.collection)) throw new ShellError('SCOPE_DENIED', `${p.collection} is kept by the shell; apps cannot use it.`);
+      return h(ctx, p);
+    };
+  }
+  return out;
+}
+
 export const READ_REFRESH_MAX_AGE_MS = 10_000;
 
 /** M3 handlers: `data.*` (scopes and declared collections are checked by the router first). */
@@ -44,7 +62,7 @@ export function dataHandlers(engine: SyncEngine): Partial<Record<MethodName, Han
   const str = (v: unknown) => String(v);
   // Reads also pull from the server, but at most once per 10 s per collection (realtime covers the rest).
   const refreshLater = (collection: string) => void engine.refresh(collection, { maxAgeMs: READ_REFRESH_MAX_AGE_MS });
-  return {
+  return shellOnly({
     'data.list': async (_ctx, p) => {
       const res = await engine.data.list(str(p.collection), {
         filter: p.filter as string | undefined,
@@ -80,5 +98,5 @@ export function dataHandlers(engine: SyncEngine): Partial<Record<MethodName, Han
       return { subscriptionId };
     },
     'data.unsubscribe': ({ appId }, p) => ({ ok: engine.unsubscribe(appId, str(p.subscriptionId)) }),
-  };
+  });
 }
