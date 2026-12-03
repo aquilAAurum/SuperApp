@@ -4,8 +4,10 @@ import {
   canEmit,
   declaredScopes,
   isHelloMessage,
+  isAppId,
   isKnownScope,
   parseRequest,
+  parseDeepLinkPattern,
   parseTopic,
   sdkSatisfies,
   validateManifest,
@@ -54,6 +56,15 @@ describe('manifest', () => {
     expect(res.ok).toBe(false);
   });
 
+  // P2-2 threat review TR-1: `shell` and `android` are openedBy values (T-68) that the link opener
+  // trusts with Supra's own screens (T-71); a subapp must never be able to take either id.
+  it.each(['shell', 'android', 'core'])('reserves the app id %s', (id) => {
+    expect(isAppId(id)).toBe(false);
+    const res = validateManifest({ ...goodManifest, id, collections: [`${id}_things`] });
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.errors.join(' ')).toMatch(/id/);
+  });
+
   it('derives bus scopes from events', () => {
     const res = validateManifest(goodManifest);
     if (!res.ok) throw new Error('expected ok');
@@ -67,6 +78,40 @@ describe('manifest', () => {
     expect(sdkSatisfies('2.0.0', '>=1.0 <2.0')).toBe(false);
     expect(sdkSatisfies('nope', '>=1.0')).toBe(false);
   });
+});
+
+// M5-01 (API 1.6, SA-2026-005 §5.1): deep-link patterns may declare query names.
+describe('deepLinks query names', () => {
+  const withLinks = (deepLinks: unknown) => validateManifest({ ...goodManifest, deepLinks });
+  it.each([['/add?name&kcal&meal'], ['/person/:id'], ['/new?name&email'], ['/'], ['/?q'], ['/a?' + Array.from({ length: 10 }, (_, i) => `n${i}`).join('&')]])('accepts %s', (p) => {
+    expect(withLinks([p]).ok).toBe(true);
+  });
+  it.each([
+    ['upper-case query name', '/add?Name'],
+    ['duplicate query name', '/add?a&a'],
+    ['empty query', '/add?'],
+    ['fragment', '/add?a#b'],
+    ['11 query names', '/a?' + Array.from({ length: 11 }, (_, i) => `n${i}`).join('&')],
+    ['a value in the pattern', '/add?kcal=1'],
+    ['no leading slash', 'add'],
+    ['dot segment', '/../x'],
+  ])('rejects %s', (_name, p) => {
+    const res = withLinks([p]);
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.errors.join(' ')).toMatch(/deepLinks/);
+  });
+  it('checks uniqueness on its own (the regex alone accepts a duplicate name)', () => {
+    expect(/^\/[A-Za-z0-9/:_-]*(\?[a-z][a-z0-9_]{0,31}(&[a-z][a-z0-9_]{0,31}){0,9})?$/.test('/add?a&a')).toBe(true);
+    expect(parseDeepLinkPattern('/add?a&a')).toBeNull();
+    expect(parseDeepLinkPattern('/add?a&b')).not.toBeNull();
+  });
+  it('splits a pattern into segments and query names', () => {
+    expect(parseDeepLinkPattern('/add?name&kcal&meal')).toEqual({ pattern: '/add?name&kcal&meal', segments: ['add'], query: ['name', 'kcal', 'meal'] });
+    expect(parseDeepLinkPattern('/person/:id')).toEqual({ pattern: '/person/:id', segments: ['person', ':id'], query: [] });
+    expect(parseDeepLinkPattern('/')).toEqual({ pattern: '/', segments: [], query: [] });
+    expect(parseDeepLinkPattern('/add?a&a')).toBeNull();
+  });
+  // Every manifest in subapps/ and published/ still passes: tools/published.test.mjs.
 });
 
 describe('envelope', () => {

@@ -11,6 +11,8 @@
   // `shell` is a constant composition root and is never reassigned.
   // svelte-ignore state_referenced_locally
   const shellState = shell.state;
+  // svelte-ignore state_referenced_locally
+  const disabledApps = shell.disabledApps;
   let statuses = $state<readonly AppStatus[]>([]);
 
   // Phone apps from the allowlist that are installed (SA-2026-004 §4.3). None in the browser build.
@@ -33,7 +35,7 @@
   // Deprecated subapps (ADR-012 #6) are reachable only from Settings → Diagnostics.
   const apps = $derived(
     statuses
-      .filter((s) => isLauncherApp(s.appId))
+      .filter((s) => isLauncherApp(s.appId) && !$disabledApps.includes(s.appId)) // turned off in App manager: hidden (M5-23)
       .map((s) => ({ status: s, bundle: shell.bundles.get(s.appId) }))
       .filter((x) => x.bundle)
       .sort((a, b) => a.bundle!.manifest.name.localeCompare(b.bundle!.manifest.name)),
@@ -123,7 +125,8 @@
     border-radius: var(--radius-md);
     background: color-mix(in srgb, var(--color-warning) var(--badge-fill), transparent);
     border: 1px solid color-mix(in srgb, var(--color-warning) var(--badge-border), transparent);
-    color: var(--color-warning);
+    /* --color-warning text on its own 12% tint is 3.97:1 in the light theme (WCAG 1.4.3 needs 4.5:1). */
+    color: var(--color-text);
   }
   .section {
     padding: var(--space-2) var(--space-4) var(--space-6);

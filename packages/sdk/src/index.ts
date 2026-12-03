@@ -1,5 +1,6 @@
 import type { Capabilities } from '@superapp/contracts/capabilities';
 import type { WelcomeMessage } from '@superapp/contracts/envelope';
+import type { AppContext, NavigateEvent } from '@superapp/contracts/links';
 import type { FoodLookupResult, FoodSearchResult } from '@superapp/contracts/food';
 import type { HealthReadMetric, HealthReadResult, HealthStatus, HealthWriteRecord, HealthWriteResult, HealthWriteType } from '@superapp/contracts/health';
 import { FILE_MAX_BASE64, FILE_TOO_LARGE } from '@superapp/contracts/files';
@@ -8,7 +9,7 @@ import { StandaloneTransport } from './standalone.ts';
 
 export { BridgeClient, BridgeError, PortTransport, SDK_VERSION, type CallOptions, type Transport } from './client.ts';
 export { StandaloneTransport } from './standalone.ts';
-export type { Capabilities, WelcomeMessage };
+export type { AppContext, Capabilities, NavigateEvent, WelcomeMessage };
 export type { FoodLookupResult, FoodProduct, FoodSearchResult } from '@superapp/contracts/food';
 export type { HealthBucket, HealthReadMetric, HealthReadResult, HealthStatus, HealthWriteRecord, HealthWriteResult, HealthWriteType, HealthMealType } from '@superapp/contracts/health';
 
@@ -65,7 +66,14 @@ export interface SuperApp {
     ready(): Promise<void>;
     setTitle(title: string): Promise<void>;
     close(): Promise<void>;
-    getContext(): Promise<{ appId: string; route: string; hosted: boolean }>;
+    /**
+     * The route the app was opened on, and (API 1.6) `openedBy`: the app id that called `nav.open`,
+     * `shell` or `android`; absent on a plain launch. Treat route values as untrusted text, and never
+     * write, send or launch anything just because a route was opened (THREAT_MODEL T-66, T-68).
+     */
+    getContext(): Promise<AppContext>;
+    /** API 1.6: a link opened this app while it was running (`{ route, openedBy }`). */
+    onNavigate(handler: (e: NavigateEvent) => void): () => void;
     /**
      * API 1.2. Ask for Android Back while the app has its own screen to go back to (`true`), and
      * give it back to the shell at the app's first screen (`false`), so Back there still leaves the app.
@@ -115,6 +123,13 @@ export interface SuperApp {
     getUrl(id: string): Promise<{ url: string; expiresAt: string }>;
   };
   nav: {
+    /**
+     * API 1.6: open another app on a route it declares in `deepLinks`, e.g.
+     * `superapp://eatwell/add?name=Toast&kcal=120`. Needs the `nav.open` scope. Rejects with
+     * NOT_FOUND (unknown app or undeclared path), INVALID_PARAMS (bad or undeclared value),
+     * UNAVAILABLE (safe mode or the app is disabled) or RATE_LIMITED (same target within 2 s).
+     */
+    open(link: string): Promise<void>;
     /** Android's share sheet (needs nav.open). */
     share(s: { title?: string; text?: string; url?: string }): Promise<{ shared: boolean }>;
   };
@@ -187,6 +202,7 @@ export function connect(opts: ConnectOptions): SuperApp {
       setTitle: (title) => done(call('app.setTitle', { title })),
       close: () => done(call('app.close')),
       getContext: () => call('app.getContext'),
+      onNavigate: (handler) => client.onEvent('app.navigate', (p) => handler(p as NavigateEvent)),
       handleBack: (enabled) => done(call('app.handleBack', { enabled })),
       onBack: (handler) => client.onEvent('app.back', () => handler()),
     },
@@ -233,6 +249,7 @@ export function connect(opts: ConnectOptions): SuperApp {
       getUrl: (id) => call('files.getUrl', { id }),
     },
     nav: {
+      open: (link) => done(call('nav.open', { link })),
       share: (s) => call('nav.share', { ...s }, { timeoutMs: 120_000 }),
     },
     onShare: (handler) => client.onEvent('share.received', (p) => handler(p as SharedContent)),

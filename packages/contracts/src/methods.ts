@@ -91,6 +91,7 @@ export const METHODS = {
   'app.ready': { params: obj(), scopes: none, since: 'M2' },
   'app.setTitle': { params: obj({ title: str(80) }, ['title']), scopes: none, since: 'M2' },
   'app.close': { params: obj(), scopes: none, since: 'M2' },
+  // API 1.6: the result adds `openedBy` (links.ts AppContext); the `app.navigate` event carries it too.
   'app.getContext': { params: obj(), scopes: none, since: 'M2' },
   // API 1.2: an app with its own screens asks for Android Back while it has somewhere to go back to;
   // the shell then sends it an `app.back` event instead of closing it (SA-U4 still holds at its root).
@@ -139,6 +140,8 @@ export const METHODS = {
   },
 
   // nav (M4/M5)
+  // API 1.6 (SA-2026-005 S1): open another app on a route it declares in `deepLinks` (links.ts).
+  // Errors: SCOPE_DENIED, NOT_FOUND, INVALID_PARAMS, UNAVAILABLE (safe mode, disabled), RATE_LIMITED (loop guard).
   'nav.open': { params: obj({ link: str(512, { pattern: '^superapp://' }) }, ['link']), scopes: fixed('nav.open'), since: 'M5' },
   'nav.back': { params: obj(), scopes: none, since: 'M5' },
   'nav.share': { params: obj({ title: str(200), text: str(4000), url: str(2048) }), scopes: fixed('nav.open'), since: 'M4' },

@@ -41,6 +41,8 @@ export class StandaloneTransport implements Transport {
         return {};
       },
       'app.close': () => ({}),
+      // No other apps exist standalone; a link is accepted and goes nowhere (API 1.6).
+      'nav.open': () => ({}),
       'app.getContext': () => ({ appId, route: '/', hosted: false }),
       'sys.capabilities': () => ({ apiVersion: '1.1', shellVersion: 'standalone', formFactor: 'phone', platform: 'web', methods: Object.keys(this.handlers), device: { location: false, contacts: false, haptics: false, battery: false, network: false, camera: false, notifications: false, health: true } }),
       'sys.log': (p) => {

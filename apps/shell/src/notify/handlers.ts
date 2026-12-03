@@ -28,8 +28,15 @@ export interface NotifyPort {
   cancel(nid: number): Promise<void>;
 }
 
+/** SA-2026-005 M5-24: the inbox written for each accepted post (notify/inbox.ts). */
+export interface InboxSink {
+  posted(appId: string, id: string, n: { title: string; body: string; deepLink: string | null; at: Date; channel: Channel }): Promise<void>;
+  cancelled(appId: string, id: string): Promise<void>;
+}
+
 export interface NotifyDeps {
   port: NotifyPort;
+  inbox?: InboxSink;
   appName: (appId: string) => string;
   quietHours: () => QuietHours;
   now?: () => Date;
@@ -63,10 +70,13 @@ export function notifyHandlers(deps: NotifyDeps): Partial<Record<MethodName, Han
       const actions = ((p.actions as { id: string; label: string }[] | undefined) ?? []).slice(0, 2);
       await deps.port.schedule({ nid: nativeId(appId, id), appId, id, channel, title: text.title, body: text.body, at, deepLink, actions });
       deps.logger.info('notify.posted', { appId, channel, held, scheduled: at.getTime() > now().getTime() + 60_000 });
+      // The notification is shown; an inbox write that fails must not fail the post (it is retried by sync).
+      await deps.inbox?.posted(appId, id, { title: text.title, body: text.body, deepLink, at, channel }).catch((err: Error) => deps.logger.warn('inbox.write_failed', { appId, error: err.message.slice(0, 120) }));
       return { id, at: localIso(at), held };
     },
     'notify.cancel': async ({ appId }, p) => {
       await deps.port.cancel(nativeId(appId, String(p.id)));
+      await deps.inbox?.cancelled(appId, String(p.id)).catch((err: Error) => deps.logger.warn('inbox.write_failed', { appId, error: err.message.slice(0, 120) }));
       return {};
     },
     // Android shows a launcher dot from the notifications themselves; there is no count to set.

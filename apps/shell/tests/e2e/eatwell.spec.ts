@@ -254,4 +254,48 @@ test.describe('EatWell subapp', () => {
       await axe(page);
     }
   });
+
+  // SA-2026-005 M5-10/M5-13, T-66/T-68: a link only fills the sheet; it says who filled it.
+  test('prefilled sheet writes nothing until Add to diary', async ({ page, server }) => {
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent('superapp:link', { detail: 'superapp://eatwell/add?name=Toast+%26+jam&kcal=320&meal=snack' })));
+    const f = eatwell(page);
+    await expect(f.getByRole('heading', { name: 'Quick add calories' })).toBeVisible({ timeout: 10_000 });
+    await expect(f.getByTestId('prefill-source')).toHaveText('Opened from a link. Check the values before adding.');
+    await expect(f.getByRole('spinbutton', { name: 'Calories' })).toHaveValue('320');
+    await expect(f.getByLabel('Description (optional)')).toHaveValue('Toast & jam');
+    await expect(f.getByLabel('Meal')).toHaveValue('snack');
+    await axe(page);
+    await page.waitForTimeout(800);
+    expect(server.ops.liveRecords('eatwell_entries')).toHaveLength(0);
+    await f.getByRole('button', { name: 'Add to diary' }).click();
+    await expect.poll(() => server.ops.liveRecords('eatwell_entries').length, { timeout: 15_000 }).toBe(1);
+    expect(server.ops.liveRecords('eatwell_entries')[0]).toMatchObject({ meal: 'snack', name: 'Toast & jam', kcal: 320 });
+  });
+
+  test('a bad prefill value leaves Calories empty', async ({ page, server }) => {
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent('superapp:link', { detail: 'superapp://eatwell/add?kcal=abc' })));
+    const f = eatwell(page);
+    await expect(f.getByRole('heading', { name: 'Quick add calories' })).toBeVisible({ timeout: 10_000 });
+    await expect(f.getByRole('spinbutton', { name: 'Calories' })).toHaveValue('');
+    await expect(f.getByRole('spinbutton', { name: 'Calories' })).toHaveAttribute('placeholder', 'Enter calories');
+    expect(server.ops.liveRecords('eatwell_entries')).toHaveLength(0);
+  });
+
+  test('prefilled sheet focus: heading, Back, Meal, Calories, Description, Add to diary', async ({ page }) => {
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent('superapp:link', { detail: 'superapp://eatwell/add?kcal=550' })));
+    const f = eatwell(page);
+    await expect(f.getByRole('heading', { name: 'Quick add calories' })).toBeVisible({ timeout: 10_000 });
+    const heading = f.getByRole('heading', { name: 'Quick add calories' });
+    await expect(heading).toBeVisible({ timeout: 10_000 });
+    // Focus inside the frame starts on the heading (the headless page may not give the frame system focus).
+    await expect.poll(() => heading.evaluate((el) => el === document.activeElement)).toBe(true);
+    await heading.focus();
+    // DOM order is Back, heading, Meal…: Back is one Shift+Tab away, then the fields in order.
+    await page.keyboard.press('Shift+Tab');
+    await expect(f.getByRole('button', { name: 'Back' })).toBeFocused();
+    for (const target of [f.getByLabel('Meal'), f.getByRole('spinbutton', { name: 'Calories' }), f.getByLabel('Description (optional)'), f.getByRole('button', { name: 'Add to diary' })]) {
+      await page.keyboard.press('Tab');
+      await expect(target).toBeFocused();
+    }
+  });
 });

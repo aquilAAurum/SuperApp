@@ -22,6 +22,39 @@ async function assertAppOwns(engine: SyncEngine, appId: string, collection: stri
   if (existing && existing[field] !== appId) throw new ShellError('SCOPE_DENIED', `${collection} record ${id} belongs to ${String(existing[field])}.`);
 }
 
+/**
+ * T-75 (SA-2026-005 M5-11): an agenda item or glance card may only deep-link to its own app, the
+ * rule `notify.post` already enforces (T-48). Today opens the link, so a link to another app would
+ * bypass `nav.open`. An empty link is allowed.
+ */
+function assertOwnLink(appId: string, collection: string, data: Record<string, unknown> | null): void {
+  if (!APP_OWNED_FIELD[collection] || !data || !('deep_link' in data)) return;
+  const link = data.deep_link;
+  if (link === null || link === undefined || link === '') return;
+  const own = `superapp://${appId}`;
+  if (typeof link !== 'string' || (link !== own && !link.startsWith(`${own}/`))) {
+    throw new ShellError('INVALID_PARAMS', `deep_link must point at this app (${own}/...).`);
+  }
+}
+
+/**
+ * Core collections only the shell reads and writes (SA-2026-005 T-72): the notification inbox holds
+ * every app's notification text, so no subapp may list it, read it or forge rows in it, whatever
+ * `core.<x>.*` scope its manifest declares.
+ */
+export const SHELL_ONLY_COLLECTIONS: ReadonlySet<string> = new Set(['core_notifications']);
+
+function shellOnly(handlers: Partial<Record<MethodName, Handler>>): Partial<Record<MethodName, Handler>> {
+  const out: Partial<Record<MethodName, Handler>> = {};
+  for (const [m, h] of Object.entries(handlers) as [MethodName, Handler][]) {
+    out[m] = (ctx, p) => {
+      if (typeof p.collection === 'string' && SHELL_ONLY_COLLECTIONS.has(p.collection)) throw new ShellError('SCOPE_DENIED', `${p.collection} is kept by the shell; apps cannot use it.`);
+      return h(ctx, p);
+    };
+  }
+  return out;
+}
+
 export const READ_REFRESH_MAX_AGE_MS = 10_000;
 
 /** M3 handlers: `data.*` (scopes and declared collections are checked by the router first). */
@@ -29,7 +62,7 @@ export function dataHandlers(engine: SyncEngine): Partial<Record<MethodName, Han
   const str = (v: unknown) => String(v);
   // Reads also pull from the server, but at most once per 10 s per collection (realtime covers the rest).
   const refreshLater = (collection: string) => void engine.refresh(collection, { maxAgeMs: READ_REFRESH_MAX_AGE_MS });
-  return {
+  return shellOnly({
     'data.list': async (_ctx, p) => {
       const res = await engine.data.list(str(p.collection), {
         filter: p.filter as string | undefined,
@@ -46,10 +79,12 @@ export function dataHandlers(engine: SyncEngine): Partial<Record<MethodName, Han
       return r;
     },
     'data.create': async ({ appId }, p) => {
+      assertOwnLink(appId, str(p.collection), p.data as Record<string, unknown>);
       await assertAppOwns(engine, appId, str(p.collection), null, p.data as Record<string, unknown>);
       return engine.data.create(appId, str(p.collection), p.data as Record<string, unknown>, p.id as string | undefined);
     },
     'data.update': async ({ appId }, p) => {
+      assertOwnLink(appId, str(p.collection), p.data as Record<string, unknown>);
       await assertAppOwns(engine, appId, str(p.collection), str(p.id), p.data as Record<string, unknown>);
       return engine.data.update(appId, str(p.collection), str(p.id), p.data as Record<string, unknown>, p.baseVersion as number | undefined);
     },
@@ -63,5 +98,5 @@ export function dataHandlers(engine: SyncEngine): Partial<Record<MethodName, Han
       return { subscriptionId };
     },
     'data.unsubscribe': ({ appId }, p) => ({ ok: engine.unsubscribe(appId, str(p.subscriptionId)) }),
-  };
+  });
 }

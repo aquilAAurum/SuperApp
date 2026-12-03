@@ -1,4 +1,4 @@
-import type { Capabilities, MethodName } from '@superapp/contracts';
+import type { AppContext, Capabilities, MethodName, OpenedBy } from '@superapp/contracts';
 import type { Logger } from '../core/logger.ts';
 import type { Handler } from './types.ts';
 
@@ -8,7 +8,8 @@ export interface CoreHandlerDeps {
   setTitle: (appId: string, title: string) => void;
   close: (appId: string) => void;
   markReady: (appId: string) => void;
-  route: (appId: string) => string;
+  /** The route the app was opened on and, when a link opened it, who did (API 1.6, T-68). */
+  context: (appId: string) => { route: string; openedBy?: OpenedBy };
   /** API 1.2: the app takes Android Back while `enabled` (see Shell.backToApp). */
   setHandlesBack: (appId: string, enabled: boolean) => void;
 }
@@ -29,7 +30,10 @@ export function coreHandlers(deps: CoreHandlerDeps): Partial<Record<MethodName, 
       setTimeout(() => deps.close(appId), 0);
       return {};
     },
-    'app.getContext': ({ appId }) => ({ appId, route: deps.route(appId), hosted: true }),
+    'app.getContext': ({ appId }): AppContext => {
+      const c = deps.context(appId);
+      return { appId, route: c.route, hosted: true, ...(c.openedBy ? { openedBy: c.openedBy } : {}) };
+    },
     'app.handleBack': ({ appId }, p) => {
       deps.setHandlesBack(appId, p.enabled === true);
       return {};

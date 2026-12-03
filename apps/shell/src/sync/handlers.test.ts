@@ -50,3 +50,21 @@ describe('shared core collections are app-owned per record (ADR-011)', () => {
     await expect(h['data.create']!(ctx('hello'), { collection: 'hello_notes', data: { text: 'hi' } })).resolves.toBeTruthy();
   });
 });
+
+describe('shell-only core collections (SA-2026-005 T-72)', () => {
+  it('no app may list, read, subscribe to or write the notification inbox', async () => {
+    const { h, ctx, engine } = setup();
+    await engine.data.create('shell', 'core_notifications', { appId: 'eatwell', title: 'EatWell: Log lunch' }, 'inbox0000000001');
+    for (const [m, p] of [
+      ['data.list', { collection: 'core_notifications' }],
+      ['data.get', { collection: 'core_notifications', id: 'inbox0000000001' }],
+      ['data.subscribe', { collection: 'core_notifications' }],
+      ['data.create', { collection: 'core_notifications', data: { appId: 'weather', title: 'Fake' } }],
+      ['data.update', { collection: 'core_notifications', id: 'inbox0000000001', data: { readAt: '2026-12-03 10:00:00.000Z' } }],
+      ['data.delete', { collection: 'core_notifications', id: 'inbox0000000001' }],
+    ] as const) {
+      expect(() => h[m]!(ctx('hello'), p as Record<string, unknown>), m).toThrow(expect.objectContaining({ code: 'SCOPE_DENIED' }));
+    }
+    expect((await engine.data.get('core_notifications', 'inbox0000000001'))?.title).toBe('EatWell: Log lunch');
+  });
+});

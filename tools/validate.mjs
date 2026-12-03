@@ -56,6 +56,25 @@ if (existsSync(join(ROOT, manifestPath))) {
   const missingHealth = [...health].filter((p) => !declared.includes(p));
   check('Health Connect permissions match the contract (ADR-010)', missingHealth.length === 0, missingHealth.join(', '));
   check('Health Connect rationale activity declared (ADR-010)', /androidx\.health\.ACTION_SHOW_PERMISSIONS_RATIONALE/.test(am) && /android\.intent\.category\.HEALTH_PERMISSIONS/.test(am));
+  // SA-2026-005 M5-09: intent filters are allow-listed. The main (singleTask) activity takes launcher,
+  // "Share to Supra" and exactly one superapp:// VIEW filter; no other activity takes a URI scheme.
+  const main = /<activity\b(?=[^>]*android:name="\.MainActivity")[^>]*>([\s\S]*?)<\/activity>/.exec(am);
+  const mainTag = main ? /<activity\b[^>]*android:name="\.MainActivity"[^>]*>/.exec(am)[0] : '';
+  const filters = main ? [...main[1].matchAll(/<intent-filter>([\s\S]*?)<\/intent-filter>/g)].map((f) => f[1]) : [];
+  const sig = (f) => [...f.matchAll(/android:name="android\.intent\.(?:action|category)\.([A-Z_]+)"/g)].map((x) => x[1]).join('+') + [...f.matchAll(/android:(scheme|mimeType|host|path\w*)="([^"]+)"/g)].map((x) => ` ${x[1]}=${x[2]}`).join('');
+  const allowedFilters = new Set([
+    'MAIN+LAUNCHER',
+    'SEND+DEFAULT mimeType=text/* mimeType=image/* mimeType=application/pdf',
+    'SEND_MULTIPLE+DEFAULT mimeType=image/*',
+    'VIEW+DEFAULT+BROWSABLE scheme=superapp',
+  ]);
+  const unexpected = filters.map(sig).filter((f) => !allowedFilters.has(f));
+  const views = filters.map(sig).filter((f) => f.startsWith('VIEW'));
+  check('Main activity intent filters are allow-listed; one superapp:// VIEW filter (SA-2026-005 M5-09)', main !== null && /android:launchMode="singleTask"/.test(mainTag) && unexpected.length === 0 && views.length === 1, unexpected.join('; ') || views.join('; '));
+  const schemes = [...am.matchAll(/<data[^>]*android:scheme="([^"]+)"/g)].map((m) => m[1]);
+  const queries = /<queries>[\s\S]*<\/queries>/.exec(am)?.[0] ?? '';
+  const querySchemes = [...queries.matchAll(/android:scheme="([^"]+)"/g)].length;
+  check('No other activity takes a URI scheme', schemes.length - querySchemes === 1 && schemes.includes('superapp'), schemes.join(', '));
   check('Android backups disabled (secrets stay in Keystore)', /android:allowBackup="false"/.test(am));
   check('Cleartext traffic disabled (network_security_config)', !/usesCleartextTraffic="true"/.test(am) && /cleartextTrafficPermitted="false"/.test(read('apps/shell/android/app/src/main/res/xml/network_security_config.xml')));
 }

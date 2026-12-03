@@ -131,3 +131,7 @@ Status as of Sprint 1. "Wired" = gate exists in CI; "Green in CI" = it has passe
 | HB-OPS-02/03 SLOs, backup/restore | Open | Runbook drafted (`docs/runbook.md`); restore test is a manual monthly task |
 | HB-LEG-01 Licence policy | Wired | dependency-review denies GPL-3/AGPL |
 | HB-LEG-02 Privacy notice | N/A | Single-owner, not distributed |
+
+## 9. Workflow (ADR-022)
+
+Nick, 2026-12-03 ([ADR-022](docs/adr/ADR-022_Sprint_Review_Workflow.md)): board members (Priya, Vinod, Bob, Eleanor; the MRB) review at the end of each **milestone**, not each sprint; the agent hands work to delivery personas for check-offs on its own; at sprint end it may push and open a PR, and Nick approves the merge or merges once CI is done. Every sprint review and deliverable carries the PowerShell commands Nick runs, a download link to the latest APK (the CI `superapp-debug-apk` artifact; ADR-022 §4), Coach Bill's notes on the flow, and the UAT checklist results from the **Test checklist** subapp ([SA-2026-013](docs/features/SA-2026-013_Test_Checklist.md)).

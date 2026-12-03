@@ -168,6 +168,26 @@ export class CapabilityBroker {
     return () => void h.remove();
   }
 
+  /**
+   * Inbound `superapp://` links (SA-2026-005 M5-07): the link that started Supra, then each new one
+   * (the main activity is singleTask, so Android delivers them as new intents). Browser builds have
+   * no Android: dev and the hermetic E2E simulate a link with a `superapp:link` window event.
+   */
+  async onAppUrlOpen(fn: (url: string) => void): Promise<() => void> {
+    if (!this.isNative) {
+      const listener = (e: Event) => {
+        const url = (e as CustomEvent<unknown>).detail;
+        if (typeof url === 'string') fn(url);
+      };
+      window.addEventListener('superapp:link', listener);
+      return () => window.removeEventListener('superapp:link', listener);
+    }
+    const h = await App.addListener('appUrlOpen', (e) => fn(e.url));
+    const launch = await App.getLaunchUrl().catch(() => undefined);
+    if (launch?.url) fn(launch.url);
+    return () => void h.remove();
+  }
+
   async onBackButton(fn: () => void): Promise<() => void> {
     if (!this.isNative) return () => undefined;
     const h = await App.addListener('backButton', fn);

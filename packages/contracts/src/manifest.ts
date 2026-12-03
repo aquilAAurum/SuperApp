@@ -3,6 +3,7 @@ import { isAppId } from './ids.ts';
 import { isKnownScope, isReservedScope } from './scopes.ts';
 import { parseTopic } from './topics.ts';
 import { FORM_FACTORS, type FormFactor } from './envelope.ts';
+import { parseDeepLinkPattern } from './links.ts';
 
 /** `app.json` (spec §Subapp model). */
 export interface Manifest {
@@ -28,7 +29,6 @@ const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
 const isStringArray = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === 'string');
 const SAFE_PATH = /^(?!\/)(?!.*\.\.)[A-Za-z0-9._/-]+$/;
-const DEEP_LINK = /^\/[A-Za-z0-9/:_-]*$/;
 const INTENT_ACTIONS = new Set(['share.receive']);
 
 /** Validates a manifest against the v1 rules. Returns every problem, not just the first. */
@@ -71,7 +71,10 @@ export function validateManifest(input: unknown): ManifestResult {
     for (const t of m.events.listens) if (!parseTopic(t)) errors.push(`listened topic "${t}" is not a valid topic`);
   }
 
-  if (!isStringArray(m.deepLinks) || !m.deepLinks.every((d) => DEEP_LINK.test(d))) errors.push('deepLinks must be paths like "/expense/:id"');
+  // API 1.6: a pattern may declare the query names it accepts (`/add?name&kcal&meal`), each once.
+  if (!isStringArray(m.deepLinks) || !m.deepLinks.every((d) => parseDeepLinkPattern(d) !== null)) {
+    errors.push('deepLinks must be paths like "/expense/:id", optionally with unique query names like "/add?name&kcal"');
+  }
 
   if (!Array.isArray(m.intents) || !m.intents.every((i) => isRecord(i) && typeof i.action === 'string' && INTENT_ACTIONS.has(i.action) && isStringArray(i.types))) {
     errors.push('intents must be [{ action: "share.receive", types: string[] }]');

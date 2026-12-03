@@ -139,6 +139,10 @@ test.describe('M3 acceptance', () => {
     await toSyncCentre(page);
     await expect(page.getByTestId('tailscale-hint')).toContainText('Tailscale');
     await expect(page.getByTestId('integrity-run')).toBeDisabled();
+    // WCAG 2.1 AA with the hint shown (P2-2 second look at D08 J-2: same warning-on-tint pattern).
+    const { default: AxeBuilder } = await import('@axe-core/playwright');
+    const results = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
+    expect(results.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`)).toEqual([]);
   });
 
   test('Sync centre meets WCAG 2.1 AA (axe-core)', async ({ page }) => {

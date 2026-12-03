@@ -48,6 +48,16 @@
     <p id="sync-failed" role="alert" data-testid="sync-failed" hidden></p>
     <ul id="notes" data-testid="notes"></ul>
     <h2>Results</h2>
+    <section aria-labelledby="links-h">
+      <h2 id="links-h">Links</h2>
+      <p>Opened on <output id="link-route" data-testid="link-route">/</output> by <output id="link-by" data-testid="link-by">nobody (plain launch)</output></p>
+      <p>Echo: <output id="link-echo" data-testid="link-echo"></output></p>
+      <form id="link-form">
+        <label for="link-text">Link</label>
+        <input id="link-text" maxlength="512" autocomplete="off" />
+        <button type="submit">Open link</button>
+      </form>
+    </section>
     <ul id="results" data-testid="hello-results"></ul>
     <script type="module" src="/src/main.ts"></script>
   </body>

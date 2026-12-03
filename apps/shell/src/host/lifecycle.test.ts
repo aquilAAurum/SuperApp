@@ -129,6 +129,52 @@ describe('SubappLifecycle', () => {
     expect(s.lc.get('aa')!.state).toBe('installed');
   });
 
+  it('disables one app: ends its session, refuses launches, survives safe mode and re-registration (M5-23)', async () => {
+    const s = setup();
+    await s.lc.launch('aa');
+    s.connect('aa');
+    s.lc.setDisabled('aa', true);
+    expect(s.lc.get('aa')!.state).toBe('disabled');
+    expect(s.lc.liveFrameCount()).toBe(0);
+    expect(s.router.hasSession('aa')).toBe(false);
+    await s.lc.launch('aa');
+    expect(s.lc.liveFrameCount()).toBe(0);
+    expect(s.lc.isDisabled('aa')).toBe(true);
+    expect(s.lc.disabledIds()).toEqual(['aa']);
+    // Safe mode on and off leaves the owner's choice in place; the others come back.
+    s.lc.setSafeMode(true);
+    expect(s.lc.get('bb')!.state).toBe('disabled');
+    s.lc.setSafeMode(false);
+    expect(s.lc.get('aa')!.state).toBe('disabled');
+    expect(s.lc.get('bb')!.state).toBe('installed');
+    // An update re-registers the app: still disabled.
+    s.lc.register({ manifest: manifest({ id: 'aa', version: '2.0.0', collections: [], events: { emits: [], listens: [] } }), source: 'server' });
+    expect(s.lc.get('aa')!.state).toBe('disabled');
+    s.lc.setDisabled('aa', false);
+    expect(s.lc.get('aa')!.state).toBe('installed');
+    expect(s.lc.disabledIds()).toEqual([]);
+  });
+
+  it('enabling during safe mode records the choice; safe mode still wins until it ends', () => {
+    const s = setup();
+    s.lc.setDisabled('aa', true);
+    s.lc.setSafeMode(true);
+    s.lc.setDisabled('aa', false);
+    expect(s.lc.get('aa')!.state).toBe('disabled');
+    s.lc.setSafeMode(false);
+    expect(s.lc.get('aa')!.state).toBe('installed');
+  });
+
+  it('a persisted list restored before registration starts those apps disabled (restart)', () => {
+    const s = setup();
+    const lc = new SubappLifecycle({ handshake: (s.lc as unknown as { deps: { handshake: HandshakeGuard } }).deps.handshake, router: s.router, logger: quietLogger().logger, createFrame: async () => { throw new Error('unused'); } });
+    lc.restoreDisabled(['hello']);
+    lc.register({ manifest: manifest(), source: 'builtin' });
+    lc.register({ manifest: manifest({ id: 'other', collections: [], events: { emits: [], listens: [] } }), source: 'builtin' });
+    expect(lc.get('hello')!.state).toBe('disabled');
+    expect(lc.get('other')!.state).toBe('installed');
+  });
+
   it('marks the app crashed if the bundle cannot load', async () => {
     const s = setup();
     const lc = new SubappLifecycle({

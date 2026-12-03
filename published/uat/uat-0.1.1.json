@@ -1,0 +1,35 @@
+{
+  "id": "uat",
+  "name": "Test checklist",
+  "version": "0.1.1",
+  "sdk": ">=1.5 <2.0",
+  "entry": "index.html",
+  "formFactors": [
+    "phone",
+    "tablet"
+  ],
+  "scopes": {
+    "required": [
+      "data.own"
+    ],
+    "optional": [
+      "nav.open",
+      "files.write",
+      "device.info"
+    ]
+  },
+  "collections": [
+    "uat_runs",
+    "uat_results"
+  ],
+  "events": {
+    "emits": [],
+    "listens": []
+  },
+  "deepLinks": [],
+  "intents": [],
+  "car": null,
+  "background": {
+    "tasks": []
+  }
+}

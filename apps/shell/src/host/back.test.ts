@@ -21,7 +21,7 @@ describe('Android Back routing (API 1.2)', () => {
 
   it('app.handleBack reaches the shell with the calling app id', async () => {
     const calls: [string, boolean][] = [];
-    const h = coreHandlers({ logger: { log: () => undefined } as never, capabilities: () => ({}) as never, setTitle: () => undefined, close: () => undefined, markReady: () => undefined, route: () => '/', setHandlesBack: (a, e) => calls.push([a, e]) });
+    const h = coreHandlers({ logger: { log: () => undefined } as never, capabilities: () => ({}) as never, setTitle: () => undefined, close: () => undefined, markReady: () => undefined, context: () => ({ route: '/' }), setHandlesBack: (a, e) => calls.push([a, e]) });
     await h['app.handleBack']!({ appId: 'contacts' } as never, { enabled: true });
     await h['app.handleBack']!({ appId: 'contacts' } as never, { enabled: 'yes' });
     expect(calls).toEqual([['contacts', true], ['contacts', false]]);

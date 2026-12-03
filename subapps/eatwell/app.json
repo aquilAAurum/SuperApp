@@ -1,8 +1,8 @@
 {
   "id": "eatwell",
   "name": "EatWell",
-  "version": "0.6.1",
-  "sdk": ">=1.1 <2.0",
+  "version": "0.7.0",
+  "sdk": ">=1.6 <2.0",
   "entry": "index.html",
   "formFactors": [
     "phone",
@@ -36,7 +36,9 @@
     "emits": [],
     "listens": []
   },
-  "deepLinks": [],
+  "deepLinks": [
+    "/add?name&kcal&meal"
+  ],
   "intents": [],
   "car": null,
   "background": {

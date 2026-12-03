@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { BUILTIN_FOODS } from './foods.ts';
 import {
+  parseAddRoute,
+  prefillSource,
   addDays,
   bmr,
   budgetFor,
@@ -201,5 +203,31 @@ describe('weight and units', () => {
   });
   it('generates PocketBase-format ids', () => {
     expect(newId()).toMatch(/^[a-z0-9]{15}$/);
+  });
+});
+
+// SA-2026-005 M5-13/M5-14: the EatWell route parser for links from Supra.
+describe('route parser /add', () => {
+  it('fills calories, description and meal', () => {
+    expect(parseAddRoute('/add?name=chicken+%26+rice&kcal=550&meal=lunch', 8)).toEqual({ meal: 'lunch', kcal: '550', name: 'chicken & rice' });
+  });
+  it('picks the meal by the hour when the link has none or an unknown one', () => {
+    expect(parseAddRoute('/add?kcal=550', 8)!.meal).toBe('breakfast');
+    expect(parseAddRoute('/add?kcal=550&meal=brunch', 19)!.meal).toBe('dinner');
+  });
+  it.each(['0', '10001', 'abc', '-5', '5.5', ''])('kcal=%s opens with Calories empty', (k) => {
+    expect(parseAddRoute(`/add?kcal=${k}`, 12)).toMatchObject({ kcal: '' });
+  });
+  it('cuts a description over 120 characters to 120', () => {
+    expect(parseAddRoute(`/add?name=${'x'.repeat(121)}`, 12)!.name).toHaveLength(120);
+  });
+  it('ignores other routes', () => {
+    expect(parseAddRoute('/', 12)).toBeNull();
+    expect(parseAddRoute('/addx?kcal=1', 12)).toBeNull();
+  });
+  it('says who filled the sheet', () => {
+    expect(prefillSource('shell')).toBe('From Supra quick add. Check, then tap Add to diary.');
+    expect(prefillSource('android')).toBe('Opened from a link. Check the values before adding.');
+    expect(prefillSource('hello')).toBe('Opened from a link. Check the values before adding.');
   });
 });

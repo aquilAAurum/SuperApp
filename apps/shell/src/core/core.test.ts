@@ -4,6 +4,7 @@ import { validateServerUrl, isPrivateHost } from './url-policy.ts';
 import { Logger, type LogEntry } from './logger.ts';
 import { RingLog } from './observable.ts';
 import { RECORD_ID_PATTERN } from '@superapp/contracts';
+import { LinkOpener } from '../links/open.ts';
 
 describe('ids', () => {
   it('generates PocketBase-format ids', () => {
@@ -44,6 +45,33 @@ describe('server URL policy', () => {
     expect(isPrivateHost('100.127.255.255')).toBe(true);
     expect(isPrivateHost('[fd7a:115c:a1e0::1]')).toBe(true);
     expect(isPrivateHost('8.8.8.8')).toBe(false);
+  });
+});
+
+// T-69 (SA-2026-005 M5-04): links carry names, meals and ids; link log lines keep the pattern only.
+describe('link redaction', () => {
+  it('link log carries pattern, not values', () => {
+    const entries: LogEntry[] = [];
+    const logger = new Logger(() => undefined);
+    logger.addSink((e) => entries.push(e));
+    const links = new LinkOpener({
+      logger,
+      deepLinksOf: (id) => ({ contacts: ['/person/:id'], eatwell: ['/add?name&kcal&meal'] })[id] ?? null,
+      unavailable: () => null,
+      openApp: () => undefined,
+      openShell: () => undefined,
+    });
+    links.open('superapp://contacts/person/abc123def456ghi', 'android');
+    links.open('superapp://eatwell/add?name=Secret+Snack&kcal=550', 'hello');
+    links.open('superapp://eatwell/add?name=Secret+Snack&admin=1', 'hello');
+    links.open('superapp://contacts/diary/abc123def456ghi', 'shell');
+    expect(entries.map((e) => [e.msg, e.caller, e.target, e.pattern, e.code ?? null])).toEqual([
+      ['nav.opened', 'android', 'contacts', '/person/:id', null],
+      ['nav.opened', 'hello', 'eatwell', '/add?name&kcal&meal', null],
+      ['nav.refused', 'hello', 'eatwell', '/add?name&kcal&meal', 'INVALID_PARAMS'],
+      ['nav.refused', 'shell', 'contacts', null, 'NOT_FOUND'],
+    ]);
+    expect(JSON.stringify(entries)).not.toMatch(/abc123|Secret|550|admin|diary|superapp:/);
   });
 });
 

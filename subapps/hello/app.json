@@ -30,7 +30,9 @@
     "emits": [],
     "listens": []
   },
-  "deepLinks": [],
+  "deepLinks": [
+    "/echo?text"
+  ],
   "intents": [],
   "car": null,
   "background": {

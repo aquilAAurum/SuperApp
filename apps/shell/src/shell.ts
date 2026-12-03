@@ -19,7 +19,9 @@ import { cleanShare, MAX_FILE_BYTES, shareTargets, type SharedItem } from './fil
 import { isLauncherApp } from './host/deprecated.ts';
 import { DEFAULT_QUIET_HOURS, deliveryTime, nativeId, validQuietHours, type QuietHours } from './notify/policy.ts';
 import { DEFAULT_REACH, PREF_REACH, REACH_ID, reachNudge, reachPersonOf, validReach, type ReachSetting } from './notify/reach.ts';
-import { reachPiles, routeOfLink, ymd, type AgendaItem } from './today/agenda.ts';
+import { appOfLink, reachPiles, ymd, type AgendaItem } from './today/agenda.ts';
+import { AppContexts, LinkOpener, linkHandlers, type Caller, type OpenResult } from './links/open.ts';
+import type { LinkTarget } from './links/links.ts';
 import type { CorePerson, TouchKind } from './today/people.ts';
 import type { Person } from './today/grammar.ts';
 
@@ -28,7 +30,12 @@ import { SubappLifecycle, type AppStatus } from './host/lifecycle.ts';
 import { domFrameFactory } from './host/frames.ts';
 import { loadBuiltinBundles, type BundleRef } from './host/bundles.ts';
 import { BackRouting } from './host/back.ts';
-import { SubappUpdater, type CheckResult, type InstalledBundle } from './host/updates.ts';
+import { rollbackRefusal, SubappUpdater, type CheckResult, type InstalledBundle, type ManualRollbackResult } from './host/updates.ts';
+import { appManagerRows, type AppManagerRow } from './host/app-manager.ts';
+import { UpdateCheckGate } from './host/update-gate.ts';
+import { NotificationInbox, type InboxItem } from './notify/inbox.ts';
+import { buildExport, sharePayload, type ExportBundle } from './diagnostics/export.ts';
+import { visible } from './sync/data.ts';
 import { CapabilityBroker } from './native/CapabilityBroker.ts';
 import { ServerClient, type Reachability, type SignedInUser } from './server/ServerClient.ts';
 import { offlineDetail, probeReachability } from './core/reachability.ts';
@@ -63,6 +70,8 @@ export interface ConsentRequest {
 }
 
 const GRANTS_PREF = 'grants.v1';
+/** SA-2026-005 §5.6: apps the owner turned off in the App manager (per device, not synced). */
+const DISABLED_PREF = 'disabledApps';
 const QUIET_PREF = 'notify.quiet.v1';
 
 export interface ShellState {
@@ -86,8 +95,10 @@ export class Shell {
   private readonly backRouting = new BackRouting();
   /** Copies shipped in the APK; the fallback when a server-installed version is rolled back. */
   private readonly builtins = new Map<string, BundleRef>();
-  /** Route each app starts on (`app.getContext().route`), set by deep links such as `superapp://contacts/person/<id>`. */
-  private readonly routes = new Map<string, string>();
+  /** What each app is opened on (`app.getContext()`: route and openedBy), set by links (SA-2026-005). */
+  private readonly contexts: AppContexts;
+  /** The one way into an app by link: nav.open, Android links, notifications, Today, quick add (§5.3). */
+  readonly links: LinkOpener;
   /** Updates waiting for their app to stop running (spec §Hot updates: applies on next start). */
   private readonly pendingBundles = new Map<string, BundleRef>();
   readonly updater: SubappUpdater;
@@ -108,8 +119,10 @@ export class Shell {
   private consentPending = new Map<string, Promise<void>>();
   /** Set by the UI: called when an app asks to close or crashes while visible. */
   onAppClosed: (appId: string) => void = () => undefined;
-  /** A notification was tapped: open its app on the route from its deep link (set by App.svelte). */
-  onNotificationOpen: (appId: string, route: string) => void = () => undefined;
+  /** A link opened an app: show it (set by App.svelte, which then launches it). */
+  onLinkOpen: (appId: string, route: string, openedBy: Caller) => void = () => undefined;
+  /** Show Today (a `superapp://shell/` link), Settings or the App manager (a link toast's action); set by App.svelte. */
+  onShowView: (view: 'home' | 'settings' | 'appmanager') => void = () => undefined;
   /** "Share to Supra" waiting for the owner to choose an app (SA-2026-004 S4). */
   readonly pendingShare: Writable<SharedItem | null> = writable(null);
   /** Today's contact sheet (ADR-012 #3, #4): which person it is open for, if any. */
@@ -124,6 +137,15 @@ export class Shell {
   /** Notification actions for apps that were not running yet; delivered once the app is active. */
   private actionQueue = new Map<string, { id: string; action: string }[]>();
   private reachKey = '';
+  /** App manager (SA-2026-005 M5-23): apps the owner turned off, persisted in `disabledApps`. */
+  readonly disabledApps: Writable<string[]> = writable([]);
+  /** Notification inbox (SA-2026-005 M5-24..M5-26). */
+  readonly inbox: NotificationInbox;
+  /** Bumped when inbox rows change, so the inbox screen reloads. */
+  readonly inboxChanged: Writable<number> = writable(0);
+  /** Unread inbox rows that are due (Settings row, Today header button). */
+  readonly inboxUnread: Writable<number> = writable(0);
+  private builtinSizes = new Map<string, number | null>();
 
   private readonly handlers: Partial<Record<MethodName, Handler>>;
   readonly sync: SyncEngine;
@@ -156,7 +178,7 @@ export class Shell {
         this.onAppClosed(appId);
       },
       markReady: (appId) => log.info('subapp.ready', { appId }),
-      route: (appId) => this.routes.get(appId) ?? '/',
+      context: (appId) => this.contexts.get(appId),
       setHandlesBack: (appId, enabled) => this.backRouting.set(appId, enabled),
     });
     const kv: Promise<KvBackend> = this.broker.openDatabase().then((db) => (db ? new SqliteKv(db) : new IndexedDbKv()));
@@ -175,6 +197,20 @@ export class Shell {
       deviceId: () => this.state.get().deviceId,
       onAuthError: () => void this.recoverAuth(),
     });
+    this.inbox = new NotificationInbox({
+      data: {
+        create: (a, c, d, id) => this.sync.data.create(a, c, d, id),
+        update: (a, c, id, d) => this.sync.data.update(a, c, id, d),
+        delete: (a, c, id) => this.sync.data.delete(a, c, id),
+        restore: (a, c, id, d) => this.sync.data.restore(a, c, id, d),
+        entry: (c, id) => this.sync.store.getEntry(c, id),
+        list: async (c) => (await this.sync.store.listEntries(c)).map(visible),
+      },
+      owner: () => this.state.get().user?.id ?? null,
+      deviceId: () => this.state.get().deviceId,
+      logger: log,
+    });
+    this.sync.watch('core_notifications', () => void this.refreshInbox());
     this.today = new TodayService({
       sync: this.sync,
       health: this.broker.health,
@@ -204,7 +240,7 @@ export class Shell {
       this.handlers,
       dataHandlers(this.sync),
       deviceHandlers(this.broker.devicePort(), log),
-      notifyHandlers({ port: this.broker.notify, appName: (id) => this.bundles.get(id)?.manifest.name ?? id, quietHours: () => this.quietHours.get(), logger: log }),
+      notifyHandlers({ port: this.broker.notify, inbox: this.inbox, appName: (id) => this.bundles.get(id)?.manifest.name ?? id, quietHours: () => this.quietHours.get(), logger: log }),
       foodHandlers({ barcode: (c) => this.server.foodBarcode(c), search: (q) => this.server.foodSearch(q) }, log),
       filesHandlers(
         {
@@ -231,6 +267,14 @@ export class Shell {
         },
       ),
     );
+    this.links = new LinkOpener({
+      logger: log,
+      deepLinksOf: (appId) => this.bundles.get(appId)?.manifest.deepLinks ?? null,
+      unavailable: (appId) => (this.state.get().safeMode ? 'safe mode' : this.lifecycle.get(appId)?.state === 'disabled' ? 'disabled' : null),
+      openApp: (appId, route, openedBy) => this.onLinkOpen(appId, route, openedBy),
+      openShell: (t) => this.openShellRoute(t),
+    });
+    Object.assign(this.handlers, linkHandlers(this.links));
     // Browser builds have no Android notifications: show them as toasts so flows are testable.
     this.broker.webNotify = (n) => showToast(n.body ? `${n.title}: ${n.body}` : n.title);
     this.router = new BridgeRouter({
@@ -244,6 +288,7 @@ export class Shell {
       },
       requestConsent: (appId, manifest, scope) => this.askConsent(appId, manifest, scope),
     });
+    this.contexts = new AppContexts({ hasSession: (appId) => this.router.hasSession(appId), emit: (appId, topic, payload) => this.router.emit(appId, topic, payload) });
     this.cleanups.push(this.grants.onChange(() => void this.broker.setPref(GRANTS_PREF, JSON.stringify(this.grants.toJSON())).catch(() => undefined)));
     this.grantsMirror = new GrantsMirror(this.server.grantsServer(), log);
     this.cleanups.push(this.grants.onChange(() => this.scheduleGrantsMirror()));
@@ -283,6 +328,8 @@ export class Shell {
     };
     window.addEventListener('message', onMessage);
     this.cleanups.push(() => window.removeEventListener('message', onMessage));
+    // Inbound Android links (M5-07): registered at once so a link that started Supra is not lost.
+    void this.broker.onAppUrlOpen((url) => this.receiveInbound(url)).then((off) => this.cleanups.push(off));
   }
 
   mountHost(el: HTMLElement): void {
@@ -351,7 +398,10 @@ export class Shell {
   }
 
   private async bootSteps(mark: (k: string) => void): Promise<'setup' | 'home'> {
-    const [url, safe, theme, grants, quiet, reach] = await Promise.all([this.broker.getPref('serverUrl'), this.broker.getPref('safeMode'), this.broker.getPref('theme'), this.broker.getPref(GRANTS_PREF), this.broker.getPref(QUIET_PREF), this.broker.getPref(PREF_REACH)]);
+    const [url, safe, theme, grants, quiet, reach, disabled] = await Promise.all([this.broker.getPref('serverUrl'), this.broker.getPref('safeMode'), this.broker.getPref('theme'), this.broker.getPref(GRANTS_PREF), this.broker.getPref(QUIET_PREF), this.broker.getPref(PREF_REACH), this.broker.getPref(DISABLED_PREF)]);
+    // Before any app registers, so a disabled app never starts enabled (M5-23).
+    this.lifecycle.restoreDisabled(parseDisabled(disabled));
+    this.disabledApps.set(this.lifecycle.disabledIds());
     try {
       this.reachReminder.set(validReach(reach ? JSON.parse(reach) : null));
     } catch {
@@ -443,13 +493,19 @@ export class Shell {
       .onNotificationAction((e) => {
         log.info('notify.opened', { appId: e.appId, action: e.action === 'tap' ? 'tap' : 'action' });
         if (e.appId === 'shell') return void this.onShellNotification(e.id, e.action, e.deepLink);
+        // M5-25: opening the Android notification also marks its inbox row read.
+        if (e.action === 'tap') void this.inbox.markReadFor(e.appId, e.id).catch(() => false);
         if (!this.bundles.has(e.appId)) return;
         if (e.action !== 'tap' && this.router.emit(e.appId, 'notify.action', { id: e.id, action: e.action })) return;
         // R3 S4: the app was not running. Open it, and hand the action over once it is active.
         if (e.action !== 'tap') this.actionQueue.set(e.appId, [...(this.actionQueue.get(e.appId) ?? []), { id: e.id, action: e.action }].slice(-5));
-        this.onNotificationOpen(e.appId, routeOfLink(e.deepLink));
+        // Through the link parser (§5.3); the link was limited to the posting app at post time (T-48).
+        this.openLink(e.deepLink && appOfLink(e.deepLink) === e.appId ? e.deepLink : `superapp://${e.appId}/`);
       })
       .then((off) => this.cleanups.push(off));
+    // The inbox reads from the mirror (offline too); tracking it keeps it in catch-up and realtime.
+    void this.sync.refresh('core_notifications');
+    void this.refreshInbox();
     const updates = setInterval(() => void this.checkForUpdates(), Shell.UPDATE_INTERVAL_MS);
     this.cleanups.push(() => clearInterval(updates));
     void this.onResume();
@@ -457,6 +513,7 @@ export class Shell {
 
   async onResume(): Promise<void> {
     void this.checkIncomingShare();
+    void this.refreshInbox(); // held rows become due while Supra sleeps
     const r = await this.refreshReachability();
     if (r.state !== 'online') return;
     const schema = await this.server.schemaVersion();
@@ -475,11 +532,18 @@ export class Shell {
   checkForUpdates(): Promise<CheckResult[]> {
     // One check at a time, including the install and the toast: a resume check and a tap on
     // "Check for updates" used to overlap, share the updater's results and each toast them.
-    this.updateCheck ??= this.runUpdateCheck().finally(() => (this.updateCheck = null));
-    return this.updateCheck;
+    return this.updateChecks.shared();
   }
 
-  private updateCheck: Promise<CheckResult[]> | null = null;
+  /**
+   * The owner's "Check for updates": waits for a running background check, then reads the server
+   * again, so the answer never comes from a list read before the tap (P2-2 D08 J-4).
+   */
+  checkForUpdatesNow(): Promise<CheckResult[]> {
+    return this.updateChecks.fresh();
+  }
+
+  private readonly updateChecks = new UpdateCheckGate<CheckResult[]>(() => this.runUpdateCheck());
 
   private async runUpdateCheck(): Promise<CheckResult[]> {
     this.lastUpdateCheck = Date.now();
@@ -583,6 +647,7 @@ export class Shell {
     await this.broker.removeSecret(SECRET_SNAPSHOT).catch(() => undefined);
     await this.server.signOut();
     this.live.set(false);
+    this.linksSignedOut();
     this.state.update((s) => ({ ...s, user: null }));
   }
 
@@ -611,6 +676,155 @@ export class Shell {
   private applyReachability(r: Reachability): void {
     this.state.update((s) => ({ ...s, reachability: r }));
     this.sync.setOnline(r.state === 'online');
+  }
+
+  // --- App manager (SA-2026-005 S2) ---
+
+  /** One row per installed app (M5-20); sizes of builtin bundles are measured once. */
+  async appManager(): Promise<AppManagerRow[]> {
+    const running = [...this.bundles.values()];
+    await Promise.all(running.filter((b) => b.source === 'builtin' && !this.builtinSizes.has(b.manifest.id)).map((b) => this.measureBuiltin(b)));
+    const statuses = running.map((b) => this.lifecycle.get(b.manifest.id)).filter((x): x is AppStatus => !!x);
+    return appManagerRows({
+      running,
+      builtinVersion: (id) => this.builtins.get(id)?.manifest.version ?? null,
+      summary: await this.updater.summary().catch(() => []),
+      statuses,
+      disabled: (id) => this.lifecycle.isDisabled(id),
+      builtinBytes: (id) => this.builtinSizes.get(id) ?? null,
+      apiVersion: API_VERSION,
+    });
+  }
+
+  private async measureBuiltin(b: BundleRef): Promise<void> {
+    try {
+      const res = await fetch(`${b.base}${b.manifest.entry}`, { cache: 'force-cache' });
+      this.builtinSizes.set(b.manifest.id, res.ok ? (await res.arrayBuffer()).byteLength : null);
+    } catch {
+      this.builtinSizes.set(b.manifest.id, null);
+    }
+  }
+
+  /**
+   * Turn one app off or on (M5-23). Off ends its session, hides it from the launcher and Apps, and
+   * is remembered across restarts (local preference, like safe mode). Safe mode still overrides.
+   */
+  async setAppDisabled(appId: string, disabled: boolean): Promise<void> {
+    const wasRunning = this.isRunning(appId);
+    this.lifecycle.setDisabled(appId, disabled);
+    const ids = this.lifecycle.disabledIds();
+    this.disabledApps.set(ids);
+    await this.broker.setPref(DISABLED_PREF, JSON.stringify(ids));
+    log.info('apps.disabled', { appId, state: disabled ? 'disabled' : 'enabled' });
+    if (disabled && wasRunning) this.onAppClosed(appId);
+  }
+
+  private isRunning(appId: string): boolean {
+    const st = this.lifecycle.get(appId)?.state;
+    return st === 'active' || st === 'suspended' || st === 'starting';
+  }
+
+  /**
+   * One-tap manual rollback (M5-21, M5-22; T-74). Refused offline (Q-3 (a)) and unless the server
+   * still lists the kept version with its stored SHA-256. A running copy is closed first; the next
+   * open runs the earlier version. Returns the message for the toast.
+   */
+  async rollbackApp(appId: string): Promise<{ ok: boolean; message: string }> {
+    const name = this.bundles.get(appId)?.manifest.name ?? appId;
+    const target = await this.updater.rollbackTarget(appId);
+    let r: ManualRollbackResult;
+    if (!target && (await this.updater.builtinRollbackTarget(appId))) {
+      // D03 A-1: the built-in copy is covered by the APK signature; no server check, works offline.
+      r = await this.updater.manualRollbackToBuiltin(appId);
+    } else {
+      if (this.state.get().reachability.state !== 'online') await this.refreshReachability();
+      if (this.state.get().reachability.state !== 'online') {
+        log.warn('bundles.rollback_refused', { appId, reason: 'needs_server' });
+        return { ok: false, message: rollbackRefusal('needs_server', target) };
+      }
+      r = await this.updater.manualRollback(appId);
+    }
+    if (!r.rolledBack) return { ok: false, message: rollbackRefusal(r.reason, target) };
+    if (this.isRunning(appId)) {
+      this.lifecycle.close(appId, 'rolled_back');
+      this.onAppClosed(appId);
+      showToast(`${name} was closed to roll it back.`);
+    }
+    const back = await this.updater.current(appId);
+    const ref = back ? serverRef(back) : this.builtins.get(appId);
+    this.pendingBundles.delete(appId);
+    if (ref) {
+      this.bundles.set(appId, ref);
+      this.lifecycle.register(ref);
+    }
+    return { ok: true, message: `${name} rolled back to ${r.builtin ? 'built-in ' : ''}${r.to}. ${r.from} won't be offered again.` };
+  }
+
+  // --- notification inbox (SA-2026-005 M5-25) ---
+
+  async refreshInbox(): Promise<void> {
+    const items = await this.inbox.items().catch(() => []);
+    this.inboxUnread.set(items.filter((i) => !i.read).length);
+    this.inboxChanged.update((n) => n + 1);
+  }
+
+  /**
+   * A tap on an inbox row: mark it read, then open its app on the deep link (already limited to the
+   * posting app, T-48) as a notification tap would. False when the app is gone or disabled.
+   */
+  async openInboxItem(item: InboxItem): Promise<boolean> {
+    await this.inbox.markRead(item.id).catch(() => false);
+    log.info('inbox.opened', { appId: item.appId });
+    // Through the link parser (S1, §5.3) as the shell; it shows the D03 toast when refused.
+    return this.openLink(item.deepLink && appOfLink(item.deepLink) === item.appId ? item.deepLink : `superapp://${item.appId}/`).ok;
+  }
+
+  // --- log export (SA-2026-005 M5-28..M5-30) ---
+
+  /** Builds the redacted bundle from the shell log ring, rejected calls, inspector and App manager. */
+  async buildLogExport(now: Date = new Date()): Promise<ExportBundle> {
+    const apps = await this.appManager();
+    const t = this.bootTiming.get();
+    const dev = await this.broker.device().catch(() => null);
+    const webView = dev?.webViewVersion || navigator.userAgent;
+    return buildExport({
+      logs: this.logs.all(),
+      rejections: this.router.rejections.all(),
+      inspector: this.router.inspector.all() as unknown as Record<string, unknown>[],
+      health: {
+        shellVersion: SHELL_VERSION,
+        apiVersion: API_VERSION,
+        platform: this.broker.platform,
+        osVersion: dev?.osVersion ?? '',
+        webView,
+        reachability: this.state.get().reachability.state,
+        lastStart: { snapshotMs: t.snapshotMs, readyMs: t.readyMs, paintedMs: t.paintedMs, writeMs: t.writeMs },
+        safeMode: this.state.get().safeMode,
+        apps: apps.map((a) => ({ appId: a.appId, name: a.name, state: a.state, version: a.version, source: a.source, builtinVersion: a.builtinVersion, rollbackTo: a.rollbackTo, neverAgain: a.neverAgain, disabled: a.disabled, lastError: a.lastError })),
+      },
+      now,
+    });
+  }
+
+  /** Uploads one `diagnostics` record (M5-28). Needs the server; the zip never goes anywhere else. */
+  async exportLogs(): Promise<{ id: string; bundle: ExportBundle }> {
+    const deviceId = this.state.get().deviceId;
+    if (!deviceId) throw new Error('Sign in first.');
+    if (this.state.get().reachability.state !== 'online') throw new Error('Needs your server.');
+    const bundle = await this.buildLogExport();
+    const { id } = await this.server.uploadDiagnostics(deviceId, bundle.zip, bundle.summary);
+    log.info('diagnostics.exported', { count: bundle.counts.logs });
+    return { id, bundle };
+  }
+
+  /**
+   * Share after export (Q-6 (a), D03 §C.5): the redacted text summary through the existing share, as
+   * title and text only (never the share `url` field, T-73); the zip stays on the server.
+   */
+  async shareLogExport(id: string, bundle: ExportBundle): Promise<boolean> {
+    const ok = await this.broker.share(sharePayload(id, bundle)).catch(() => false);
+    log.info('diagnostics.shared', { held: !ok });
+    return ok;
   }
 
   async setSafeMode(on: boolean): Promise<void> {
@@ -680,6 +894,7 @@ export class Shell {
     const item = this.today.items.get().find((i) => i.person === personId && i.title.startsWith('Reach out to '));
     const name = item ? item.title.replace(/^Reach out to /, '') : 'this contact';
     if (action === 'logged') {
+      // The only place a shell action runs: Android's notification action callback, never a URI (T-71).
       try {
         await this.logTouch(personId, 'Message', '');
         showToast(`Touch with ${name} logged.`);
@@ -692,6 +907,79 @@ export class Shell {
     }
     // Tap or "Message": the contact sheet, ready to message and log.
     this.contactSheet.set({ personId, name, status: 'From your reach-out reminder' });
+  }
+
+  // --- links (SA-2026-005 S1) ---
+
+  /**
+   * Opens a `superapp://` link for the shell's own screens (`openedBy: 'shell'`) or Android
+   * (`'android'`). A refusal is logged by the opener and shown as one toast (D03 §C.4); nothing opens.
+   */
+  openLink(link: string, caller: 'shell' | 'android' = 'shell'): OpenResult {
+    const r = this.links.open(link, caller);
+    if (r.ok || r.code === 'RATE_LIMITED') return r; // the first one is already opening
+    const appId = appOfLink(link);
+    const name = appId ? this.bundles.get(appId)?.manifest.name : undefined;
+    if (r.code !== 'UNAVAILABLE') showToast("Supra can't open that link.", 'error');
+    else if (this.state.get().safeMode) showToast("Safe mode is on, so apps can't open.", 'error', 6000, { label: 'Open Settings', run: () => this.onShowView('settings') });
+    else showToast(`${name ?? 'That app'} is off. Turn it on in App manager.`, 'error', 6000, { label: 'Open App manager', run: () => this.onShowView('appmanager') });
+    return r;
+  }
+
+  /** Why a link to this app cannot open now (quick add shows it), or null. */
+  linkBlocked(appId: string): string | null {
+    const name = this.bundles.get(appId)?.manifest.name;
+    if (!name) return `${appId[0]!.toUpperCase()}${appId.slice(1)} isn't installed`;
+    if (this.state.get().safeMode) return 'Safe mode is on';
+    if (this.lifecycle.get(appId)?.state === 'disabled') return `${name} is off`;
+    return null;
+  }
+
+  private openShellRoute(t: Extract<LinkTarget, { kind: 'shell' }>): void {
+    this.onShowView('home');
+    if (t.route !== 'person') return;
+    // Navigation only: the sheet's buttons still need a tap (T-71).
+    const item = this.today.items.get().find((i) => i.person === t.personId && i.title.startsWith('Reach out to '));
+    this.contactSheet.set({ personId: t.personId, name: item ? item.title.replace(/^Reach out to /, '') : 'this contact', status: 'Opened from a link' });
+  }
+
+  private inbound: string | null = null;
+  private linksOpen = false;
+  private booted = false;
+  private lastInbound = { url: '', at: 0 };
+
+  /** An Android `superapp://` link (cold start or while running). Held until Today is shown. */
+  receiveInbound(url: string): void {
+    // The launch link and a re-delivered intent can arrive twice; the second is dropped quietly.
+    const now = Date.now();
+    if (url === this.lastInbound.url && now - this.lastInbound.at < 2000) return;
+    this.lastInbound = { url, at: now };
+    if (this.linksOpen) return void this.openLink(url, 'android');
+    if (this.booted && !this.state.get().user) {
+      log.warn('nav.refused', { caller: 'android', target: null, pattern: null, code: 'SIGNED_OUT' });
+      return void showToast('Sign in first, then open the link again.');
+    }
+    this.inbound = url;
+  }
+
+  /** Today is on screen (after boot or sign-in): route a link that arrived before it (§5.3 rule 8). */
+  linksReady(): void {
+    this.booted = true;
+    this.linksOpen = true;
+    const url = this.inbound;
+    this.inbound = null;
+    if (url) this.openLink(url, 'android');
+  }
+
+  /** Boot ended on the setup screen: a held link is dropped with a toast. */
+  linksSignedOut(): void {
+    this.booted = true;
+    this.linksOpen = false;
+    if (this.inbound) {
+      this.inbound = null;
+      log.warn('nav.refused', { caller: 'android', target: null, pattern: null, code: 'SIGNED_OUT' });
+      showToast('Sign in first, then open the link again.');
+    }
   }
 
   async setQuietHours(q: QuietHours): Promise<void> {
@@ -910,10 +1198,10 @@ export class Shell {
 
   /**
    * Point an app at a route before it opens (cold start reads it from `app.getContext`), and tell an
-   * already-running app to go there (`app.navigate` event). Returns whether a running app was told.
+   * already-running app opened by a link to go there (`app.navigate { route, openedBy }`).
    */
-  setRoute(appId: string, route: string): void {
-    this.routes.set(appId, route);
+  routeTo(appId: string, route = '/', openedBy?: Caller): boolean {
+    return this.contexts.routeTo(appId, route, openedBy);
   }
 
 
@@ -925,12 +1213,17 @@ export class Shell {
     return this.backRouting.route(appId, this.lifecycle.get(appId)?.state, (a, t, p) => this.router.emit(a, t, p));
   }
 
-  navigateRunning(appId: string, route: string): boolean {
-    return this.router.emit(appId, 'app.navigate', { route });
-  }
-
   statuses(fn: (s: readonly AppStatus[]) => void): () => void {
     return this.lifecycle.subscribe(fn);
+  }
+}
+
+function parseDisabled(raw: string | null): string[] {
+  try {
+    const v: unknown = raw ? JSON.parse(raw) : [];
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string').slice(0, 100) : [];
+  } catch {
+    return [];
   }
 }
 

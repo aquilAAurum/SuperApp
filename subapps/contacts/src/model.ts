@@ -1220,14 +1220,21 @@ export function exportCsv(m: Model): string {
   return [head, ...rows].map((row) => row.map(csvCell).join(',')).join('\r\n') + '\r\n';
 }
 
+/**
+ * Text inside one Markdown line: line breaks become spaces, then backslash and every character that
+ * starts emphasis, code, a link or raw HTML is escaped in one pass, so an input backslash cannot cancel
+ * the escape added for the character after it.
+ */
+export const mdInline = (s: string) => s.replace(/\s*[\r\n\u2028\u2029]+\s*/g, ' ').trim().replace(/[\\`*_[\]<>|]/g, '\\$&');
+
 /** A readable Markdown file, one section per person (a portable copy; not read back). */
 export function exportMarkdown(m: Model): string {
   const out: string[] = [`# Contacts export (${m.today})`, ''];
   for (const e of [...m.entities.values()].filter((x) => x.kind === 'person').sort((a, b) => a.title.localeCompare(b.title))) {
     const p = m.personByEntity.get(e.id);
     const ctx = primaryContext(m, e.id);
-    out.push(`## ${e.title.replace(/[#\r\n]/g, ' ')}`, '');
-    const line = (k: string, v: string | null | undefined) => v && out.push(`- **${k}:** ${v.replace(/\r?\n/g, ' ')}`);
+    out.push(`## ${mdInline(e.title.replace(/#/g, ' '))}`, '');
+    const line = (k: string, v: string | null | undefined) => v && out.push(`- **${mdInline(k)}:** ${mdInline(v)}`);
     line('Title', p?.job_title);
     line('Organization', p?.current_org ? m.entities.get(p.current_org)?.title : null);
     line('Context', ctx ? contextLabel(ctx) : null);

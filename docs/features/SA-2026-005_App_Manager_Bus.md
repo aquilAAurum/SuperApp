@@ -2,7 +2,7 @@
 
 - **Feature ID:** SA-2026-005
 - **Doc ID:** D02 (PRD)   · **Producer:** Qz   · **Consumers:** Anansi (D03), Mara (D04 rows, done: T-66..T-75), Priya (§D delta), Jules, Russ (D09), Kumi Wai
-- **Version:** 0.2   · **Status:** Approved (Nick, 2026-12-03)   · **Date:** 2026-12-03
+- **Version:** 0.3   · **Status:** Approved (Nick, 2026-12-03; A-1 added 2026-12-03)   · **Date:** 2026-12-03
 - **Owner(s):** Qz (content), Nick (approval)
 - **T-Shirt Size:** L (two slices, one APK)
 - **Scope confirmation:** Nick confirmed this scope on 2026-12-02 by approving [Sprint P2-2 Plan](../sprints/phase-2/Sprint_P2-2_Plan.md) (§2 scope, §6 decisions D-1..D-4 approved as recommended) and [Sprint P2-1 Plan](../sprints/phase-2/Sprint_P2-1_Plan.md) (this PRD is its item S4). Nick approved the PRD itself on 2026-12-03, with Q-1..Q-7 decided as recommended and ADR-009 accepted (§12).
@@ -116,7 +116,7 @@ Every criterion names the test that proves it; Russ maps them in D09. "E2E" mean
 | :-- | :-- | :-- | :-- |
 | M5-20 | App manager lists every installed subapp | Settings → App manager shows, per app: name and id, state, running version and source (built-in or published), built-in version, rollback target, bundle size, required SDK range and whether this shell meets it, last error, versions never offered again; values match `SubappUpdater.summary()` and the lifecycle status | E2E `updates.spec.ts`; axe |
 | M5-21 | One-tap manual rollback | With built-in 1.0.0, published 1.1.0 then 1.2.0 installed, "Roll back to 1.1.0" makes 1.1.0 the running version; a running copy is closed first with a toast; the next open runs 1.1.0; the log has `bundles.rolled_back` with `reason: 'manual'`; 1.2.0 is added to the versions never offered again, as after a crash (Q-2 (a)), and a newer version still installs | Unit `updates.test.ts`; E2E `updates.spec.ts` |
-| M5-22 | Rollback only to a trustworthy version (T-74) | The button is absent when there is no rollback target; before activating, the shell checks that the server still lists the target version with the stored SHA-256, and refuses with a reason otherwise; while the server is unreachable the rollback is refused with "Needs your server" (Q-3 (a)) | Unit `updates.test.ts` rollback cases |
+| M5-22 | Rollback only to a trustworthy version (T-74) | The button is absent when there is no rollback target; before activating, the shell checks that the server still lists the target version with the stored SHA-256, and refuses with a reason otherwise; while the server is unreachable the rollback is refused with "Needs your server" (Q-3 (a)). **A-1 (Nick, 2026-12-03):** when no published previous version is kept and the built-in copy differs from the running version, the App manager offers "Roll back to built-in x.y.z" instead; the built-in copy is covered by the APK signature, so it needs no server check and works offline; it is logged as a manual rollback to the built-in copy and the version rolled back from is never offered again (Q-2 (a)) | Unit `updates.test.ts` rollback cases and "manual rollback to the built-in copy (A-1)"; E2E `updates.spec.ts` |
 | M5-23 | Disable and enable one app | Disabling hides the app from the launcher and Apps, ends a running session and makes links to it `UNAVAILABLE`; the choice **persists across restarts** (local preference, like safe mode); enabling restores it; safe mode still overrides both | Unit `lifecycle.test.ts`; E2E |
 | M5-24 | Each `notify.post` writes an inbox row | Only subapp `notify.post` calls write rows (Q-4 (a)); the shell's own notifications and server pushes do not. An accepted `notify.post` writes one `core_notifications` row through the ops route (§5.4); a repost with the same `id` updates that row and marks it unread; a refused post (`RATE_LIMITED`, `INVALID_PARAMS`, `UNAVAILABLE`) writes nothing; `notify.cancel` removes the row | Unit `notify/handlers.test.ts` |
 | M5-25 | Inbox screen | Lists rows whose delivery time has passed, newest first, with app name, title, body, time and unread mark; tapping a row marks it read and opens its deep link through the parser (`openedBy: 'shell'`); tapping the Android notification also marks its row read; "Mark all read" works; it works offline from the mirror | E2E `inbox.spec.ts`; axe |
@@ -280,7 +280,7 @@ Where the inbox is entered from (Today header, Settings or both) is for Anansi's
 
 - Threat rows **T-66..T-75** (THREAT_MODEL §C.11) are accepted for `2.5`; each has a control and a test mapped in §4. An independent review is still needed at `5_REVIEW` (Janus 4.1.0).
 - New attack surface: an exported `superapp://` intent filter; cross-app `nav.open`; route parameters; notification text stored on the server; a log bundle that leaves the phone.
-- Data inventory delta (THREAT_MODEL §D, planned): `core_notifications` inbox rows and `diagnostics` export records, owner-only, 30-day purge. **Priya to confirm before `3_BUILD`.** This PRD adds two non-personal fields (`at`, `channel`) to the inbox rows.
+- Data inventory delta (THREAT_MODEL §D, planned): `core_notifications` inbox rows and `diagnostics` export records, owner-only, 30-day purge. **Priya to confirm before `3_BUILD`.** (§D review deferred to the Phase 2 milestone board review (Nick, 2026-12-03); not blocking the sprint.) This PRD adds two non-personal fields (`at`, `channel`) to the inbox rows.
 - Spec §Security "Subapp isolation" is unchanged: links only navigate; subapps still cannot reach the network or each other's collections.
 
 ## 10. Rationale and constraints
@@ -304,10 +304,11 @@ Where the inbox is entered from (Today header, Settings or both) is for Anansi's
 | Dependency | Sprint P2-1 done (v0.1.0, M4 D10 PASS); D03 for App manager, inbox and EatWell prefill; Priya's §D confirmation | Janus |
 | Decision | D-1..D-4 approved by Nick 2026-12-02 (Sprint P2-2 Plan §6) | Nick |
 | **Decided (Nick, 2026-12-03)** | Q-1..Q-7 as recommended (§12); ADR-009 accepted (Q-8); PRD approved (Q-9) | Nick |
+| **Decided (Nick, 2026-12-03)** | A-1: manual rollback to the built-in copy when no published previous version is kept (§12 Q-10); THREAT_MODEL T-74 amended for it | Nick |
 
 ## 12. Decisions (Nick, 2026-12-03)
 
-Nick approved every Qz recommendation on 2026-12-03. The options are kept for the record.
+Nick approved every Qz recommendation on 2026-12-03. The options are kept for the record. Q-10 is D03's decision A-1, decided by Nick later the same day.
 
 | # | Question | Options | Qz recommendation | Cost of the other option | Decision |
 | :-- | :-- | :-- | :-- | :-- | :-- |
@@ -320,6 +321,7 @@ Nick approved every Qz recommendation on 2026-12-03. The options are kept for th
 | Q-7 | May a link to an app's home (`superapp://weather`, `superapp://eatwell/`) open without the app declaring it? | (a) Yes, the root needs no declaration. (b) No, every path must be declared | **(a)**: server pushes and agenda projections already send root links; the root carries no parameters | (b): every subapp must declare `/` and be republished, or those pushes stop working | **Decided (Nick, 2026-12-03): (a).** The root needs no declaration |
 | Q-8 | Accept ADR-009 (then `Proposed`), since manual rollback builds on it? | Accept now; or keep Proposed | **Accept** | None | **Decided (Nick, 2026-12-03): accepted.** ADR-009 status Accepted |
 | Q-9 | Approve this PRD (SA-2026-005 v0.1) for Sprint P2-2? | Approve; approve with changes; defer | **Approve** once Q-1..Q-8 are answered | Deferring holds Sprint P2-2 (its gate P2) | **Decided (Nick, 2026-12-03): approved.** SA-2026-005 v0.2 approved for Sprint P2-2 |
+| Q-10 (D03 A-1) | Manual rollback to the **built-in** copy when no published previous version is kept? | (a) Not offered: the button shows only with a kept published version. (b) Offer "Roll back to built-in x.y.z": the copy ships inside the signed APK, so no server check, works offline | **(b)** (Anansi, D03 §D) | (a): an owner on a first published version has no manual way back | **Decided (Nick, 2026-12-03): (b).** Shown only when no published previous version is kept and the built-in copy differs from the running version; App manager only; logged as a manual rollback to the built-in copy. Q-3's offline refusal applies to published targets only. THREAT_MODEL T-74 amended (built-in target: APK signature, no server check, allowed offline; every other control unchanged) |
 
 ## 13. Release and operations
 
@@ -348,3 +350,5 @@ Sign-off: Qz (content), Anansi (D03), Mara (T-66..T-75, accepted for `2.5`; inde
 
 - 0.1 (2026-12-03): first draft for Nick's approval, scoped by Sprint P2-2 Plan §2 and D-1..D-4.
 - 0.2 (2026-12-03): approved by Nick; Q-1..Q-7 decided as recommended (all option (a)), ADR-009 accepted (Q-8), PRD approved (Q-9); body updated to the decisions (§3.2, §4, §5, §7, §10, §11, §12).
+- 0.2 build note (2026-12-03, Jules, branch `p2-2-s1-links`): S1 Links built to this version and to the DoR revisions (D03 copy and `aria-disabled`, D09 test names, T-74 amended). Bridge API 1.6, SDK 1.6.0, Contacts 0.6.0 and EatWell 0.7.0 with `deepLinks`; Hello (built-in bridge test app, never published) declares `/echo?text` without a version bump. **Not published** (no `published/` change): phones on API 1.5 reject the new manifests (§5.1) and the P2-1 gate is unmet. Body unchanged.
+- 0.3 (2026-12-03): Nick decided D03 A-1 as recommended (option (b), §12 Q-10): manual rollback to the built-in copy when no published previous version is kept. M5-22 and the RAID log updated; T-74 amended in THREAT_MODEL. Nick also approved pushing Sprint P2-2 to PR #57. Workflow change (Nick, 2026-12-03): §D review deferred to the Phase 2 milestone board review (Nick, 2026-12-03), so §9's "Priya to confirm before `3_BUILD`" no longer blocks the sprint.

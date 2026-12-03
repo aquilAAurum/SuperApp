@@ -1,0 +1,20 @@
+{
+  "name": "@superapp/subapp-uat",
+  "version": "0.1.2",
+  "private": true,
+  "description": "Test checklist: Pixel UAT runs as data, with a Markdown report for the chat (SA-2026-013).",
+  "license": "UNLICENSED",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build && node ../../tools/pack.mjs . --builtin ../../apps/shell/public",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@superapp/sdk": "workspace:*"
+  },
+  "devDependencies": {
+    "vite": "^8.3.8",
+    "vite-plugin-singlefile": "^2.3.4"
+  }
+}

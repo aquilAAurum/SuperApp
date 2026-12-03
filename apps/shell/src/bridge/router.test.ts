@@ -3,6 +3,12 @@ import { BridgeRouter } from './router.ts';
 import { MemoryGrantStore } from './permissions.ts';
 import { ShellError } from './types.ts';
 import { FakePort, manifest, quietLogger } from '../test-helpers.ts';
+import { METHODS } from '@superapp/contracts';
+import { coreHandlers } from './handlers.ts';
+import { dataHandlers } from '../sync/handlers.ts';
+import { SyncEngine } from '../sync/engine.ts';
+import { MemoryKv } from '../sync/kv.ts';
+import { AppContexts, LinkOpener, linkHandlers } from '../links/open.ts';
 
 function setup(opts: { now?: () => number; requestConsent?: ConstructorParameters<typeof BridgeRouter>[0]['requestConsent'] } = {}) {
   const { logger, lines } = quietLogger();
@@ -138,5 +144,194 @@ describe('BridgeRouter', () => {
     await r.port.deliver(r.req('app.getContext'));
     const kinds = r.router.inspector.all().map((e) => `${e.direction}:${e.kind}`);
     expect(kinds).toEqual(['in:req', 'out:res']);
+  });
+});
+
+// SA-2026-005 S1: nav.open through the real router, core handlers and link opener (M5-03, M5-04, T-68).
+describe('nav.open (API 1.6)', () => {
+  function world(opts: { unavailable?: (id: string) => string | null; scopes?: string[]; now?: () => number } = {}) {
+    const { logger, lines } = quietLogger();
+    const grants = new MemoryGrantStore();
+    const installed: Record<string, string[]> = { hello: [], contacts: ['/person/:id', '/new?name&email'], eatwell: ['/add?name&kcal&meal'] };
+    const launched: string[] = [];
+    // eslint-disable-next-line prefer-const
+    let router: BridgeRouter;
+    const contexts = new AppContexts({ hasSession: (id) => router.hasSession(id), emit: (id, t, p) => router.emit(id, t, p) });
+    const links = new LinkOpener({
+      logger,
+      now: opts.now,
+      deepLinksOf: (id) => installed[id] ?? null,
+      unavailable: opts.unavailable ?? (() => null),
+      // As App.svelte's open(): point the app at the route (telling it if it runs), then launch it.
+      openApp: (appId, route, openedBy) => {
+        contexts.routeTo(appId, route, openedBy);
+        launched.push(appId);
+      },
+      openShell: () => undefined,
+    });
+    router = new BridgeRouter({
+      logger,
+      grants,
+      handlers: {
+        ...coreHandlers({ logger, capabilities: () => ({}) as never, setTitle: () => undefined, close: () => undefined, markReady: () => undefined, context: (id) => contexts.get(id), setHandlesBack: () => undefined }),
+        ...linkHandlers(links),
+      },
+    });
+    const attach = (appId: string, scopes: string[]) => {
+      const port = new FakePort();
+      const session = { appId, token: `tok-${appId}`, manifest: manifest({ id: appId, collections: [], events: { emits: [], listens: [] }, scopes: { required: scopes, optional: [] }, deepLinks: installed[appId] ?? [] }), port, startedAt: 0 };
+      router.attach(session);
+      let n = 0;
+      const call = async (method: string, params: Record<string, unknown> = {}) => {
+        await port.deliver({ v: 1, id: `id-${appId}-${++n}-xxxx`, kind: 'req', method, params, token: `tok-${appId}` });
+        return port.sent.filter((m) => (m as { kind: string }).kind === 'res').at(-1) as { ok: boolean; result?: unknown; error?: { code: string; message: string } };
+      };
+      return { port, call };
+    };
+    const hello = attach('hello', opts.scopes ?? ['nav.open']);
+    return { router, lines, launched, contexts, hello, attach };
+  }
+
+  it('opens the target cold on the declared route; its getContext has openedBy', async () => {
+    const w = world();
+    expect(await w.hello.call('nav.open', { link: 'superapp://contacts/person/abc123' })).toMatchObject({ ok: true, result: {} });
+    expect(w.launched).toEqual(['contacts']);
+    const contacts = w.attach('contacts', []);
+    expect(await contacts.call('app.getContext')).toMatchObject({ ok: true, result: { appId: 'contacts', route: '/person/abc123', hosted: true, openedBy: 'hello' } });
+  });
+
+  it('a running target receives app.navigate { route, openedBy } instead of restarting', async () => {
+    const w = world();
+    const eatwell = w.attach('eatwell', []);
+    expect(await w.hello.call('nav.open', { link: 'superapp://eatwell/add?kcal=550&name=Toast' })).toMatchObject({ ok: true });
+    const evt = eatwell.port.sent.find((m) => (m as { kind: string }).kind === 'evt') as { topic: string; payload: unknown };
+    expect(evt).toMatchObject({ topic: 'app.navigate', payload: { route: '/add?name=Toast&kcal=550', openedBy: 'hello' } });
+    expect(w.router.hasSession('eatwell')).toBe(true);
+  });
+
+  it('a plain launch has no openedBy', async () => {
+    const w = world();
+    w.contexts.routeTo('contacts', '/person/x', 'hello');
+    w.contexts.routeTo('contacts');
+    const contacts = w.attach('contacts', []);
+    const res = await contacts.call('app.getContext');
+    expect(res.result).toEqual({ appId: 'contacts', route: '/', hosted: true });
+  });
+
+  it.each([
+    ['SCOPE_DENIED', 'superapp://contacts/person/abc', { scopes: [] }],
+    ['NOT_FOUND', 'superapp://budget/x', {}],
+    ['NOT_FOUND', 'superapp://contacts/secret/abc', {}],
+    ['INVALID_PARAMS', 'superapp://eatwell/add?admin=1', {}],
+    ['INVALID_PARAMS', 'superapp://eatwell/add?name=%00', {}],
+    ['INVALID_PARAMS', 'https://example.com/', {}],
+    ['UNAVAILABLE', 'superapp://contacts/person/abc', { unavailable: () => 'safe mode' }],
+  ])('refuses with %s, logged with caller and code and no value (M5-04)', async (code, link, opts) => {
+    const w = world(opts as never);
+    const res = await w.hello.call('nav.open', { link });
+    expect(res).toMatchObject({ ok: false, error: { code } });
+    expect(w.launched).toEqual([]);
+    expect(w.router.rejections.all().at(-1)).toMatchObject({ appId: 'hello', method: 'nav.open', code });
+    const logged = JSON.stringify(w.lines);
+    expect(logged).not.toMatch(/abc|admin|secret|%00/);
+  });
+
+  it('loop guard (M5-06, T-70): 1.9 s refused, 2.1 s allowed, another target allowed', async () => {
+    let t = 1_000_000;
+    const w = world({ now: () => t });
+    expect(await w.hello.call('nav.open', { link: 'superapp://contacts/person/abc' })).toMatchObject({ ok: true });
+    t += 1900;
+    expect(await w.hello.call('nav.open', { link: 'superapp://contacts/person/def' })).toMatchObject({ ok: false, error: { code: 'RATE_LIMITED' } });
+    expect(await w.hello.call('nav.open', { link: 'superapp://eatwell/add' })).toMatchObject({ ok: true });
+    t += 200;
+    expect(await w.hello.call('nav.open', { link: 'superapp://contacts/person/def' })).toMatchObject({ ok: true });
+    expect(w.launched).toEqual(['contacts', 'eatwell', 'contacts']);
+  });
+
+  it('delivers openedBy for each caller kind (T-68)', async () => {
+    const w = world();
+    const contacts = w.attach('contacts', []);
+    for (const [caller, link] of [['hello', 'superapp://contacts/person/a'], ['shell', 'superapp://contacts/person/b'], ['android', 'superapp://contacts/person/c']] as const) {
+      if (caller === 'hello') await w.hello.call('nav.open', { link });
+      else w.contexts.routeTo('contacts', link.slice('superapp://contacts'.length), caller);
+      expect(await contacts.call('app.getContext')).toMatchObject({ result: { openedBy: caller } });
+    }
+  });
+});
+
+// T-75 (SA-2026-005 M5-11): agenda items and glance cards may only deep-link to their own app.
+describe('agenda/glance deep-link ownership', () => {
+  async function setupData() {
+    const { logger } = quietLogger();
+    const engine = new SyncEngine({
+      kv: new MemoryKv(),
+      logger,
+      deviceId: () => null,
+      emit: () => undefined,
+      server: { sendOp: async () => ({ kind: 'offline' }), listSince: async () => [], getRecord: async () => null },
+    });
+    const grants = new MemoryGrantStore();
+    const router = new BridgeRouter({ logger, grants, handlers: dataHandlers(engine) });
+    const port = new FakePort();
+    router.attach({ appId: 'eatwell', token: 't', port, startedAt: 0, manifest: manifest({ id: 'eatwell', collections: [], events: { emits: [], listens: [] }, scopes: { required: ['core.agenda.write', 'core.glances.write'], optional: [] } }) });
+    let n = 0;
+    const call = async (method: string, params: Record<string, unknown>) => {
+      await port.deliver({ v: 1, id: `id-data-${++n}-xxxx`, kind: 'req', method, params, token: 't' });
+      return port.sent.at(-1) as { ok: boolean; result?: { record: { id: string } }; error?: { code: string } };
+    };
+    return { call, router };
+  }
+  const agenda = (deep_link?: unknown) => ({ kind: 'task', title: 'Log lunch', start: '2026-12-03', source_app: 'eatwell', ...(deep_link !== undefined ? { deep_link } : {}) });
+  const glance = (deep_link?: unknown) => ({ app_id: 'eatwell', key: 'kcal', title: 'Calories', ...(deep_link !== undefined ? { deep_link } : {}) });
+
+  it.each([
+    ['core_agenda', agenda],
+    ['core_glances', glance],
+  ])('%s: own links and empty links are accepted', async (collection, make) => {
+    const { call } = await setupData();
+    for (const link of [undefined, null, '', 'superapp://eatwell', 'superapp://eatwell/', 'superapp://eatwell/add?kcal=1']) {
+      expect(await call('data.create', { collection, data: make(link) })).toMatchObject({ ok: true });
+    }
+  });
+
+  it.each([
+    ['core_agenda', agenda],
+    ['core_glances', glance],
+  ])('%s: a link to another app is INVALID_PARAMS, on create and update', async (collection, make) => {
+    const { call, router } = await setupData();
+    for (const link of ['superapp://contacts/person/abc', 'superapp://eatwellx/', 'superapp://eatwell?x=1', 'superapp://shell/person/abc', 'https://example.com/', 42]) {
+      expect(await call('data.create', { collection, data: make(link) })).toMatchObject({ ok: false, error: { code: 'INVALID_PARAMS' } });
+    }
+    const created = await call('data.create', { collection, data: make() });
+    expect(await call('data.update', { collection, id: created.result!.record.id, data: { deep_link: 'superapp://contacts/' } })).toMatchObject({ ok: false, error: { code: 'INVALID_PARAMS' } });
+    expect(router.rejections.all().at(-1)).toMatchObject({ appId: 'eatwell', method: 'data.update', code: 'INVALID_PARAMS' });
+  });
+});
+
+// M5-40: the bus stays off until D-1 is revisited; nav.back stays off (Q-1 (a)).
+describe('bus.* and nav.back stay NOT_IMPLEMENTED (M5-40)', () => {
+  it.each([
+    ['bus.emit', { topic: 'hello.note.created', payload: {} }],
+    ['bus.on', { topic: 'core.person.updated' }],
+    ['bus.off', { topic: 'core.person.updated' }],
+    ['nav.back', {}],
+  ])('%s', async (method, params) => {
+    const { logger } = quietLogger();
+    const links = new LinkOpener({ logger, deepLinksOf: () => null, unavailable: () => null, openApp: () => undefined, openShell: () => undefined });
+    const router = new BridgeRouter({
+      logger,
+      grants: new MemoryGrantStore(),
+      handlers: { ...coreHandlers({ logger, capabilities: () => ({}) as never, setTitle: () => undefined, close: () => undefined, markReady: () => undefined, context: () => ({ route: '/' }), setHandlesBack: () => undefined }), ...linkHandlers(links) },
+    });
+    const port = new FakePort();
+    router.attach({ appId: 'hello', token: 't', port, startedAt: 0, manifest: manifest({ events: { emits: ['hello.note.created'], listens: ['core.person.updated'] } }) });
+    await port.deliver({ v: 1, id: 'id-bus-0001-xxxx', kind: 'req', method, params, token: 't' });
+    expect(port.sent.at(-1)).toMatchObject({ ok: false, error: { code: 'NOT_IMPLEMENTED' } });
+    expect(METHODS[method as keyof typeof METHODS].since).toBe('M5');
+  });
+
+  it('bus.request is still declared for M5 and has no handler in the shell', () => {
+    expect(METHODS['bus.request'].since).toBe('M5');
+    expect(Object.keys(linkHandlers({} as LinkOpener))).toEqual(['nav.open']);
   });
 });

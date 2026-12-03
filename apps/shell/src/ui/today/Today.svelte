@@ -23,7 +23,6 @@
     parseWhen,
     planDay,
     reachPiles,
-    routeOfLink,
     shortName,
     addDays,
     weekOf,
@@ -51,11 +50,15 @@
     day: string;
     onDay: (d: string) => void;
     onOpen: (appId: string, route?: string) => void;
-    onNavigate: (v: 'sync') => void;
+    onNavigate: (v: 'sync' | 'inbox') => void;
     onQuickAdd: () => void;
   } = $props();
 
   // `shell` is a constant composition root and is never reassigned.
+  // svelte-ignore state_referenced_locally
+  const inboxUnread = shell.inboxUnread;
+  // svelte-ignore state_referenced_locally
+  const disabledApps = shell.disabledApps;
   // svelte-ignore state_referenced_locally
   const items = shell.today.items;
   // svelte-ignore state_referenced_locally
@@ -125,7 +128,7 @@
 
   const apps = $derived(
     statuses
-      .filter((s) => isLauncherApp(s.appId))
+      .filter((s) => isLauncherApp(s.appId) && !$disabledApps.includes(s.appId)) // turned off in App manager: hidden (M5-23)
       .map((s) => ({ status: s, bundle: shell.bundles.get(s.appId) }))
       .filter((x) => x.bundle)
       .sort((a, b) => a.bundle!.manifest.name.localeCompare(b.bundle!.manifest.name)),
@@ -180,9 +183,13 @@
       shell.eventSheet.set(i); // R3 S1.1: whose event, who's invited, open in Calendar
       return;
     }
-    const app = appOfLink(i.deep_link) ?? (i.source_app !== 'shell' ? i.source_app : null);
-    if (app && shell.bundles.has(app)) onOpen(app, routeOfLink(i.deep_link));
-    else if (app) showToast(`${sourceName(app)} is not installed on this phone.`, 'error');
+    // T-75: an app's item opens that app only, on its link if the link is its own. Items the shell
+    // wrote for the owner (quick add "call Ava") may link to another app.
+    const linked = appOfLink(i.deep_link);
+    const app = i.source_app === 'shell' ? linked : i.source_app;
+    if (!app) return;
+    if (!shell.bundles.has(app)) return showToast(`${sourceName(app)} is not installed on this phone.`, 'error');
+    shell.openLink(linked === app && i.deep_link ? i.deep_link : `superapp://${app}/`);
   }
 
   async function toggle(i: AgendaItem) {
@@ -233,6 +240,10 @@
   <h1 class="title"><span class="visually-hidden">~Supra~, </span><time datetime={day}>{dateShort(day)}</time></h1>
   {#if day !== today}
     <button type="button" class="today-btn" onclick={() => onDay(today)}>Today</button>
+  {/if}
+  {#if $inboxUnread > 0}
+    <!-- SA-2026-005 D03: shown only while something is unread. -->
+    <button type="button" class="inbox-btn" data-nav="inbox" data-testid="today-inbox" onclick={() => onNavigate('inbox')} aria-label={`Inbox, ${$inboxUnread} unread`}><Glyph name="inbox" size={18} /><span aria-hidden="true">{$inboxUnread}</span></button>
   {/if}
   <button type="button" class="andon" hidden={syncHealthy} data-testid="sync-status" data-state={$syncState.label} onclick={() => onNavigate('sync')} aria-label={`Sync status: ${syncLabel}. ${$syncState.detail} Open Sync centre.`}>
     <span class="dot" aria-hidden="true"></span>{syncLabel}
@@ -520,6 +531,19 @@
     color: var(--color-accent);
     border-color: color-mix(in srgb, var(--color-accent) var(--badge-border), transparent);
   }
+  .inbox-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+    min-height: var(--tap-target);
+    padding: 0 var(--space-3);
+    border-radius: var(--radius-pill);
+    font-size: var(--font-size-xs);
+    font-weight: var(--weight-semibold);
+    color: var(--color-accent);
+    background: var(--color-surface);
+    border: 1px solid var(--color-border);
+  }
   .andon {
     --hue: var(--color-danger);
     display: inline-flex;
@@ -692,7 +716,8 @@
     border-radius: var(--radius-md);
     background: color-mix(in srgb, var(--color-warning) var(--badge-fill), transparent);
     border: 1px solid color-mix(in srgb, var(--color-warning) var(--badge-border), transparent);
-    color: var(--color-warning);
+    /* --color-warning text on its own 12% tint is 3.97:1 in the light theme (WCAG 1.4.3 needs 4.5:1). */
+    color: var(--color-text);
   }
 
   .zhead {

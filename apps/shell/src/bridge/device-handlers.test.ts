@@ -121,6 +121,14 @@ describe('device info, battery, network and launcher.open (SA-2026-004 S1)', () 
     expect(await h['device.network']!(app, {})).toEqual({ connected: true, type: 'wifi' });
   });
 
+  // THREAT_MODEL T-76 (P2-2 threat review TR-5): the row names this guard; it did not exist.
+  it('device.network never returns the VPN flag or any other interface detail', async () => {
+    const { port } = fakePort();
+    const leaky = { ...port, network: async () => ({ connected: true, type: 'wifi', vpn: true, up: true, iface: 'tun0' }) as unknown as { connected: boolean; type: string } };
+    const h = deviceHandlers(leaky, quietLogger().logger);
+    expect(await h['device.network']!(app, {})).toEqual({ connected: true, type: 'wifi' });
+  });
+
   it('launches Netflix by id and logs the app id, never the URL', async () => {
     const { port, calls } = fakePort();
     const { logger, lines } = quietLogger();

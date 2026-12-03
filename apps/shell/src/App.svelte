@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import type { Shell } from './shell.ts';
   import Setup from './ui/Setup.svelte';
   import Apps from './ui/Apps.svelte';
@@ -11,6 +11,9 @@
   import Settings from './ui/Settings.svelte';
   import SyncCentre from './ui/SyncCentre.svelte';
   import Permissions from './ui/Permissions.svelte';
+  import AppManager from './ui/AppManager.svelte';
+  import Inbox from './ui/Inbox.svelte';
+  import ExportLogs from './ui/ExportLogs.svelte';
   import ShareTarget from './ui/ShareTarget.svelte';
   import ContactSheet from './ui/today/ContactSheet.svelte';
   import EventSheet from './ui/today/EventSheet.svelte';
@@ -22,7 +25,7 @@
 
   const { shell }: { shell: Shell } = $props();
 
-  type View = 'loading' | 'setup' | 'home' | 'week' | 'apps' | 'app' | 'diagnostics' | 'settings' | 'sync' | 'permissions';
+  type View = 'loading' | 'setup' | 'home' | 'week' | 'apps' | 'app' | 'diagnostics' | 'settings' | 'sync' | 'permissions' | 'appmanager' | 'inbox' | 'exportlogs';
   let view = $state<View>('loading');
   let selectedDay = $state(ymd(new Date()));
   // First frame of Today (snapshot or live), for Diagnostics → Start-up.
@@ -40,9 +43,15 @@
   let activeApp = $state<string | null>(null);
   // Sync centre and Diagnostics live in Settings (spec §5); Back returns to where they were opened from.
   let returnTo = $state<View>('home');
-  function navigate(v: 'sync' | 'diagnostics' | 'settings' | 'permissions', from: View) {
+  function navigate(v: 'sync' | 'diagnostics' | 'settings' | 'permissions' | 'appmanager' | 'inbox' | 'exportlogs', from: View) {
     returnTo = from;
     view = v;
+  }
+  /** Back from a sub-screen (D03 §C.2): return to where it was opened from, focus on its opener. */
+  async function backFrom(v: View, to: View = returnTo) {
+    view = to;
+    await tick();
+    document.querySelector<HTMLElement>(`[data-nav="${v}"]`)?.focus();
   }
   let host: HTMLElement;
   // `shell` is a constant composition root and is never reassigned.
@@ -76,13 +85,15 @@
     view = 'home';
   }
 
-  /** Opens an app, optionally on a route from a deep link (e.g. `/person/<id>`). */
-  async function open(appId: string, route = '/') {
+  /**
+   * Opens an app: plainly (launcher, Apps, Diagnostics, share), or on a route when a link opened it
+   * (`openedBy`, SA-2026-005); a running app is then told with `app.navigate` instead of restarting.
+   */
+  async function open(appId: string, route = '/', openedBy?: string) {
     activeApp = appId;
     view = 'app';
-    shell.setRoute(appId, route);
+    shell.routeTo(appId, route, openedBy);
     const st = await shell.lifecycle.launch(appId);
-    if (route !== '/') shell.navigateRunning(appId, route);
     if (st.state === 'crashed') {
       showToast(`${appId} could not start: ${st.lastError}`, 'error');
       goHome();
@@ -91,7 +102,17 @@
 
   onMount(() => {
     shell.mountHost(host);
-    shell.onNotificationOpen = (appId, route) => void open(appId, route);
+    shell.onLinkOpen = (appId, route, openedBy) => void open(appId, route, openedBy);
+    shell.onShowView = async (v) => {
+      goHome();
+      if (v === 'settings') view = 'settings';
+      else if (v === 'appmanager') {
+        // D03 §C.4: the "<App> is off" toast opens the App manager list (fresh, even from an App
+        // detail: render Today first so it remounts); Back returns to Settings, its parent.
+        await tick();
+        navigate('appmanager', 'settings');
+      }
+    };
     shell.onAppClosed = (appId) => {
       if (activeApp === appId) {
         activeApp = null;
@@ -132,7 +153,12 @@
     });
     shell
       .boot()
-      .then((v) => (view = v))
+      .then((v) => {
+        view = v;
+        // A link that arrived during start-up opens now that Today is shown (SA-2026-005 §5.3).
+        if (v === 'home') shell.linksReady();
+        else shell.linksSignedOut();
+      })
       .catch((err: Error) => {
         showToast(`Startup failed: ${err.message}`, 'error');
         view = 'setup';
@@ -158,7 +184,7 @@
     {#if view === 'loading'}
       <p class="loading" role="status">Starting…</p>
     {:else if view === 'setup'}
-      <Setup {shell} onDone={() => (view = 'home')} />
+      <Setup {shell} onDone={() => { view = 'home'; shell.linksReady(); }} />
     {:else if view === 'home'}
       <Today {shell} day={selectedDay} onDay={(d) => (selectedDay = d)} onOpen={open} onNavigate={(v) => navigate(v, 'home')} onQuickAdd={() => (adding = true)} />
     {:else if view === 'week'}
@@ -169,8 +195,14 @@
       <SyncCentre {shell} onBack={() => (view = returnTo)} />
     {:else if view === 'permissions'}
       <Permissions {shell} onBack={() => (view = returnTo)} />
+    {:else if view === 'appmanager'}
+      <AppManager {shell} onBack={() => backFrom('appmanager')} />
+    {:else if view === 'inbox'}
+      <Inbox {shell} onBack={() => backFrom('inbox')} />
+    {:else if view === 'exportlogs'}
+      <ExportLogs {shell} onBack={() => backFrom('exportlogs', 'diagnostics')} />
     {:else if view === 'diagnostics'}
-      <Diagnostics {shell} onBack={() => (view = returnTo)} onOpen={open} />
+      <Diagnostics {shell} onBack={() => (view = returnTo)} onOpen={open} onExport={() => (view = 'exportlogs')} />
     {:else if view === 'settings'}
       <Settings {shell} onBack={() => (view = 'home')} onSignedOut={() => (view = 'setup')} onNavigate={(v) => navigate(v, 'settings')} />
     {/if}
@@ -196,14 +228,14 @@
         sheet={$contactSheet}
         onOpenContacts={(id) => {
           shell.contactSheet.set(null);
-          void open('contacts', `/person/${id}`);
+          shell.openLink(`superapp://contacts/person/${id}`);
         }}
       />
     {/key}
   {/if}
   {#if $eventSheet}
     {#key $eventSheet.id}
-      <EventSheet {shell} item={$eventSheet} onOpenApp={(appId, route) => void open(appId, route)} />
+      <EventSheet {shell} item={$eventSheet} onOpenApp={(appId, route) => void shell.openLink(`superapp://${appId}${route}`)} />
     {/key}
   {/if}
   {#if $pendingShare}

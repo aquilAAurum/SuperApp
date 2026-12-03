@@ -44,11 +44,11 @@
 
 | Date | Requested by | Items added / removed | Janus note |
 | :-- | :-- | :-- | :-- |
-| | | | |
+| 2026-12-03 | Nick (instruction to start the sprint) | None added or removed. **Gate deviation:** build of S1 and S2 started on 2026-12-03 although prerequisite P1 (Sprint P2-1 done: v0.1.0 released, M4 D10 PASS) is not met (☐ in §1), and before the D03, D09 and §D (Priya) DoR items existed | Logged by Janus ([janus-log](p2-2/janus-log.md)). **Mitigation, binding until P2-1 D10 is PASS:** no tag; no subapp publish that can reach the phone (no `pnpm publish:subapp`, no change to `published/`); no APK release (no D12, no release run). Janus adds, to protect P6: no P2-2 debug APK on the Pixel until that run is done, so P2-1 D10 is measured on the P2-1 build. Build, PRs and review may proceed. DoR result: [Janus DoR validation](p2-2/Janus_DoR_Validation.md) |
 
 ## 3. Workflow
 
-`core/workflow/state-machine.md` (V4) without modification. Deviation: none. Review at `5_REVIEW` needs a reviewer identity other than the author (Janus 4.1.0); for agent-authored PRs that is the base agent reviewing a persona's work, or Nick.
+`core/workflow/state-machine.md` (V4) without modification. Deviation: none. *(2026-12-03, Janus: a gate deviation was logged in §2 "Scope changes during the sprint"; this sentence is kept as approved.)* Review at `5_REVIEW` needs a reviewer identity other than the author (Janus 4.1.0); for agent-authored PRs that is the base agent reviewing a persona's work, or Nick.
 
 ## 4. Definition of Ready (per item, before `3_BUILD`)
 
