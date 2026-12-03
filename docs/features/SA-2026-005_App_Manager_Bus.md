@@ -280,7 +280,7 @@ Where the inbox is entered from (Today header, Settings or both) is for Anansi's
 
 - Threat rows **T-66..T-75** (THREAT_MODEL §C.11) are accepted for `2.5`; each has a control and a test mapped in §4. An independent review is still needed at `5_REVIEW` (Janus 4.1.0).
 - New attack surface: an exported `superapp://` intent filter; cross-app `nav.open`; route parameters; notification text stored on the server; a log bundle that leaves the phone.
-- Data inventory delta (THREAT_MODEL §D, planned): `core_notifications` inbox rows and `diagnostics` export records, owner-only, 30-day purge. **Priya to confirm before `3_BUILD`.** This PRD adds two non-personal fields (`at`, `channel`) to the inbox rows.
+- Data inventory delta (THREAT_MODEL §D, planned): `core_notifications` inbox rows and `diagnostics` export records, owner-only, 30-day purge. **Priya to confirm before `3_BUILD`.** (§D review deferred to the Phase 2 milestone board review (Nick, 2026-12-03); not blocking the sprint.) This PRD adds two non-personal fields (`at`, `channel`) to the inbox rows.
 - Spec §Security "Subapp isolation" is unchanged: links only navigate; subapps still cannot reach the network or each other's collections.
 
 ## 10. Rationale and constraints
@@ -351,4 +351,4 @@ Sign-off: Qz (content), Anansi (D03), Mara (T-66..T-75, accepted for `2.5`; inde
 - 0.1 (2026-12-03): first draft for Nick's approval, scoped by Sprint P2-2 Plan §2 and D-1..D-4.
 - 0.2 (2026-12-03): approved by Nick; Q-1..Q-7 decided as recommended (all option (a)), ADR-009 accepted (Q-8), PRD approved (Q-9); body updated to the decisions (§3.2, §4, §5, §7, §10, §11, §12).
 - 0.2 build note (2026-12-03, Jules, branch `p2-2-s1-links`): S1 Links built to this version and to the DoR revisions (D03 copy and `aria-disabled`, D09 test names, T-74 amended). Bridge API 1.6, SDK 1.6.0, Contacts 0.6.0 and EatWell 0.7.0 with `deepLinks`; Hello (built-in bridge test app, never published) declares `/echo?text` without a version bump. **Not published** (no `published/` change): phones on API 1.5 reject the new manifests (§5.1) and the P2-1 gate is unmet. Body unchanged.
-- 0.3 (2026-12-03): Nick decided D03 A-1 as recommended (option (b), §12 Q-10): manual rollback to the built-in copy when no published previous version is kept. M5-22 and the RAID log updated; T-74 amended in THREAT_MODEL. Nick also approved Priya's §D sign-off as "Priya draft, base-agent review" and pushing Sprint P2-2 to PR #57.
+- 0.3 (2026-12-03): Nick decided D03 A-1 as recommended (option (b), §12 Q-10): manual rollback to the built-in copy when no published previous version is kept. M5-22 and the RAID log updated; T-74 amended in THREAT_MODEL. Nick also approved pushing Sprint P2-2 to PR #57. Workflow change (Nick, 2026-12-03): §D review deferred to the Phase 2 milestone board review (Nick, 2026-12-03), so §9's "Priya to confirm before `3_BUILD`" no longer blocks the sprint.

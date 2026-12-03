@@ -27,9 +27,9 @@ Columns: **PRD** = approved with testable criteria; **D03** = the item's surface
 | S1 Contract changes (query names, `openedBy`, one parser) | Pass (M5-01, M5-02) | N/A (no UI) | Pass: T-67, T-68 | Pass | N/A | **Pass** |
 | S1 T-75 fix (agenda and glance links own app only) | Pass (M5-11) | N/A (behaviour unchanged for valid items) | Pass: T-75 | Pass | N/A | **Pass** |
 | S1 Quick add → EatWell prefilled; route declarations | Pass (M5-12..M5-15) | Pass: §C.1 surfaces 5 and 6, §C.2, §C.3 | Pass: T-66, T-68 | Pass (+ P2-2-3); M5-12 republish deferred by the mitigation | N/A | **Pass** (republish waits for the gate) |
-| S2 App manager (rollback, disable/enable) | Pass (M5-20..M5-23) | Pass: surfaces 1 and 2; decision A-1 open, build (a) meanwhile | Pass: T-74 amended (M-1), T-71 | Pass (+ P2-2-4, -6) | N/A (local preference only) | **Pass** |
-| S2 Notification inbox | Pass (M5-24..M5-27) | Pass: surface 3 | Pass: T-72 | Pass (+ P2-2-5) | **Not done**: THREAT_MODEL §D delta "Priya to confirm before `3_BUILD`" (PRD §9, Plan §2) | **Fail** |
-| S2 Log export and share summary | Pass (M5-28..M5-31) | Pass: surface 4, §C.5 | Pass: T-73 amended (M-2) | Pass (+ P2-2-7) | **Not done** (same §D delta) | **Fail** |
+| S2 App manager (rollback, disable/enable) | Pass (M5-20..M5-23) | Pass: surfaces 1 and 2; A-1 decided (b) by Nick 2026-12-03, built | Pass: T-74 amended (M-1; A-1 built-in target 2026-12-03), T-71 | Pass (+ P2-2-4, -6) | N/A (local preference only) | **Pass** |
+| S2 Notification inbox | Pass (M5-24..M5-27) | Pass: surface 3 | Pass: T-72 | Pass (+ P2-2-5) | **§D review deferred to the Phase 2 milestone board review (Nick, 2026-12-03)**; not blocking the sprint | **Pass** (§D deferred) |
+| S2 Log export and share summary | Pass (M5-28..M5-31) | Pass: surface 4, §C.5 | Pass: T-73 amended (M-2) | Pass (+ P2-2-7) | **§D review deferred to the Phase 2 milestone board review (Nick, 2026-12-03)**; not blocking the sprint | **Pass** (§D deferred) |
 
 Cross-cutting conditions (not item failures, but `2_DESIGN` and `5_REVIEW` exits):
 - **Jane** has not audited the D03 Input Model Contract (`2_DESIGN` exit). Needed before the S1 and S2 PRs leave `3_BUILD`.
@@ -40,7 +40,9 @@ Cross-cutting conditions (not item failures, but `2_DESIGN` and `5_REVIEW` exits
 
 **DoR: 6 of 8 items Pass; 2 Fail (S2 inbox, S2 log export) for want of Priya's §D confirmation.** Build of all items is already under way (gate deviation, logged). Janus does not move the two failing items past `3_BUILD` until the §D delta is confirmed, and no item past `3_BUILD` until Jane's audit is recorded.
 
-**Re-check 2026-12-03 (after the S1 and S2 build, branch `p2-2-integration`):** unchanged. Priya's §D sign-off is still pending, so S2 inbox and S2 log export still Fail and the counts stay 6 of 8 Pass; Jane's D03 audit is still open.
+**Re-check 2026-12-03 (workflow change by Nick): 8 of 8 items Pass; §D deferred.** Nick changed the workflow on 2026-12-03: Priya and the other board members review at the end of each milestone (end of Phase 2), not each sprint. The §D column for S2 inbox and S2 log export now reads "§D review deferred to the Phase 2 milestone board review (Nick, 2026-12-03)" and is **not blocking** the sprint. No Priya sign-off is recorded. Still open: Jane's D03 audit and the independent threat review (under the same workflow change these are presumably also board-review items; not decided here), and P1 stays a logged deviation.
+
+**Earlier re-check 2026-12-03 (after the S1 and S2 build, branch `p2-2-integration`):** unchanged. Priya's §D sign-off is still pending, so S2 inbox and S2 log export still Fail and the counts stay 6 of 8 Pass; Jane's D03 audit is still open.
 
 **Required of the build agents** (from D03 and the amended threat rows):
 1. Export path: field allow-list **and** value-pattern redaction (URL of any scheme → `[url]`, email, phone in E.164 and national formats, bearer/JWT) over every zip entry, the `summary` and the share text; share sends text only, never the `url` field (T-73, M5-29 as tightened).
