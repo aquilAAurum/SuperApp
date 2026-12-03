@@ -267,6 +267,7 @@ test.describe('App manager (SA-2026-005 S2)', () => {
     await expect(page.getByRole('button', { name: 'Back to Settings' })).toBeFocused();
     await page.keyboard.press('Tab');
     await expect(page.getByRole('button', { name: 'Check for updates' })).toBeFocused();
+    await expect(page.locator('[data-manager-app="hello"]')).toBeVisible(); // rows loaded before reading their order
     const rows = page.locator('[data-manager-app]');
     const ids = await rows.evaluateAll((els) => els.map((e) => (e as HTMLElement).dataset.managerApp!));
     expect(ids.at(-1)).toBe('hello'); // bridge test apps come last (ADR-012 #6)
