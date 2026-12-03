@@ -268,7 +268,8 @@
     margin: var(--space-2) 0;
     padding: var(--space-3);
     border-radius: var(--radius-md);
-    color: var(--color-warning);
+    /* --color-warning text on its own 12% tint is below 4.5:1 in the light theme (WCAG 1.4.3; as D08 J-2). */
+    color: var(--color-text);
     background: color-mix(in srgb, var(--color-warning) var(--badge-fill), transparent);
     border: 1px solid color-mix(in srgb, var(--color-warning) var(--badge-border), transparent);
   }
