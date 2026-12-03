@@ -13,7 +13,7 @@
 | # | Prerequisite | Verified how (and by whom) | Status |
 | :-- | :-- | :-- | :-- |
 | P1 | Sprint P2-1 done: v0.1.0 released, M4 D10 PASS | P2-1 Definition of Done | ☐ |
-| P2 | SA-2026-005 (M5) PRD approved and scoped by §6's decisions | Written in P2-1 by Qz; Nick approves | ☐ |
+| P2 | SA-2026-005 (M5) PRD approved and scoped by §6's decisions | Written in P2-1 by Qz; approved by Nick 2026-12-03 ([SA-2026-005](../../features/SA-2026-005_App_Manager_Bus.md) v0.2, §12 Q-1..Q-9; ADR-009 accepted), commit on branch `p2-1-m5-prd` | ☑ (2026-12-03) |
 | P3 | Already built, so **not** in this sprint: subapp auto-rollback after two crashes (ADR-009, `host/updates.ts`, E2E `updates.spec.ts`); safe mode (`shell.ts`, Settings, Apps banner); device heartbeat (`ServerClient`); bridge inspector (Diagnostics); `core_messages`, `core_notifications`, `diagnostics` and `core_external_apps` collections (M1 migration) | Repository checks by the base agent, 2026-12-02 | ☑ |
 | P4 | No subapp declares `deepLinks` today; Contacts reaches `/person/<id>` through `app.getContext()` and `app.navigate` | `subapps/*/app.json`; Refresh R1 phone fixes | ☑ (base agent) |
 | P5 | Inbound `superapp://` intent filter is reserved but not declared | `AndroidManifest.xml` comment | ☑ (base agent) |

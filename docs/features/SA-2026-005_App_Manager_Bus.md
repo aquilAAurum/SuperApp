@@ -2,12 +2,12 @@
 
 - **Feature ID:** SA-2026-005
 - **Doc ID:** D02 (PRD)   · **Producer:** Qz   · **Consumers:** Anansi (D03), Mara (D04 rows, done: T-66..T-75), Priya (§D delta), Jules, Russ (D09), Kumi Wai
-- **Version:** 0.1   · **Status:** Proposal, **awaiting Nick's approval**   · **Date:** 2026-12-03
+- **Version:** 0.2   · **Status:** Approved (Nick, 2026-12-03)   · **Date:** 2026-12-03
 - **Owner(s):** Qz (content), Nick (approval)
 - **T-Shirt Size:** L (two slices, one APK)
-- **Scope confirmation:** Nick confirmed this scope on 2026-12-02 by approving [Sprint P2-2 Plan](../sprints/phase-2/Sprint_P2-2_Plan.md) (§2 scope, §6 decisions D-1..D-4 approved as recommended) and [Sprint P2-1 Plan](../sprints/phase-2/Sprint_P2-1_Plan.md) (this PRD is its item S4). The PRD itself is not yet approved; §12 lists what Nick still has to decide.
+- **Scope confirmation:** Nick confirmed this scope on 2026-12-02 by approving [Sprint P2-2 Plan](../sprints/phase-2/Sprint_P2-2_Plan.md) (§2 scope, §6 decisions D-1..D-4 approved as recommended) and [Sprint P2-1 Plan](../sprints/phase-2/Sprint_P2-1_Plan.md) (this PRD is its item S4). Nick approved the PRD itself on 2026-12-03, with Q-1..Q-7 decided as recommended and ADR-009 accepted (§12).
 - **How this was written:** drafted by the planning agent acting as Qz and checked by the same agent against the repository at the head of branch `ccr-1e142e3a-vqu6f0`. No other persona has reviewed it. Mara's threat rows (T-66..T-75) were drafted and reviewed earlier (Sprint P2-2 Plan, Appendix D); Priya has not yet confirmed the §D delta.
-- **Depends on:** SA-2026-002 (bridge, router, lifecycle), SA-2026-003 (synced collections, ops route), SA-2026-004 (notifications, share, broker), SA-2026-008 (EatWell quick add sheet), SA-2026-007 (Contacts card route), ADR-009 (subapp updates by pull, **status still Proposed**), ADR-011 #2/#4, ADR-015 #4/#7, THREAT_MODEL §C.11.
+- **Depends on:** SA-2026-002 (bridge, router, lifecycle), SA-2026-003 (synced collections, ops route), SA-2026-004 (notifications, share, broker), SA-2026-008 (EatWell quick add sheet), SA-2026-007 (Contacts card route), ADR-009 (subapp updates by pull, Accepted: Nick, 2026-12-03), ADR-011 #2/#4, ADR-015 #4/#7, THREAT_MODEL §C.11.
 
 ## 1. Executive summary
 
@@ -74,16 +74,16 @@ Verified in the repository by the planning agent on 2026-12-03; listed so nobody
 | S1 | Quick add recognises calories and offers "Open in EatWell" | APK |
 | S2 | App manager page with manual rollback and persistent disable/enable | APK |
 | S2 | Notification inbox (`core_notifications`) with read state and 30-day purge | APK + server migration and hook |
-| S2 | Log export to `diagnostics`, sharing per Q-6, 30-day purge | APK + server hook |
+| S2 | Log export to `diagnostics`, shared as a text summary (Q-6), 30-day purge | APK + server hook |
 
 ### 3.2 Deferred and out of scope (logged)
 
 - **`bus.emit`, `bus.on`, `bus.off`, `bus.request`** stay `NOT_IMPLEMENTED` (D-1: deferred until a subapp or a second device needs one; Stride R5 is the first planned user and Stride is not scheduled). Manifests may keep declaring `events`; `validateManifest` still checks them.
 - **Cross-device relay** through `core_messages` and the spec's "server message reaches the phone in < 2 s" (D-2).
-- **`nav.back`** (`since: 'M5'`) stays `NOT_IMPLEMENTED` unless Nick chooses option (b) in Q-1.
+- **`nav.back`** (`since: 'M5'`) stays `NOT_IMPLEMENTED` (Q-1 (a)): after a cross-app open, Back closes the app and returns to the launcher (SA-U4).
 - External app tiles seeded from `core_external_apps` (backlog, Sprint P2-2 §2); per-app storage on the Health screen (backlog).
 - App manager install, uninstall and an "available apps" list. Updates already install automatically (ADR-009 #4); uninstall is not in the approved scope.
-- Server pushes (ntfy) in the inbox, unless Nick chooses so in Q-4.
+- The shell's own notifications (daily reach-out reminder) and server pushes (ntfy) in the inbox (Q-4 (a)); a Track S follow-up if Nick misses them.
 - Quick add for anything but calories (food search, meals by name, other days).
 
 ## 4. Requirements and acceptance criteria
@@ -115,16 +115,16 @@ Every criterion names the test that proves it; Russ maps them in D09. "E2E" mean
 | ID | Requirement | Acceptance criterion | Test |
 | :-- | :-- | :-- | :-- |
 | M5-20 | App manager lists every installed subapp | Settings → App manager shows, per app: name and id, state, running version and source (built-in or published), built-in version, rollback target, bundle size, required SDK range and whether this shell meets it, last error, versions never offered again; values match `SubappUpdater.summary()` and the lifecycle status | E2E `updates.spec.ts`; axe |
-| M5-21 | One-tap manual rollback | With built-in 1.0.0, published 1.1.0 then 1.2.0 installed, "Roll back to 1.1.0" makes 1.1.0 the running version; a running copy is closed first with a toast; the next open runs 1.1.0; the log has `bundles.rolled_back` with `reason: 'manual'`; whether 1.2.0 is offered again follows Q-2 | Unit `updates.test.ts`; E2E `updates.spec.ts` |
-| M5-22 | Rollback only to a trustworthy version (T-74) | The button is absent when there is no rollback target; before activating, the shell checks that the server still lists the target version with the stored SHA-256, and refuses with a reason otherwise (offline behaviour per Q-3) | Unit `updates.test.ts` rollback cases |
+| M5-21 | One-tap manual rollback | With built-in 1.0.0, published 1.1.0 then 1.2.0 installed, "Roll back to 1.1.0" makes 1.1.0 the running version; a running copy is closed first with a toast; the next open runs 1.1.0; the log has `bundles.rolled_back` with `reason: 'manual'`; 1.2.0 is added to the versions never offered again, as after a crash (Q-2 (a)), and a newer version still installs | Unit `updates.test.ts`; E2E `updates.spec.ts` |
+| M5-22 | Rollback only to a trustworthy version (T-74) | The button is absent when there is no rollback target; before activating, the shell checks that the server still lists the target version with the stored SHA-256, and refuses with a reason otherwise; while the server is unreachable the rollback is refused with "Needs your server" (Q-3 (a)) | Unit `updates.test.ts` rollback cases |
 | M5-23 | Disable and enable one app | Disabling hides the app from the launcher and Apps, ends a running session and makes links to it `UNAVAILABLE`; the choice **persists across restarts** (local preference, like safe mode); enabling restores it; safe mode still overrides both | Unit `lifecycle.test.ts`; E2E |
-| M5-24 | Each `notify.post` writes an inbox row | An accepted `notify.post` writes one `core_notifications` row through the ops route (§5.4); a repost with the same `id` updates that row and marks it unread; a refused post (`RATE_LIMITED`, `INVALID_PARAMS`, `UNAVAILABLE`) writes nothing; `notify.cancel` removes the row | Unit `notify/handlers.test.ts` |
+| M5-24 | Each `notify.post` writes an inbox row | Only subapp `notify.post` calls write rows (Q-4 (a)); the shell's own notifications and server pushes do not. An accepted `notify.post` writes one `core_notifications` row through the ops route (§5.4); a repost with the same `id` updates that row and marks it unread; a refused post (`RATE_LIMITED`, `INVALID_PARAMS`, `UNAVAILABLE`) writes nothing; `notify.cancel` removes the row | Unit `notify/handlers.test.ts` |
 | M5-25 | Inbox screen | Lists rows whose delivery time has passed, newest first, with app name, title, body, time and unread mark; tapping a row marks it read and opens its deep link through the parser (`openedBy: 'shell'`); tapping the Android notification also marks its row read; "Mark all read" works; it works offline from the mirror | E2E `inbox.spec.ts`; axe |
-| M5-26 | Inbox retention | Rows are removed 30 days after posting (Q-5 may change the anchor) | Server integration; unit purge |
+| M5-26 | Inbox retention | Rows are removed 30 days after posting, read or not (Q-5 (a)) | Server integration; unit purge |
 | M5-27 | Owner-only | Another user cannot list or read `core_notifications` or `diagnostics` rows | Server integration "core_notifications owner-only" (T-72) |
 | M5-28 | Log export | Diagnostics → "Export logs" shows what will be included, then uploads **one** `diagnostics` record (`device`, zip `file`, `summary`); offline, the button is disabled with "Needs your server" | E2E `diagnostics.spec.ts`; server integration |
 | M5-29 | Export redaction (T-73) | A bundle built from logs seeded with a session token, a password field, a full server URL, an email address, an E.164 number and a health value contains none of them; fields outside the allow-list (§5.5) are dropped | Unit `export.test.ts` |
-| M5-30 | Share the export | After upload, "Share" opens the Android share sheet with the content chosen in Q-6; no token or full URL is shared | Unit; D10 on the Pixel |
+| M5-30 | Share the export | After upload, "Share" opens the Android share sheet with a text summary (record id, versions, counts and the last redacted errors) through the existing share (title/text/url) (Q-6 (a)); the zip itself is not shared; no token or full URL is shared | Unit; D10 on the Pixel |
 | M5-31 | Diagnostics retention | `diagnostics` rows are removed 30 days after creation (THREAT_MODEL §D, planned) | Server integration; unit purge |
 
 ### 4.3 Bus (deferred, guard only)
@@ -137,7 +137,7 @@ Every criterion names the test that proves it; Russ maps them in D09. "E2E" mean
 
 ### 5.1 Manifest `deepLinks` (contract change, API 1.6)
 
-- Pattern: a path as today (`/`-separated literal or `:name` segments, `[A-Za-z0-9_-]`), optionally followed by `?` and 1–10 query names joined by `&`. Names are `[a-z][a-z0-9_]{0,31}`, unique within the pattern. Proposed check:
+- Pattern: a path as today (`/`-separated literal or `:name` segments, `[A-Za-z0-9_-]`), optionally followed by `?` and 1–10 query names joined by `&`. Names are `[a-z][a-z0-9_]{0,31}`, unique within the pattern. Check:
   `^\/[A-Za-z0-9/:_-]*(\?[a-z][a-z0-9_]{0,31}(&[a-z][a-z0-9_]{0,31}){0,9})?$` plus a uniqueness check.
 - Declared query names are optional at call time; undeclared names are refused.
 - New declarations:
@@ -165,7 +165,7 @@ Every criterion names the test that proves it; Russ maps them in D09. "E2E" mean
 
 1. Form: `superapp://<appId>[/<path>][?<query>]`, at most 512 characters; `<appId>` as `ids.ts`; a fragment is refused.
 2. `shell` links go to the fixed shell list only (M5-08). Other app ids must be installed; disabled or safe mode → `UNAVAILABLE`.
-3. The root (`superapp://<app>` or `superapp://<app>/`) opens the app's home with no parameters and needs no declaration (Q-7).
+3. The root (`superapp://<app>` or `superapp://<app>/`) opens the app's home with no parameters and needs no declaration (Q-7 (a)).
 4. Otherwise the path must match one declared pattern segment by segment (same count; literal equal; `:param` = `[A-Za-z0-9_-]{1,64}`); a trailing slash is ignored.
 5. Query values are percent-decoded once, ≤ 200 characters, ≤ 10 parameters, no control characters, no duplicate names, names declared in the matched pattern. Values reach the app as strings and are rendered as text (existing lint).
 6. Log line `nav.opened` or `nav.refused`: caller, target, matched pattern, code. Never parameter values or the raw link.
@@ -188,7 +188,7 @@ Existing synced collection (M1): `appId` (≤ 32), `title` (≤ 120), `body` (�
 | **`channel`** (new, text ≤ 16) | `alerts`, `nudges`, `briefs` or `status` |
 
 - **Migration:** additive `server/pb_migrations/<ts>_core_notifications_inbox.js` adds `at` and `channel`; no schema version bump (additive), no backfill (no rows exist).
-- **Retention:** server cron removes rows 30 days after posting (Q-5); soft-deleted rows follow ADR-005's 14-day purge if sooner.
+- **Retention:** server cron removes rows 30 days after posting, read or not (Q-5 (a)); soft-deleted rows follow ADR-005's 14-day purge if sooner.
 - **Data inventory:** THREAT_MODEL §D already lists the planned delta; Priya confirms before `3_BUILD`.
 
 ### 5.5 Log export (`diagnostics`)
@@ -259,7 +259,7 @@ Where the inbox is entered from (Today header, Settings or both) is for Anansi's
 - Every control is a real `<button>` or link with a visible focus state; touch targets ≥ 48 px; no hover-only UI.
 - Focus order. App manager: Back → Check for updates → each app row (top to bottom). App detail: Back → Roll back → Disable/Enable. Inbox: Back → Mark all read → rows (newest first). Export: Back → Upload → Share. Quick add: input → chips → Open in EatWell → Add item.
 - When a sheet or page opens, focus moves to its heading; when it closes, focus returns to the control that opened it.
-- Android Back closes the topmost surface (SA-U4). After a cross-app open, Back follows Q-1.
+- Android Back closes the topmost surface (SA-U4). After a cross-app open, Back closes the target app and returns to the launcher, as today (Q-1 (a)); there is no back stack.
 - Rollback and disable are one tap each, then a toast in the `aria-live` region (SA-U2); no `confirm()`.
 
 ## 8. Non-functional requirements
@@ -290,7 +290,7 @@ Where the inbox is entered from (Today header, Settings or both) is for Anansi's
 - **One parser.** Today, notifications, the calendar sheet and the future `nav.open` each built routes their own way; one module makes T-67 testable in one place (B-1 in Sprint P2-2 Appendix D).
 - **Manual rollback reuses `SubappUpdater.rollback()`**, so manual and automatic rollbacks share one tested path. T-74 asks for SHA-256 re-verification: the shell keeps the entry HTML, not the zip, so the check this PRD specifies is "the server still lists this version with the stored SHA-256" (M5-22). Jules and Mara to confirm that this meets T-74.
 - **Spec deviations (recorded, not hidden):** M5 exit criteria "a bus event from app A reaches app B" and "a message written on the server arrives within 2 s" are deferred (D-1, D-2; M5 closes in parts, D-3). "A broken update auto-rolls back" is already met (§2). "Log export lands in `diagnostics`" is M5-28. Spec App manager "install … uninstall" and "manifest" display are not in the approved scope.
-- **ADR-009 is still `Proposed`**, although its pull path has run on the phone since 2026-11-28 and the App manager builds on it (Q-8).
+- **ADR-009 is Accepted** (Nick, 2026-12-03, Q-8); its pull path has run on the phone since 2026-11-28 and the App manager builds on it.
 
 ## 11. RAID log
 
@@ -301,23 +301,25 @@ Where the inbox is entered from (Today header, Settings or both) is for Anansi's
 | Risk | Redaction by pattern can miss a format; the allow-list is the main control | Mara (T-73) |
 | Assumption | `@capacitor/app` `appUrlOpen` delivers links on cold start and while running with the `singleTask` activity | Jules (spike before build) |
 | Assumption | The ops route accepts shell writes to `core_notifications` (field-based check) | Jules (integration test) |
-| Issue | ADR-009 status `Proposed` | Nick (Q-8) |
 | Dependency | Sprint P2-1 done (v0.1.0, M4 D10 PASS); D03 for App manager, inbox and EatWell prefill; Priya's §D confirmation | Janus |
 | Decision | D-1..D-4 approved by Nick 2026-12-02 (Sprint P2-2 Plan §6) | Nick |
+| **Decided (Nick, 2026-12-03)** | Q-1..Q-7 as recommended (§12); ADR-009 accepted (Q-8); PRD approved (Q-9) | Nick |
 
-## 12. Open questions for Nick
+## 12. Decisions (Nick, 2026-12-03)
 
-| # | Question | Options | Qz recommendation | Cost of the other option |
-| :-- | :-- | :-- | :-- | :-- |
-| Q-1 | After one app opens another, where does Android Back go? | (a) Close the app and return to the launcher, as today (SA-U4); `nav.back` stays unimplemented. (b) Return to the app that opened it; implement `nav.back` | **(a)** for P2-2. The two real flows start from Today (the launcher) or from another Android app | (b): a back stack in the shell, `nav.back`, more lifecycle tests, and SA-U4 changes |
-| Q-2 | Should a version you roll back by hand be treated like a crashed one and never offered again? | (a) Yes, as ADR-009 #5 (a newer version still installs). (b) No, it is offered again at the next check. (c) (a) plus an "Allow again" button | **(a)**; reuses the tested rollback path | (b): the next check (≤ 6 h) reinstalls it; (c): one more control and state to test |
-| Q-3 | Manual rollback while the server is unreachable? | (a) Refuse: T-74 allows only versions the server still lists. (b) Allow, to the locally kept version, and amend T-74 | **(a)**; keep the accepted control | (b): a T-74 amendment and a second review |
-| Q-4 | Which notifications go into the inbox? | (a) Subapp `notify.post` only (approved scope). (b) Also the shell's own (daily reach-out reminder). (c) Also server pushes over ntfy (Weather warnings, the 7 pm brief), written by the server | **(a)** now; (b) and (c) as a Track S follow-up if you miss them | (b): small; (c): a server hook writes rows and de-duplicates with the phone |
-| Q-5 | When do inbox items expire? | (a) 30 days after posting, read or not (THREAT_MODEL §D wording). (b) Unread items stay until read; cleared items 30 days after clearing (Sprint P2-2 §2 wording) | **(a)**: simplest, one purge rule | (b): unread rows can grow without limit; two rules to test |
-| Q-6 | What does "Share" send after a log export? | (a) A text summary (record id, versions, counts and the last redacted errors) through the existing share (title/text/url). (b) The zip file itself through the share sheet | **(a)**: no new plugin; the full zip is in `diagnostics` on your server | (b): a file-writing capability in the broker (likely `@capacitor/filesystem`, a new dependency) and a file share path |
-| Q-7 | May a link to an app's home (`superapp://weather`, `superapp://eatwell/`) open without the app declaring it? | (a) Yes, the root needs no declaration. (b) No, every path must be declared | **(a)**: server pushes and agenda projections already send root links; the root carries no parameters | (b): every subapp must declare `/` and be republished, or those pushes stop working |
-| Q-8 | Accept ADR-009 (still `Proposed`), since manual rollback builds on it? | Accept now; or keep Proposed | **Accept** | None |
-| Q-9 | Approve this PRD (SA-2026-005 v0.1) for Sprint P2-2? | Approve; approve with changes; defer | **Approve** once Q-1..Q-8 are answered | Deferring holds Sprint P2-2 (its gate P2) |
+Nick approved every Qz recommendation on 2026-12-03. The options are kept for the record.
+
+| # | Question | Options | Qz recommendation | Cost of the other option | Decision |
+| :-- | :-- | :-- | :-- | :-- | :-- |
+| Q-1 | After one app opens another, where does Android Back go? | (a) Close the app and return to the launcher, as today (SA-U4); `nav.back` stays unimplemented. (b) Return to the app that opened it; implement `nav.back` | **(a)** for P2-2. The two real flows start from Today (the launcher) or from another Android app | (b): a back stack in the shell, `nav.back`, more lifecycle tests, and SA-U4 changes | **Decided (Nick, 2026-12-03): (a).** Back closes the app and returns to the launcher; `nav.back` stays `NOT_IMPLEMENTED` |
+| Q-2 | Should a version you roll back by hand be treated like a crashed one and never offered again? | (a) Yes, as ADR-009 #5 (a newer version still installs). (b) No, it is offered again at the next check. (c) (a) plus an "Allow again" button | **(a)**; reuses the tested rollback path | (b): the next check (≤ 6 h) reinstalls it; (c): one more control and state to test | **Decided (Nick, 2026-12-03): (a).** A version rolled back by hand is never offered again; a newer version still installs |
+| Q-3 | Manual rollback while the server is unreachable? | (a) Refuse: T-74 allows only versions the server still lists. (b) Allow, to the locally kept version, and amend T-74 | **(a)**; keep the accepted control | (b): a T-74 amendment and a second review | **Decided (Nick, 2026-12-03): (a).** Refused while the server is unreachable; T-74 unchanged |
+| Q-4 | Which notifications go into the inbox? | (a) Subapp `notify.post` only (approved scope). (b) Also the shell's own (daily reach-out reminder). (c) Also server pushes over ntfy (Weather warnings, the 7 pm brief), written by the server | **(a)** now; (b) and (c) as a Track S follow-up if you miss them | (b): small; (c): a server hook writes rows and de-duplicates with the phone | **Decided (Nick, 2026-12-03): (a).** Subapp `notify.post` only; (b) and (c) a Track S follow-up if missed |
+| Q-5 | When do inbox items expire? | (a) 30 days after posting, read or not (THREAT_MODEL §D wording). (b) Unread items stay until read; cleared items 30 days after clearing (Sprint P2-2 §2 wording) | **(a)**: simplest, one purge rule | (b): unread rows can grow without limit; two rules to test | **Decided (Nick, 2026-12-03): (a).** 30 days after posting, read or not |
+| Q-6 | What does "Share" send after a log export? | (a) A text summary (record id, versions, counts and the last redacted errors) through the existing share (title/text/url). (b) The zip file itself through the share sheet | **(a)**: no new plugin; the full zip is in `diagnostics` on your server | (b): a file-writing capability in the broker (likely `@capacitor/filesystem`, a new dependency) and a file share path | **Decided (Nick, 2026-12-03): (a).** A text summary through the existing share; no new plugin |
+| Q-7 | May a link to an app's home (`superapp://weather`, `superapp://eatwell/`) open without the app declaring it? | (a) Yes, the root needs no declaration. (b) No, every path must be declared | **(a)**: server pushes and agenda projections already send root links; the root carries no parameters | (b): every subapp must declare `/` and be republished, or those pushes stop working | **Decided (Nick, 2026-12-03): (a).** The root needs no declaration |
+| Q-8 | Accept ADR-009 (then `Proposed`), since manual rollback builds on it? | Accept now; or keep Proposed | **Accept** | None | **Decided (Nick, 2026-12-03): accepted.** ADR-009 status Accepted |
+| Q-9 | Approve this PRD (SA-2026-005 v0.1) for Sprint P2-2? | Approve; approve with changes; defer | **Approve** once Q-1..Q-8 are answered | Deferring holds Sprint P2-2 (its gate P2) | **Decided (Nick, 2026-12-03): approved.** SA-2026-005 v0.2 approved for Sprint P2-2 |
 
 ## 13. Release and operations
 
@@ -329,7 +331,7 @@ Where the inbox is entered from (Today header, Settings or both) is for Anansi's
 
 ## 14. Governance
 
-Sign-off: Qz (content), Anansi (D03), Mara (T-66..T-75, accepted for `2.5`; independent review at `5_REVIEW`), Priya (§D delta), Russ (D09), Nick (approval).
+Sign-off: Qz (content), Anansi (D03), Mara (T-66..T-75, accepted for `2.5`; independent review at `5_REVIEW`), Priya (§D delta), Russ (D09), Nick (approval: given 2026-12-03, §12).
 
 ## Gate Self-Check (Qz 4.1.0)
 
@@ -345,3 +347,4 @@ Sign-off: Qz (content), Anansi (D03), Mara (T-66..T-75, accepted for `2.5`; inde
 ## Appendix: Change log
 
 - 0.1 (2026-12-03): first draft for Nick's approval, scoped by Sprint P2-2 Plan §2 and D-1..D-4.
+- 0.2 (2026-12-03): approved by Nick; Q-1..Q-7 decided as recommended (all option (a)), ADR-009 accepted (Q-8), PRD approved (Q-9); body updated to the decisions (§3.2, §4, §5, §7, §10, §11, §12).
