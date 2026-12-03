@@ -15,7 +15,7 @@ Still to come this sprint: D07, D08 (S1, S2), D10 (P2-2 rows run on the Pixel af
 
 ### Open items from the S1 and S2 build (Jules, 2026-12-03)
 
-S1 and S2 are built and merged on the local integration branch `p2-2-integration` (not pushed, no PR). These stay open; none is claimed as done.
+S1 and S2 are built and merged on the integration branch `p2-2-integration`, pushed to `ccr-c5552c86-lcrp33` (PR #57) on Nick's instruction of 2026-12-03. These stay open unless marked closed; none is claimed as done until CI is green on the PR head.
 
 | ID | Item | Where | Closes when |
 | :-- | :-- | :-- | :-- |
@@ -25,6 +25,6 @@ S1 and S2 are built and merged on the local integration branch `p2-2-integration
 | R-1 | **National phone numbers are found by a heuristic.** `nationalPhone()` treats seven to fifteen digits with separators as a phone unless it reads as a date, time or version; a number with no separators (for example `5551234567`) passes unredacted, and an unusual format can be missed or over-redacted | `apps/shell/src/diagnostics/export.ts` (T-73, M5-29) | Mara/Priya accept the heuristic at `5_REVIEW`, or more formats are added with tests |
 | N-1 | **Repost after purge is untested.** A `notify.post` reusing an id whose inbox row the server purged after 30 days should write a fresh unread row; no unit, E2E or integration case covers it | `apps/shell/src/notify/handlers.test.ts`, `server/tests/integration/server.test.ts` | A test is added |
 | N-2 | **The reach-out reminder writing no inbox row is not automated** (Q-4 (a), D09 M5-24 note). E2E covers the shell's test notification only | `e2e/inbox.spec.ts` | A test is added, or the Pixel P2-2-5 row checks it by hand |
-| K-1 | App manager, Inbox and Export logs have focus-on-open and focus-return E2E checks but not the planned `Tab`-order traversal tests (D09 §D.6) | `updates.spec.ts`, `inbox.spec.ts`, `diagnostics.spec.ts` | Tests are added, or P2-2-8 on the Pixel |
+| K-1 | ~~App manager, Inbox and Export logs have focus-on-open and focus-return E2E checks but not the planned `Tab`-order traversal tests (D09 §D.6)~~ **Closed 2026-12-03 (Russ/Jules, Nick's instruction):** keyboard-only (`Tab`, `Shift+Tab`, `Enter`) E2E tests added: `updates.spec.ts` "keyboard order: Settings → App manager, App manager and detail; focus returns to the row", `inbox.spec.ts` "keyboard order and focus return", `diagnostics.spec.ts` "keyboard order: Upload → Share; focus moves to Share after upload and returns to Export logs". The inbox test found that **Mark all read** pressed before the mirror read finished said "Nothing unread."; fixed in `Inbox.svelte` (it waits for the read; `aria-disabled` only once loaded). `Escape` is not wired on these screens (Back is the on-screen button and Android Back), so it is not tested; the Pixel P2-2-8 row still covers the phone | `updates.spec.ts`, `inbox.spec.ts`, `diagnostics.spec.ts` | Closed (local run); CI on the PR #57 head confirms |
 
 All files here were prepared by Claude acting as the named personas and are awaiting Nick's review.

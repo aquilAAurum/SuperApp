@@ -56,6 +56,8 @@
   }
 
   async function markAll() {
+    // A keyboard or D-pad press can land before the mirror read finishes (K-1 Tab-order test).
+    if (!loaded) await load();
     if (unread === 0) return showToast('Nothing unread.');
     const n = await shell.inbox.markAllRead();
     await shell.refreshInbox();
@@ -66,7 +68,7 @@
 <header class="bar">
   <button type="button" onclick={onBack} aria-label="Back">←</button>
   <h1 tabindex="-1" bind:this={heading}>Inbox</h1>
-  <button type="button" class="mark" onclick={markAll} aria-disabled={unread === 0 ? 'true' : undefined}>Mark all read</button>
+  <button type="button" class="mark" onclick={markAll} aria-disabled={loaded && unread === 0 ? 'true' : undefined}>Mark all read</button>
 </header>
 
 <section class="section" aria-label="Notifications">

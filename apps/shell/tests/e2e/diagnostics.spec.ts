@@ -83,4 +83,31 @@ test.describe('log export (M5-28)', () => {
     expect(server.requests.filter((r) => r.includes('/api/collections/diagnostics/'))).toHaveLength(0);
     await expect(page.getByTestId('export-share')).toHaveCount(0);
   });
+
+  test('keyboard order: Upload → Share; focus moves to Share after upload and returns to Export logs (D09 §D.6, D03 §C.2)', async ({ page, server }) => {
+    void server;
+    await signIn(page);
+    await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    await page.getByRole('button', { name: 'Diagnostics' }).click();
+    await page.locator('[data-nav="exportlogs"]').focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('heading', { level: 1, name: 'Export logs' })).toBeFocused();
+    // Back → Upload to my server (Share summary only after an upload).
+    await page.keyboard.press('Shift+Tab');
+    await expect(page.getByRole('button', { name: 'Back to Diagnostics' })).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(page.getByTestId('export-upload')).toBeFocused();
+    await expect(page.getByTestId('export-share')).toHaveCount(0);
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('export-share')).toBeFocused();
+    await page.keyboard.press('Shift+Tab');
+    await expect(page.getByTestId('export-upload')).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(page.getByTestId('export-share')).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect.poll(() => page.evaluate(() => (window as unknown as { __shared: unknown[] }).__shared.length)).toBe(1);
+    await page.getByRole('button', { name: 'Back to Diagnostics' }).focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('[data-nav="exportlogs"]')).toBeFocused();
+  });
 });

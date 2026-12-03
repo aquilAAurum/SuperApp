@@ -126,4 +126,51 @@ test.describe('notification inbox (M5-25)', () => {
     await expect(page.getByRole('button', { name: 'Mark all read' })).toHaveAttribute('aria-disabled', 'true');
     await expectNoAxeViolations(page);
   });
+
+  test('keyboard order and focus return (D09 §D.6, D03 §C.2)', async ({ page, server }) => {
+    const now = Date.now();
+    seed(server, 'inboxrow0000041', { appId: 'hello', title: 'Hello: Yesterday', at: new Date(now - 26 * HOUR) });
+    seed(server, 'inboxrow0000042', { appId: 'eatwell', title: 'EatWell: Newest', at: new Date(now - 1 * HOUR) });
+    seed(server, 'inboxrow0000043', { appId: 'hello', title: 'Hello: Read', at: new Date(now - 2 * HOUR), readAt: new Date(now - HOUR).toISOString() });
+    await signIn(page);
+
+    // From the Today header button (shown while something is unread).
+    const todayBtn = page.getByTestId('today-inbox');
+    await expect(todayBtn).toHaveAccessibleName('Inbox, 2 unread');
+    await todayBtn.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('heading', { level: 1, name: 'Inbox' })).toBeFocused();
+    await expect(page.getByTestId('inbox-item')).toHaveCount(3); // rows read from the mirror before traversing
+    // Back → Mark all read → rows newest first; day headings are not focusable.
+    await page.keyboard.press('Shift+Tab');
+    await expect(page.getByRole('button', { name: 'Back', exact: true })).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(page.getByRole('button', { name: 'Mark all read' })).toBeFocused();
+    const expected = [/^Unread\. EatWell, \d{2}:\d{2}\. EatWell: Newest\.?$/, /^Hello, \d{2}:\d{2}\. Hello: Read\.?$/, /^Unread\. Hello, \d{2}:\d{2}\. Hello: Yesterday\.?$/];
+    for (const name of expected) {
+      await page.keyboard.press('Tab');
+      await expect(page.locator(':focus')).toHaveAttribute('data-testid', 'inbox-item');
+      await expect(page.locator(':focus')).toHaveAccessibleName(name);
+    }
+    for (let i = 0; i < 4; i++) await page.keyboard.press('Shift+Tab');
+    await expect(page.getByRole('button', { name: 'Back', exact: true })).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(todayBtn).toBeFocused(); // focus returns to the opener
+
+    // From Settings → System → Inbox: Mark all read keeps focus (now aria-disabled); Back returns to the row.
+    await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    await page.getByTestId('settings-inbox').focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('heading', { level: 1, name: 'Inbox' })).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(page.getByRole('button', { name: 'Mark all read' })).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(page.getByText('Marked 2 as read.')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Mark all read' })).toBeFocused();
+    await expect(page.getByRole('button', { name: 'Mark all read' })).toHaveAttribute('aria-disabled', 'true');
+    await page.keyboard.press('Shift+Tab');
+    await expect(page.getByRole('button', { name: 'Back', exact: true })).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('settings-inbox')).toBeFocused();
+  });
 });

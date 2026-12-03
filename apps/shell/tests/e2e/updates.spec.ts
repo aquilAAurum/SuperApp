@@ -248,4 +248,51 @@ test.describe('App manager (SA-2026-005 S2)', () => {
     await page.getByRole('button', { name: 'Apps', exact: true }).click();
     await expect(page.getByTestId('tile-contacts')).toBeVisible();
   });
+
+  test('keyboard order: Settings → App manager, App manager and detail; focus returns to the row (D09 §D.6, D03 §C.2)', async ({ page }) => {
+    await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    // Settings → System rows: … Sync centre → Inbox → App manager → Permissions → Diagnostics …
+    await page.locator('[data-nav="sync"]').focus();
+    for (const nav of ['inbox', 'appmanager', 'permissions', 'diagnostics']) {
+      await page.keyboard.press('Tab');
+      await expect(page.locator(`[data-nav="${nav}"]`)).toBeFocused();
+    }
+    for (let i = 0; i < 2; i++) await page.keyboard.press('Shift+Tab');
+    await expect(page.getByRole('button', { name: /^App manager/ })).toBeFocused();
+    await page.keyboard.press('Enter');
+
+    // App manager: focus on the heading; Back → Check for updates → each app row → bridge test app rows.
+    await expect(page.getByRole('heading', { level: 1, name: 'App manager' })).toBeFocused();
+    await page.keyboard.press('Shift+Tab');
+    await expect(page.getByRole('button', { name: 'Back to Settings' })).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(page.getByRole('button', { name: 'Check for updates' })).toBeFocused();
+    const rows = page.locator('[data-manager-app]');
+    const ids = await rows.evaluateAll((els) => els.map((e) => (e as HTMLElement).dataset.managerApp!));
+    expect(ids.at(-1)).toBe('hello'); // bridge test apps come last (ADR-012 #6)
+    const main = await page.getByTestId('settings-subapps').locator('ul').first().locator('[data-manager-app] .nl').evaluateAll((els) => els.map((e) => e.firstChild!.textContent!.trim()));
+    expect(main).toEqual([...main].sort((a, b) => a.localeCompare(b))); // alphabetical, as the launcher
+    for (const id of ids) {
+      await page.keyboard.press('Tab');
+      await expect(page.locator(`[data-manager-app="${id}"]`)).toBeFocused();
+    }
+
+    // App detail: focus on the app's heading; Back → (Roll back, not shown for a built-in copy) → Turn off.
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('heading', { level: 1, name: 'Hello' })).toBeFocused();
+    await page.keyboard.press('Shift+Tab');
+    await expect(page.getByRole('button', { name: 'Back to App manager' })).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(page.getByTestId('toggle-app')).toBeFocused();
+    await expect(page.getByTestId('toggle-app')).toHaveText('Turn off');
+
+    // Back with the keyboard: focus returns to the app's row, then to the App manager row in Settings.
+    await page.keyboard.press('Shift+Tab');
+    await expect(page.getByRole('button', { name: 'Back to App manager' })).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('[data-manager-app="hello"]')).toBeFocused();
+    await page.getByRole('button', { name: 'Back to Settings' }).focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('[data-nav="appmanager"]')).toBeFocused();
+  });
 });
