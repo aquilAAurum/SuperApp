@@ -296,7 +296,13 @@ export class Shell {
   }
 
   /** Start-up timing (R3 S2, I-9): ms since the page started, shown in Diagnostics and logged. */
-  readonly bootTiming: Writable<{ snapshotMs: number | null; readyMs: number | null; paintedMs: number | null; phases: Record<string, number> }> = writable({ snapshotMs: null, readyMs: null, paintedMs: null, phases: {} });
+  readonly bootTiming: Writable<{ snapshotMs: number | null; readyMs: number | null; paintedMs: number | null; writeMs: number | null; phases: Record<string, number> }> = writable({
+    snapshotMs: null,
+    readyMs: null,
+    paintedMs: null,
+    writeMs: null,
+    phases: {},
+  });
   /** True once signed in with the server configured and sync started (boot or first sign-in). Today waits for it to go live. */
   readonly live: Writable<boolean> = writable(false);
 
@@ -311,6 +317,14 @@ export class Shell {
     } catch {
       return false;
     }
+  }
+
+  /**
+   * Local-write frame time (spec §6.1, P2-1 measure): from the owner's tap on Done to the first frame
+   * after the write is in the local database. Budget: one frame (~16 ms). Shown in Diagnostics.
+   */
+  markWriteFrame(startedAt: number): void {
+    requestAnimationFrame(() => this.bootTiming.update((t) => ({ ...t, writeMs: Math.round(performance.now() - startedAt) })));
   }
 
   /** The first frame of Today (snapshot or live), for the timing in Diagnostics. */

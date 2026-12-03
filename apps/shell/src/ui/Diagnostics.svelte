@@ -54,6 +54,7 @@
     <dt>WebView</dt><dd class="wrap">{webView}</dd>
     <dt>Live sessions</dt><dd data-testid="diag-sessions">{sessions}</dd>
     <dt>Last start</dt><dd data-testid="diag-boot">Today shown at {$boot.paintedMs ?? '–'} ms{$boot.snapshotMs !== null ? ' (from snapshot)' : ''}; ready at {$boot.readyMs ?? '–'} ms</dd>
+    <dt>Last write</dt><dd data-testid="diag-write">{$boot.writeMs === null ? 'Mark a task done on Today to measure' : `Done shown ${$boot.writeMs} ms after the tap (budget: one frame)`}</dd>
   </dl>
 </section>
 
