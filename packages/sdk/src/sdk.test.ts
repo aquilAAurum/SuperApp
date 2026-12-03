@@ -178,3 +178,39 @@ describe('files.upload size limit (SA-2026-004, P2-1)', () => {
     expect(t.sent).toHaveLength(0);
   });
 });
+
+// API 1.6 (SA-2026-005 S1, M5-03): nav.open and openedBy.
+describe('links (API 1.6)', () => {
+  it('nav.open sends the link and rejects with the shell error code', async () => {
+    const t = new FakeTransport();
+    const sa = connect({ appId: 'demo', transport: t, captureErrors: false });
+    const ok = sa.nav.open('superapp://eatwell/add?kcal=550');
+    await sa.ready;
+    await Promise.resolve();
+    expect(t.sent[0]).toMatchObject({ method: 'nav.open', params: { link: 'superapp://eatwell/add?kcal=550' } });
+    t.deliver({ v: 1, id: t.sent[0]!.id, kind: 'res', ok: true, result: {} });
+    await expect(ok).resolves.toBeUndefined();
+    const bad = sa.nav.open('superapp://nowhere/');
+    await Promise.resolve();
+    await Promise.resolve();
+    t.deliver({ v: 1, id: t.sent[1]!.id, kind: 'res', ok: false, error: { code: 'NOT_FOUND', message: 'No such app.', retryable: false } });
+    await expect(bad).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  });
+
+  it('onNavigate delivers route and openedBy', async () => {
+    const t = new FakeTransport();
+    const sa = connect({ appId: 'demo', transport: t, captureErrors: false });
+    await sa.ready;
+    const seen: unknown[] = [];
+    const off = sa.app.onNavigate((e) => seen.push(e));
+    t.deliver({ v: 1, kind: 'evt', topic: 'app.navigate', payload: { route: '/person/abc', openedBy: 'hello' }, ts: new Date().toISOString() });
+    off();
+    t.deliver({ v: 1, kind: 'evt', topic: 'app.navigate', payload: { route: '/x', openedBy: 'shell' }, ts: new Date().toISOString() });
+    expect(seen).toEqual([{ route: '/person/abc', openedBy: 'hello' }]);
+  });
+
+  it('the standalone mock accepts nav.open', async () => {
+    const sa = connect({ appId: 'demo', transport: new StandaloneTransport('demo'), captureErrors: false });
+    await expect(sa.nav.open('superapp://contacts/person/abc')).resolves.toBeUndefined();
+  });
+});
