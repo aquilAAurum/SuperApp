@@ -186,13 +186,17 @@
   }
 
   async function toggle(i: AgendaItem) {
+    const t0 = performance.now();
     await shell.today.toggleDone(i);
+    shell.markWriteFrame(t0);
   }
 
   /** Swipe right on an open task or reminder of your own: done, with Undo (spec §6.2). */
   async function resolveBySwipe(i: AgendaItem) {
     if (!checkable(i) || !isOpen(i)) return;
+    const t0 = performance.now();
     await shell.today.toggleDone(i);
+    shell.markWriteFrame(t0);
     showToast(`Done: ${i.title}`, 'info', 6000, { label: 'Undo', run: () => void shell.today.toggleDone({ ...i, status: 'done' }) });
   }
   const swipeOpts = (i: AgendaItem) => ({ enabled: checkable(i) && isOpen(i), onResolve: () => void resolveBySwipe(i), onArm: () => shell.tick() });

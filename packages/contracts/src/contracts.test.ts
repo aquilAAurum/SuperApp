@@ -12,7 +12,8 @@ import {
   type MethodName,
   type MethodSpec,
 } from './index.ts';
-import { compileParamValidators } from './schemas.ts';
+import { compileParamValidators, describeAjvError } from './schemas.ts';
+import { FILE_MAX_BASE64, FILE_MAX_BYTES, FILE_TOO_LARGE } from './files.ts';
 
 const goodManifest = {
   id: 'budget',
@@ -174,6 +175,21 @@ describe('methods', () => {
     expect(validators['files.pick']({ accept: ['image/*'], capture: 'environment' })).toBe(true);
     expect(validators['files.pick']({ accept: ['image/*'], capture: 'front' })).toBe(false);
     expect(isKnownScope('food.lookup')).toBe(true);
+  });
+
+  it('files.upload takes a whole 25 MiB file: 24 MB accepted, 26 MB refused with a clear error (SA-2026-004, P2-1)', () => {
+    /** Valid base64 (with padding) of a file of `bytes` bytes. */
+    const b64 = (bytes: number) => 'A'.repeat(4 * Math.floor(bytes / 3)) + ['', 'AA==', 'AAA='][bytes % 3];
+    const MB = 1024 * 1024;
+    expect(FILE_MAX_BYTES).toBe(26_214_400); // = core_files.file.maxSize on the server
+    expect(FILE_MAX_BASE64).toBe(34_952_536);
+    const upload = validators['files.upload'];
+    expect(upload({ name: 'a.bin', mime: 'application/octet-stream', dataBase64: b64(24 * MB) })).toBe(true);
+    expect(upload({ name: 'a.bin', mime: 'application/octet-stream', dataBase64: b64(FILE_MAX_BYTES) })).toBe(true);
+    expect(upload({ name: 'a.bin', mime: 'application/octet-stream', dataBase64: b64(26 * MB) })).toBe(false);
+    expect(describeAjvError(upload)).toBe(FILE_TOO_LARGE);
+    // One base64 quantum over the limit is refused too.
+    expect(upload({ name: 'a.bin', mime: 'application/octet-stream', dataBase64: 'A'.repeat(FILE_MAX_BASE64 + 4) })).toBe(false);
   });
 });
 

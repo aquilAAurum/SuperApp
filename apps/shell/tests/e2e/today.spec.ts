@@ -118,6 +118,10 @@ test.describe('Today home (SA-2026-009)', () => {
     const done = page.getByRole('checkbox', { name: 'Done: Pay rent' });
     await done.check();
     await expect(page.locator('li.item.done')).toContainText('Pay rent');
+    // P2-1: the local-write frame time is recorded for Diagnostics.
+    await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    await page.getByRole('button', { name: /Diagnostics/ }).click();
+    await expect(page.getByTestId('diag-write')).toHaveText(/^Done shown \d+ ms after the tap \(budget: one frame\)$/);
   });
 
   test('Today, Week and quick add meet WCAG 2.1 AA (axe-core)', async ({ page }) => {
@@ -201,4 +205,5 @@ test('Diagnostics shows how long the last start took (R3 S2)', async ({ page, se
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
   await page.getByRole('button', { name: /Diagnostics/ }).click();
   await expect(page.getByTestId('diag-boot')).toHaveText(/^Today shown at \d+ ms; ready at \d+ ms$/);
+  await expect(page.getByTestId('diag-write')).toHaveText('Mark a task done on Today to measure');
 });

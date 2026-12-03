@@ -2,7 +2,7 @@
  * Composition root. Wires logger → router → handshake → lifecycle and exposes Svelte-compatible
  * stores to the UI. No domain features live here (spec: the shell is a platform).
  */
-import { API_VERSION, type Capabilities, type Manifest, METHODS, type MethodName } from '@superapp/contracts';
+import { API_VERSION, FILE_TOO_LARGE, type Capabilities, type Manifest, METHODS, type MethodName } from '@superapp/contracts';
 import { log, type LogEntry } from './core/logger.ts';
 import { RingLog } from './core/observable.ts';
 import { BridgeRouter } from './bridge/router.ts';
@@ -15,7 +15,7 @@ import { notifyHandlers } from './notify/handlers.ts';
 import { filesHandlers, type FileRecord } from './files/handlers.ts';
 import { foodHandlers } from './food/handlers.ts';
 import { fileToBase64, pickWithInput } from './files/picker.ts';
-import { cleanShare, shareTargets, type SharedItem } from './files/rules.ts';
+import { cleanShare, MAX_FILE_BYTES, shareTargets, type SharedItem } from './files/rules.ts';
 import { isLauncherApp } from './host/deprecated.ts';
 import { DEFAULT_QUIET_HOURS, deliveryTime, nativeId, validQuietHours, type QuietHours } from './notify/policy.ts';
 import { DEFAULT_REACH, PREF_REACH, REACH_ID, reachNudge, reachPersonOf, validReach, type ReachSetting } from './notify/reach.ts';
@@ -31,6 +31,7 @@ import { BackRouting } from './host/back.ts';
 import { SubappUpdater, type CheckResult, type InstalledBundle } from './host/updates.ts';
 import { CapabilityBroker } from './native/CapabilityBroker.ts';
 import { ServerClient, type Reachability, type SignedInUser } from './server/ServerClient.ts';
+import { offlineDetail, probeReachability } from './core/reachability.ts';
 import { writable, type Writable } from './ui/store.ts';
 import type { Handler, PortLike } from './bridge/types.ts';
 import { SyncEngine } from './sync/engine.ts';
@@ -207,8 +208,16 @@ export class Shell {
       foodHandlers({ barcode: (c) => this.server.foodBarcode(c), search: (q) => this.server.foodSearch(q) }, log),
       filesHandlers(
         {
+          // A file over the limit is not read at all (it is reported by size and held back by the handler).
           pick: async (accept, multiple, capture) =>
-            Promise.all((await pickWithInput(accept, multiple, capture)).map(async (f) => ({ name: f.name, mime: f.type || 'application/octet-stream', size: f.size, dataBase64: await fileToBase64(f) }))),
+            Promise.all(
+              (await pickWithInput(accept, multiple, capture)).map(async (f) => ({
+                name: f.name,
+                mime: f.type || 'application/octet-stream',
+                size: f.size,
+                dataBase64: f.size > MAX_FILE_BYTES ? '' : await fileToBase64(f),
+              })),
+            ),
           upload: (appId, f) => this.server.uploadFile(appId, f),
           record: (id) => this.server.fileRecord(id),
           download: (rec) => this.server.downloadFile(rec as FileRecord & { file: string }),
@@ -216,6 +225,10 @@ export class Shell {
           share: (s) => this.broker.share(s),
         },
         log,
+        {
+          tooLarge: (appId, n) =>
+            showToast(`${n === 1 ? 'That file is' : `${n} files are`} too big for ${this.bundles.get(appId)?.manifest.name ?? appId}. ${FILE_TOO_LARGE}`, 'error', 8000),
+        },
       ),
     );
     // Browser builds have no Android notifications: show them as toasts so flows are testable.
@@ -283,7 +296,13 @@ export class Shell {
   }
 
   /** Start-up timing (R3 S2, I-9): ms since the page started, shown in Diagnostics and logged. */
-  readonly bootTiming: Writable<{ snapshotMs: number | null; readyMs: number | null; paintedMs: number | null; phases: Record<string, number> }> = writable({ snapshotMs: null, readyMs: null, paintedMs: null, phases: {} });
+  readonly bootTiming: Writable<{ snapshotMs: number | null; readyMs: number | null; paintedMs: number | null; writeMs: number | null; phases: Record<string, number> }> = writable({
+    snapshotMs: null,
+    readyMs: null,
+    paintedMs: null,
+    writeMs: null,
+    phases: {},
+  });
   /** True once signed in with the server configured and sync started (boot or first sign-in). Today waits for it to go live. */
   readonly live: Writable<boolean> = writable(false);
 
@@ -298,6 +317,14 @@ export class Shell {
     } catch {
       return false;
     }
+  }
+
+  /**
+   * Local-write frame time (spec §6.1, P2-1 measure): from the owner's tap on Done to the first frame
+   * after the write is in the local database. Budget: one frame (~16 ms). Shown in Diagnostics.
+   */
+  markWriteFrame(startedAt: number): void {
+    requestAnimationFrame(() => this.bootTiming.update((t) => ({ ...t, writeMs: Math.round(performance.now() - startedAt) })));
   }
 
   /** The first frame of Today (snapshot or live), for the timing in Diagnostics. */
@@ -559,11 +586,31 @@ export class Shell {
     this.state.update((s) => ({ ...s, user: null }));
   }
 
+  private reachGen = 0;
+
+  /**
+   * Reachability fast-fail (P2-1, SA-2026-010 §9.1): no network, or a tailnet server with Tailscale
+   * off, shows Offline without a probe; otherwise a short probe shows Offline in under a second, and
+   * a patient probe after a timeout corrects it if the link was only slow. Resolves with the final
+   * answer, so callers that act on it (resume catch-up, Log touch) do not give up on a slow link.
+   */
   async refreshReachability(): Promise<Reachability> {
-    const r = await this.server.health();
+    const gen = ++this.reachGen;
+    const { first, retry } = await probeReachability({
+      url: this.server.url,
+      network: () => this.broker.networkState(),
+      health: (ms) => this.server.health(ms),
+    });
+    if (gen === this.reachGen) this.applyReachability(first);
+    if (!retry) return first;
+    const r = await retry;
+    if (gen === this.reachGen) this.applyReachability(r);
+    return r;
+  }
+
+  private applyReachability(r: Reachability): void {
     this.state.update((s) => ({ ...s, reachability: r }));
     this.sync.setOnline(r.state === 'online');
-    return r;
   }
 
   async setSafeMode(on: boolean): Promise<void> {
@@ -894,5 +941,5 @@ function serverRef(b: InstalledBundle): BundleRef {
 export function syncStatus(r: Reachability): SyncStatus {
   if (r.state === 'online') return { label: 'Synced', detail: `Server reachable (${r.ms} ms)` };
   if (r.state === 'error') return { label: 'Error', detail: r.message };
-  return { label: 'Offline', detail: 'Server unreachable' };
+  return { label: 'Offline', detail: offlineDetail(r.reason) };
 }

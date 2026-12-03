@@ -10,6 +10,10 @@ export interface MockServer {
   ops: FakeOpsServer;
   /** Airplane mode: every request to the server fails at the network layer. */
   offline: boolean;
+  /** Mini PC off behind a working network (P2-1): requests get no answer until releaseHeld(). */
+  unreachable: boolean;
+  /** Fails every request held while `unreachable`. */
+  releaseHeld(): void;
   /** Delay before answering ops (the op is applied first, as a slow server would). */
   opsDelayMs: number;
   /** Files served at /api/files/<collection>/<id>/<name> (subapp bundles), only with a file token. */
@@ -56,7 +60,20 @@ export const DEMO_FOOD = {
 };
 
 export async function mockPocketBase(page: Page): Promise<MockServer> {
-  const state: MockServer = { devicesCreated: [], requests: [], ops: new FakeOpsServer(), offline: false, opsDelayMs: 0, files: new Map(), fileRecords: new Map(), touches: [], digest: [] };
+  const held: (() => void)[] = [];
+  const state: MockServer = {
+    devicesCreated: [],
+    requests: [],
+    ops: new FakeOpsServer(),
+    offline: false,
+    unreachable: false,
+    releaseHeld: () => held.splice(0).forEach((release) => release()),
+    opsDelayMs: 0,
+    files: new Map(),
+    fileRecords: new Map(),
+    touches: [],
+    digest: [],
+  };
   const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' };
   await page.route(`${SERVER}/**`, async (route) => {
     const req = route.request();
@@ -64,6 +81,10 @@ export async function mockPocketBase(page: Page): Promise<MockServer> {
     state.requests.push(`${req.method()} ${url.pathname}`);
     if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
     if (state.offline) return route.abort('internetdisconnected');
+    if (state.unreachable) {
+      await new Promise<void>((release) => held.push(release));
+      return route.abort('timedout').catch(() => undefined);
+    }
     const json = (status: number, body: unknown) => route.fulfill({ status, headers: { ...cors, 'content-type': 'application/json' }, body: JSON.stringify(body) }).catch(() => undefined);
     if (url.pathname === '/api/sa/ops' && req.method() === 'POST') {
       const res = state.ops.apply(req.postDataJSON());

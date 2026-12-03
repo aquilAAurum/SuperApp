@@ -18,6 +18,7 @@
   import ConsentSheet from './ui/ConsentSheet.svelte';
   import { showToast } from './ui/store.ts';
   import Glyph from './ui/Glyph.svelte';
+  import { isDarkTheme } from './core/theme.ts';
 
   const { shell }: { shell: Shell } = $props();
 
@@ -61,6 +62,12 @@
     const t = $shellState.theme;
     if (t === 'system') document.documentElement.removeAttribute('data-theme');
     else document.documentElement.dataset.theme = t;
+    // P2-1: light status-bar icons over the black bars of the dark theme, and the reverse.
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const applyBars = () => void shell.broker.setSystemBarsDark(isDarkTheme(t, mq.matches)).catch(() => undefined);
+    applyBars();
+    mq.addEventListener('change', applyBars);
+    return () => mq.removeEventListener('change', applyBars);
   });
 
   function goHome() {

@@ -2,7 +2,7 @@
 
 Thin adapter for AI coding agents of any vendor. It points to sources of truth and copies none of them.
 
-**Governance:** this repo is an app built under **Core v4** from [`aquilAAurum/reimagined-bassoon`](https://github.com/aquilAAurum/reimagined-bassoon), pinned at commit `85cb6b4` (see [ADR-001](docs/adr/ADR-001_Adopt_Core_v4.md)). Core documents live there, not here.
+**Governance:** this repo is an app built under **Core v4** from [`aquilAAurum/reimagined-bassoon`](https://github.com/aquilAAurum/reimagined-bassoon), pinned at commit `a1e54e3` (see [ADR-001](docs/adr/ADR-001_Adopt_Core_v4.md)). Core documents live there, not here.
 
 1. **Identify your persona.** Read `core/personas/<you>.md` in reimagined-bassoon. Its `gate_contract` lists your outputs and how each one is verified. Don't act outside your persona.
 2. **Load the Project Profile:** [`project-profile.md`](project-profile.md). It holds every product-specific value (brand, input model, platform, data, environments, hardening status).

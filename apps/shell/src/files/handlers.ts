@@ -2,7 +2,7 @@
  * files.* and nav.share handlers (SA-2026-004 S4, D4, T-49). An app only ever reaches files it
  * uploaded itself; sizes are capped at 25 MB; logs carry counts and sizes, never names or content.
  */
-import type { MethodName } from '@superapp/contracts';
+import { FILE_TOO_LARGE, type MethodName } from '@superapp/contracts';
 import type { Logger } from '../core/logger.ts';
 import { ShellError, type Handler } from '../bridge/types.ts';
 import { base64Size, MAX_FILE_BYTES, MAX_PICK_FILES, validAccept } from './rules.ts';
@@ -33,7 +33,15 @@ export interface FilesPort {
   share(s: { title?: string; text?: string; url?: string }): Promise<boolean>;
 }
 
-export function filesHandlers(port: FilesPort, logger: Logger): Partial<Record<MethodName, Handler>> {
+export interface FilesOptions {
+  /**
+   * Picked files over the limit were held back from the app (P2-1). The shell tells the owner, so a
+   * too-big file is never a silent "nothing picked"; the app still gets the files that fit.
+   */
+  tooLarge?: (appId: string, count: number) => void;
+}
+
+export function filesHandlers(port: FilesPort, logger: Logger, opts: FilesOptions = {}): Partial<Record<MethodName, Handler>> {
   const offline = (err: unknown): never => {
     if (err instanceof ShellError) throw err;
     throw new ShellError('UNAVAILABLE', `Your server could not be reached: ${(err as Error).message.slice(0, 120)}`);
@@ -53,15 +61,18 @@ export function filesHandlers(port: FilesPort, logger: Logger): Partial<Record<M
       const capture = p.capture as 'environment' | 'user' | undefined;
       if (capture && !accept.every((a) => a.startsWith('image/'))) throw new ShellError('INVALID_PARAMS', 'capture takes photos: accept must be image types.');
       const picked = await port.pick(accept, multiple, capture);
-      const ok = picked.filter((f) => f.size <= MAX_FILE_BYTES).slice(0, multiple ? MAX_PICK_FILES : 1);
-      logger.info('files.picked', { appId, count: ok.length, skipped: picked.length - ok.length });
+      const fit = picked.filter((f) => f.size <= MAX_FILE_BYTES);
+      const ok = fit.slice(0, multiple ? MAX_PICK_FILES : 1);
+      const tooLarge = picked.length - fit.length;
+      logger.info('files.picked', { appId, count: ok.length, skipped: picked.length - ok.length, tooLarge });
+      if (tooLarge > 0) opts.tooLarge?.(appId, tooLarge);
       return { files: ok, skipped: picked.length - ok.length };
     },
 
     'files.upload': async ({ appId }, p) => {
       const dataBase64 = String(p.dataBase64);
       const size = base64Size(dataBase64);
-      if (size > MAX_FILE_BYTES) throw new ShellError('INVALID_PARAMS', 'Files are limited to 25 MB.');
+      if (size > MAX_FILE_BYTES) throw new ShellError('INVALID_PARAMS', FILE_TOO_LARGE);
       if (!/^[A-Za-z0-9+/=\s]*$/.test(dataBase64)) throw new ShellError('INVALID_PARAMS', 'dataBase64 must be base64.');
       const r = await port.upload(appId, { name: String(p.name), mime: String(p.mime), dataBase64, tags: (p.tags as string[] | undefined) ?? [] }).catch(offline);
       logger.info('files.uploaded', { appId, size: r.size });

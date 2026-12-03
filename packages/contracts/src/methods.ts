@@ -7,6 +7,7 @@
  */
 import { parseTopic } from './topics.ts';
 import { HEALTH_READ_METRICS, HEALTH_WRITE_TYPES, MEAL_TYPES } from './health.ts';
+import { FILE_MAX_BASE64 } from './files.ts';
 
 export type JsonSchema = Record<string, unknown>;
 
@@ -148,7 +149,8 @@ export const METHODS = {
   // files (M4)
   // API 1.5 (ADR-017): `capture` asks for a new photo from the camera instead of the file picker.
   'files.pick': { params: obj({ accept: { type: 'array', items: str(64), maxItems: 10 }, multiple: { type: 'boolean' }, capture: { enum: ['environment', 'user'] } }), scopes: fixed('files.read'), since: 'M4' },
-  'files.upload': { params: obj({ name: str(200), mime: str(100), dataBase64: { type: 'string', maxLength: 20_000_000 }, tags: { type: 'array', items: str(64) } }, ['name', 'mime', 'dataBase64']), scopes: fixed('files.write'), since: 'M4' },
+  // P2-1 fix: dataBase64 holds a whole 25 MiB file (34,952,536 chars), as the SDK and shell promise.
+  'files.upload': { params: obj({ name: str(200), mime: str(100), dataBase64: { type: 'string', maxLength: FILE_MAX_BASE64 }, tags: { type: 'array', items: str(64) } }, ['name', 'mime', 'dataBase64']), scopes: fixed('files.write'), since: 'M4' },
   'files.getUrl': { params: obj({ id: RECORD_ID }, ['id']), scopes: fixed('files.read'), since: 'M4' },
   // API 1.4: the file's bytes, for showing an uploaded image inside the sandbox (img-src allows data:/blob: only).
   'files.get': { params: obj({ id: RECORD_ID }, ['id']), scopes: fixed('files.read'), since: 'M4' },

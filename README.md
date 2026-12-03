@@ -4,6 +4,7 @@ One Android shell that hosts, launches and connects many small web subapps, back
 
 - Product spec: [`docs/spec.md`](docs/spec.md) · Project Profile: [`project-profile.md`](project-profile.md) · Roadmap: [`docs/roadmap.md`](docs/roadmap.md)
 - Security: [`THREAT_MODEL.md`](THREAT_MODEL.md), [`SECURITY.md`](SECURITY.md) · Operations: [`docs/runbook.md`](docs/runbook.md)
+- Subapps: [`docs/subapp-authoring.md`](docs/subapp-authoring.md) (rules), [`docs/subapp-design-guide.md`](docs/subapp-design-guide.md) (design notes and template)
 - Agents start at [`AGENTS.md`](AGENTS.md).
 
 ## Layout

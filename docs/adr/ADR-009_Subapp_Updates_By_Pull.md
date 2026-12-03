@@ -1,13 +1,15 @@
 ---
 id: ADR-009
 title: Subapp updates by pull from a published/ folder in git, through the mini PC
-status: Proposed
+status: Accepted
 date: 2026-11-28
 decided_by: nick
 supersedes: []
 ---
 
 # ADR-009: Subapp updates by pull
+
+Accepted by Nick on 2026-12-03, with the approval of SA-2026-005 (M5 PRD §12 Q-8), since the M5 App manager's manual rollback builds on this pull path. The path has run on the phone since 2026-11-28.
 
 ## 1. Context
 

@@ -152,3 +152,29 @@ describe('device.health (standalone)', () => {
     expect(isoLocal(new Date(2026, 0, 2, 3, 4, 5))).toMatch(/^2026-01-02T03:04:05[+-]\d{2}:\d{2}$/);
   });
 });
+
+describe('files.upload size limit (SA-2026-004, P2-1)', () => {
+  const MB = 1024 * 1024;
+  /** Valid base64 (with padding) of a file of `bytes` bytes. */
+  const b64 = (bytes: number) => 'A'.repeat(4 * Math.floor(bytes / 3)) + ['', 'AA==', 'AAA='][bytes % 3];
+
+  it('sends a 24 MB file to the shell', async () => {
+    const t = new FakeTransport();
+    const sa = connect({ appId: 'demo', transport: t, captureErrors: false });
+    const p = sa.files.upload({ name: 'big.bin', mime: 'application/octet-stream', dataBase64: b64(24 * MB) });
+    await sa.ready;
+    await Promise.resolve();
+    expect(t.sent[0]).toMatchObject({ method: 'files.upload' });
+    t.deliver({ v: 1, id: t.sent[0]!.id, kind: 'res', ok: true, result: { id: 'f'.repeat(15), name: 'big.bin', mime: 'application/octet-stream', size: 24 * MB } });
+    await expect(p).resolves.toMatchObject({ size: 24 * MB });
+  });
+
+  it('refuses a 26 MB file with a clear INVALID_PARAMS error, without sending it', async () => {
+    const t = new FakeTransport();
+    const sa = connect({ appId: 'demo', transport: t, captureErrors: false });
+    const err = await sa.files.upload({ name: 'huge.bin', mime: 'application/octet-stream', dataBase64: b64(26 * MB) }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(BridgeError);
+    expect(err).toMatchObject({ code: 'INVALID_PARAMS', message: 'Files are limited to 25 MB (26,214,400 bytes).' });
+    expect(t.sent).toHaveLength(0);
+  });
+});

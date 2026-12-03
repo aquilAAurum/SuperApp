@@ -9,4 +9,5 @@ export * from './methods.ts';
 export * from './capabilities.ts';
 export * from './health.ts';
 export * from './food.ts';
+export * from './files.ts';
 export * from './semver.ts';

@@ -262,6 +262,16 @@ test.describe('M4 acceptance (SA-2026-004 S1)', () => {
     expect([...server.fileRecords.values()][0]).toMatchObject({ name: 'note.txt', mime: 'text/plain', sourceApp: 'hello' });
   });
 
+  test('files: a 26 MiB pick is refused with a clear message, not a silent "none picked" (P2-1)', async ({ page, server }) => {
+    await openHello(page);
+    const chooser = page.waitForEvent('filechooser');
+    await helloFrame(page).getByRole('button', { name: 'Pick and upload' }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Allow', exact: true }).click(); // files.read
+    await (await chooser).setFiles({ name: 'big.txt', mimeType: 'text/plain', buffer: Buffer.alloc(26 * 1024 * 1024, 0x61) });
+    await expect(page.getByText('That file is too big for Hello. Files are limited to 25 MB (26,214,400 bytes).')).toBeVisible();
+    expect(server.fileRecords.size).toBe(0);
+  });
+
   test('share out without a share sheet says so instead of failing', async ({ page }) => {
     await openHello(page);
     await helloFrame(page).getByRole('button', { name: 'Share' }).click();
