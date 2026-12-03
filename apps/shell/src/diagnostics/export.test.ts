@@ -100,6 +100,44 @@ describe('M5-29 export redaction (T-73 amended)', () => {
   });
 });
 
+// P2-2 independent threat review (T-73): adversarial strings that the first scanner let through.
+describe('T-73 redaction, adversarial cases (P2-2 threat review)', () => {
+  it.each([
+    ['secret-named keys with a prefix (TR-2)', 'refresh failed: access_token=abcdEFGH1234 refresh_token=zzz9 sessionToken=q1w2 client_secret=s3cr3t x-api-key=k3y', ['abcdEFGH1234', 'zzz9', 'q1w2', 's3cr3t', 'k3y']],
+    ['secret-named keys in JSON and quoted (TR-2)', 'body {"token":"abcdefgh","password":"hunter2"} and token="quoted1" or token=\'quoted2\'', ['abcdefgh', 'hunter2', 'quoted1', 'quoted2']],
+    ['Authorization: Basic credentials (TR-2)', 'sent Authorization: Basic dXNlcjpwYXNzd29yZA== and authorization=Digest abc123def', ['dXNlcjpwYXNzd29yZA', 'abc123def']],
+    ['Android "Unable to resolve host" with a tailnet name (TR-3)', 'java.net.UnknownHostException: Unable to resolve host "minipc.tail1234.ts.net": No address associated with hostname', ['minipc', 'tail1234']],
+    ['a public host name after "host" (TR-3)', 'Unable to resolve host "supra.example.org"', ['supra.example.org', 'example']],
+    ['IPv4 with and without a port (TR-3)', 'connect to 100.101.102.103:8090 failed; LAN 192.168.1.20 refused', ['100.101.102.103', '192.168.1.20']],
+    ['Tailscale IPv6 and a bracketed IPv6 (TR-3)', 'via fd7a:115c:a1e0::1234 or [fd7a:115c:a1e0::1]:8090 or [::1]', ['fd7a', '1234', '::1']],
+    ['host:port without a scheme (TR-3)', 'POST pb.example.com:8090/api/sa/ops timed out', ['pb.example.com', 'example.com']],
+    ['a private-suffix host name (TR-3)', 'mdns minipc.local and nas.lan and pc.home.arpa', ['minipc', 'nas.lan', 'pc.home']],
+    ['E.164 with a bracketed area code (TR-4)', 'call +1 (555) 123-4567 or +49 (0)30 1234567', ['+1', '555', '+49', '1234567']],
+    ['Unicode dashes between digit groups (TR-4)', 'call 555\u2011123\u20114567 or 555\u2013123\u20134567', ['4567']],
+    ['a percent-encoded email address (TR-4)', 'from ava%40example.com', ['ava', 'example.com']],
+  ])('%s', (_name, input, leaks) => {
+    const out = scrub(input);
+    for (const leak of leaks) expect(out, `${leak} in ${out}`).not.toContain(leak);
+  });
+
+  it('the new patterns do not over-redact log names, versions, times, durations, ids or exception class names', () => {
+    const keep = 'nav.opened bundles.rolled_back sync.integrity_checked Chrome/131.0.6778.81 Supra 0.1.0 bridge 1.6 at 2026-12-03T10:42:00.000Z 10:44:12 took 412 ms id abcdefghij12345 java.net.SocketTimeoutException v1.2.3.4.5 index.html token expired';
+    expect(scrub(keep)).toBe(keep);
+  });
+
+  it('a bundle built from an Android network error carries no host, address or credential', () => {
+    const l = new Logger(() => undefined);
+    const entries: LogEntry[] = [];
+    l.addSink((e) => entries.push(e));
+    l.error('sync.refresh_failed', { appId: 'shell', reason: 'Unable to resolve host "minipc.tail1234.ts.net": No address associated with hostname' });
+    l.warn('device.heartbeat_failed', { appId: 'shell', reason: 'failed to connect to /100.101.102.103 (port 8090) after 4000ms' });
+    l.error('auth.sign_in_failed', { appId: 'shell', reason: '{"token":"abcdefgh","record":{"email":"x"}} Authorization: Basic dXNlcjpwYXNz' });
+    const b = buildExport({ logs: entries, rejections: [], inspector: [], health, now: NOW });
+    const everything = [...Object.values(unpack(b.zip)), b.summary, shareText('abcdefghij12345', b)].join('\n');
+    for (const leak of ['tail1234', 'minipc', '100.101.102.103', 'abcdefgh"', 'dXNlcjpwYXNz']) expect(everything, leak).not.toContain(leak);
+  });
+});
+
 describe('M5-30 share summary (Q-6 (a), D03 §C.5)', () => {
   it('builds the text summary with record id, versions, counts and the last redacted errors; title and text only, no url', () => {
     const b = buildExport({ logs: seededLogs(), rejections: [{ ts: '2026-12-03T10:30:00.000Z', appId: 'hello', method: 'notify.post', code: 'RATE_LIMITED', message: 'One new nudge per app every 3 hours' }], inspector: [], health, now: NOW });
