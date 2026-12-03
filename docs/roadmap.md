@@ -20,6 +20,8 @@ Spec milestones (docs/spec.md §Milestones) as Core v4 features. Each milestone 
 
 The next phase is planned in [`sprints/phase-2/Phase_2_Plan.md`](sprints/phase-2/Phase_2_Plan.md): P2-1 stabilise and release v0.1.0 ([D01](sprints/phase-2/Sprint_P2-1_Plan.md)), P2-2 M5 platform, P2-3 Weather R1 close-out (R1 built in PR #55), P2-4 leave on time (leave-by with fixed drive times, departure alert, Navigate), P2-5 glanceable (widget, status chip); Week lanes and transitions after that (E-1). Approved by Nick 2026-12-02; Stride and M6 are not scheduled, and the work after P2-5 is decided then. Deliverables per sprint: [`Phase_2_Sprint_Detail.md`](sprints/phase-2/Phase_2_Sprint_Detail.md). What remains of the redesign spec is itemised in [SA-2026-010 §9](features/SA-2026-010_Supra_Refresh_Evaluation.md).
 
+**P2-1 progress.** S1 fixes built 2026-12-03 (Jules; `3_BUILD` until the PR's checks are green, then the Pixel check): `files.upload` takes a whole 25 MiB file and refuses a larger one with a clear message, at the picker too ([SA-2026-004](features/SA-2026-004_Permissions_And_Device.md) 0.6); reachability fast-fail, Offline in under 1 s with the mini PC unreachable; black status bar and margins on the dark theme; Diagnostics → Last write shows the local-write frame time for the numbers table ([SA-2026-010 §9.1](features/SA-2026-010_Supra_Refresh_Evaluation.md)).
+
 ## Open questions (spec) and their status
 
 | Question | Status |

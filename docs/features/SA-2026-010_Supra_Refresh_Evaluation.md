@@ -212,7 +212,7 @@ Nick shared all eight drafts of the redesign specification (four to eleven pages
 | 4.5 | Leave-by lead-in, preset chips, prep-start traffic pull, Navigate at departure | **P2-4** with **fixed** drive and prep times (Nick, 2026-12-02); no prep-start traffic pull |
 | 4.6 | Capped news card (2 headlines), live tiles | Built (R2 S3); Weather tile built with Weather R1 (PR #55) |
 | 5 | Five-slot dock, Settings relocation, inbox-zero collapse | Built (R1) |
-| 6.1 | Local-first writes, exception-only sync telemetry | Built (ADR-004, R1); one-frame write budget **P2-1** (measure) |
+| 6.1 | Local-first writes, exception-only sync telemetry | Built (ADR-004, R1); one-frame write budget **P2-1** (measure): Diagnostics → Last write shows the time from a Done tap to the next frame (built 2026-12-03); the number is recorded from the Pixel |
 | 6.2 | Swipe-to-resolve with haptic tick | Built for own tasks (R2 S1); people strip uses the sheet instead (scroll conflict) |
 | 6.2 | Tile → subapp shared-element transition (200–250 ms) | **Next**, after P2-5 (polish, E-1; Reduce motion respected) |
 | 6.3 | Actionable notifications (Log, Mark reached, Snooze) | Built (R3 S4) |
@@ -224,11 +224,11 @@ Nick shared all eight drafts of the redesign specification (four to eleven pages
 | 7.2 | Subapp fault isolation and cached fallback | Satisfied by design (glances are data; ADR-011) |
 | 7.2 | < 400 ms cold start; atomic updates on resume | Snapshot paint built (R3 S2); real numbers **P2-1** (Pixel trace); updates apply on next launch (ADR-009) |
 | 7.3 | LWW merges | **Rejected** (§6 #5; ADR-004 kept); append-only ledgers already how EatWell logs |
-| 7.3 / 8.1 | Reachability fast-fail (500 ms) and VPN pre-check | **P2-1**: the health probe waits up to 4 s today (`ServerClient.health`); add a `ConnectivityManager` VPN/Tailscale check and a short first timeout |
+| 7.3 / 8.1 | Reachability fast-fail (500 ms) and VPN pre-check | **P2-1, built 2026-12-03** (Pixel check pending): no network, or Tailscale off for a tailnet server, shows Offline without a probe (in-repo `NetworkPathPlugin.kt`, `ConnectivityManager`); otherwise a 700 ms first probe, then one 4 s probe after a timeout so a slow link recovers (`apps/shell/src/core/reachability.ts`) |
 | 8.1 | WorkManager unmetered jobs, push wake-ups | **Deferred** (ADR-016); push is ntfy, not FCM (ADR-015) |
 | 8.1 | 3 s write debounce, binary payloads | Not adopted: 250 ms debounce kept; Protobuf rejected (I-12) |
 | 8.2 | Health Connect change tokens | **Later**: only worthwhile with session reads, which come with Stride R2 (deferred) |
-| 8.3 | Pure black status bar and margins; no idle animations | **P2-1** (status bar colour is not set today; only the consent sheet animates) |
+| 8.3 | Pure black status bar and margins; no idle animations | **P2-1, built 2026-12-03** (Pixel check pending): token `--color-system-bars` (tokens v2.1.0) paints black behind the status bar, navigation bar and cutout margins on the dark theme; status-bar icons follow the shell's theme; night window background black for older WebViews. Only the consent sheet animates |
 | 8.4 | Baseline Profiles/R8, D2D transfer | Not adopted (I-9, I-13); on-device LLM parsing **Later** |
 | 9 | Type scale, 48 dp targets, 130% font scale, contrast floor | Built (R1) |
 | 10.1 | Status-bar tray chip | **P2-5** (opt-in) |
@@ -244,6 +244,7 @@ Nick shared all eight drafts of the redesign specification (four to eleven pages
 The same consultant supplied a DevOps handoff for a training subapp. It is turned into a PRD in [SA-2026-012](SA-2026-012_Stride.md), with its conflicts against Supra's contracts listed there (§9).
 
 ## Appendix: Change Log
+- 0.7 (2026-12-03): §9.1 rows 6.1, 7.3/8.1 and 8.3 updated: P2-1 S1 fixes built (Jules); Pixel checks pending.
 - 0.6 (2026-12-02): §9 re-check of spec revisions 0–7 (no new requirements) and disposition of every revision 7 item; Stride handoff routed to SA-2026-012.
 - 0.1 (2026-11-28): first evaluation of the redesign spec against `main` at db8030e.
 - 0.6 (2026-12-02): §8 source updated to Weather PRD v0.8 (SA-2026-011, `aquilAAurum/weather`); W-7 to W-9 decided.
