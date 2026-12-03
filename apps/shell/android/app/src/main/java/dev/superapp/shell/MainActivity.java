@@ -11,6 +11,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(HealthConnectPlugin.class);
         registerPlugin(ShareInPlugin.class);
         registerPlugin(DeviceCalendarPlugin.class);
+        registerPlugin(NetworkPathPlugin.class); // reachability pre-check (P2-1)
         super.onCreate(savedInstanceState);
         ShareInPlugin.Companion.capture(this, getIntent());
     }

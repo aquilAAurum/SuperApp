@@ -41,6 +41,21 @@ test.describe('M3 acceptance', () => {
     expect(new Set(live.map((r) => r.id)).size).toBe(100);
   });
 
+  test('mini PC unreachable: the app shows Offline in under 1 s, then recovers (P2-1 fast-fail)', async ({ page, server }) => {
+    await toSyncCentre(page);
+    await expect(page.getByTestId('sync-centre-state')).toHaveText('Synced');
+    server.unreachable = true; // network up, server silent: only the short probe can tell
+    const started = Date.now();
+    await page.getByRole('button', { name: 'Sync now' }).click();
+    await expect(page.getByTestId('sync-centre-state')).toHaveText('Offline', { timeout: 1000 });
+    expect(Date.now() - started).toBeLessThan(1000);
+
+    server.unreachable = false;
+    server.releaseHeld();
+    await page.getByRole('button', { name: 'Sync now' }).click();
+    await expect(page.getByTestId('sync-centre-state')).toHaveText('Synced', { timeout: 10_000 });
+  });
+
   test('killing the app mid-sync loses nothing and duplicates nothing', async ({ page, server }) => {
     await openHello(page);
     server.offline = true;

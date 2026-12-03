@@ -31,6 +31,7 @@ import { BackRouting } from './host/back.ts';
 import { SubappUpdater, type CheckResult, type InstalledBundle } from './host/updates.ts';
 import { CapabilityBroker } from './native/CapabilityBroker.ts';
 import { ServerClient, type Reachability, type SignedInUser } from './server/ServerClient.ts';
+import { offlineDetail, probeReachability } from './core/reachability.ts';
 import { writable, type Writable } from './ui/store.ts';
 import type { Handler, PortLike } from './bridge/types.ts';
 import { SyncEngine } from './sync/engine.ts';
@@ -571,11 +572,31 @@ export class Shell {
     this.state.update((s) => ({ ...s, user: null }));
   }
 
+  private reachGen = 0;
+
+  /**
+   * Reachability fast-fail (P2-1, SA-2026-010 §9.1): no network, or a tailnet server with Tailscale
+   * off, shows Offline without a probe; otherwise a short probe shows Offline in under a second, and
+   * a patient probe after a timeout corrects it if the link was only slow. Resolves with the final
+   * answer, so callers that act on it (resume catch-up, Log touch) do not give up on a slow link.
+   */
   async refreshReachability(): Promise<Reachability> {
-    const r = await this.server.health();
+    const gen = ++this.reachGen;
+    const { first, retry } = await probeReachability({
+      url: this.server.url,
+      network: () => this.broker.networkState(),
+      health: (ms) => this.server.health(ms),
+    });
+    if (gen === this.reachGen) this.applyReachability(first);
+    if (!retry) return first;
+    const r = await retry;
+    if (gen === this.reachGen) this.applyReachability(r);
+    return r;
+  }
+
+  private applyReachability(r: Reachability): void {
     this.state.update((s) => ({ ...s, reachability: r }));
     this.sync.setOnline(r.state === 'online');
-    return r;
   }
 
   async setSafeMode(on: boolean): Promise<void> {
@@ -906,5 +927,5 @@ function serverRef(b: InstalledBundle): BundleRef {
 export function syncStatus(r: Reachability): SyncStatus {
   if (r.state === 'online') return { label: 'Synced', detail: `Server reachable (${r.ms} ms)` };
   if (r.state === 'error') return { label: 'Error', detail: r.message };
-  return { label: 'Offline', detail: 'Server unreachable' };
+  return { label: 'Offline', detail: offlineDetail(r.reason) };
 }

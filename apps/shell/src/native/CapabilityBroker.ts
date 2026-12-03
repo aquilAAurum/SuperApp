@@ -7,6 +7,7 @@
  */
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import type { Attendee, DeviceCalendar, DeviceEvent } from '../calendar/device.ts';
+import type { NetworkState } from '../core/reachability.ts';
 import { App } from '@capacitor/app';
 import { AppLauncher } from '@capacitor/app-launcher';
 import { Device } from '@capacitor/device';
@@ -62,6 +63,15 @@ interface DeviceCalendarNative {
   attendees(o: { eventId: string }): Promise<{ attendees: Attendee[] }>;
 }
 const DeviceCalendarPlugin = registerPlugin<DeviceCalendarNative>('DeviceCalendar');
+
+/**
+ * In-repo Kotlin plugin (NetworkPathPlugin.kt, P2-1 reachability fast-fail): is any network up, and
+ * is a VPN (Tailscale) one of them? Interface state only.
+ */
+interface NetworkPathNative {
+  status(): Promise<{ up: boolean; vpn: boolean }>;
+}
+const NetworkPath = registerPlugin<NetworkPathNative>('NetworkPath');
 
 export interface CalendarPort {
   /** False in the browser build: phone calendars exist only in the Android app. */
@@ -120,6 +130,18 @@ export class CapabilityBroker {
   async network(): Promise<NetworkSummary> {
     const s = await Network.getStatus();
     return { connected: s.connected, type: s.connectionType };
+  }
+
+  /**
+   * Interface state for the reachability pre-check (P2-1). On Android it counts any network, validated
+   * or not, and reports the VPN; the browser build knows only navigator.onLine and never the VPN.
+   */
+  async networkState(): Promise<NetworkState> {
+    if (this.isNative) {
+      const s = await NetworkPath.status();
+      return { connected: s.up, vpn: s.vpn };
+    }
+    return { connected: (await Network.getStatus()).connected, vpn: null };
   }
 
   async onNetworkChange(fn: (s: NetworkSummary) => void): Promise<() => void> {

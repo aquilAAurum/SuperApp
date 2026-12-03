@@ -9,6 +9,7 @@ import type { Logger } from '../core/logger.ts';
 import type { OutboxRow, SyncRecord } from '../sync/store.ts';
 import type { SendResult } from '../sync/worker.ts';
 import { validateServerUrl } from '../core/url-policy.ts';
+import { RETRY_PROBE_MS, type Reachability } from '../core/reachability.ts';
 import type { SubappRecord } from '../host/updates.ts';
 import type { GrantsServer } from '../bridge/grants-mirror.ts';
 
@@ -29,7 +30,7 @@ export interface SignedInUser {
   email: string;
 }
 
-export type Reachability = { state: 'online'; ms: number } | { state: 'offline' } | { state: 'error'; message: string };
+export type { Reachability } from '../core/reachability.ts';
 
 export interface DeviceRegistration {
   name: string;
@@ -73,17 +74,22 @@ export class ServerClient {
     return { id: r.id, name: String(r.name ?? ''), email: String(r.email ?? '') };
   }
 
-  async health(timeoutMs = 4000): Promise<Reachability> {
+  /** One /api/health probe. A probe cut off by `timeoutMs` says so (`reason: 'timeout'`), so the caller can retry patiently. */
+  async health(timeoutMs = RETRY_PROBE_MS): Promise<Reachability> {
     if (!this.baseUrl) return { state: 'offline' };
     const started = performance.now();
     const ctrl = new AbortController();
-    const t = setTimeout(() => ctrl.abort(), timeoutMs);
+    let timedOut = false;
+    const t = setTimeout(() => {
+      timedOut = true;
+      ctrl.abort();
+    }, timeoutMs);
     try {
       const res = await this.fetchImpl(`${this.baseUrl}/api/health`, { signal: ctrl.signal });
       if (!res.ok) return { state: 'error', message: `HTTP ${res.status}` };
       return { state: 'online', ms: Math.round(performance.now() - started) };
     } catch {
-      return { state: 'offline' };
+      return { state: 'offline', reason: timedOut ? 'timeout' : 'unreachable' };
     } finally {
       clearTimeout(t);
     }
