@@ -78,7 +78,12 @@ export function deviceHandlers(port: DevicePort, logger: Logger): Partial<Record
       return { platform: i.platform, model: i.model, osVersion: i.osVersion, webViewVersion: i.webViewVersion, formFactor: i.formFactor };
     },
     'device.battery': async () => port.battery(),
-    'device.network': async () => port.network(),
+    // T-76: only `connected` and `type`, whatever the port returns; the VPN flag from
+    // NetworkPathPlugin (broker.networkState) is for the reachability pre-check, never for apps.
+    'device.network': async () => {
+      const n = await port.network();
+      return { connected: n.connected === true, type: String(n.type) };
+    },
 
     // SA-2026-004 §4.3, T-44: allowlisted apps and safe URL schemes only; the URL itself is never logged.
     'launcher.open': async ({ appId }, p) => {
