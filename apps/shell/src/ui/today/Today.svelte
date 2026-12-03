@@ -23,7 +23,6 @@
     parseWhen,
     planDay,
     reachPiles,
-    routeOfLink,
     shortName,
     addDays,
     weekOf,
@@ -180,9 +179,13 @@
       shell.eventSheet.set(i); // R3 S1.1: whose event, who's invited, open in Calendar
       return;
     }
-    const app = appOfLink(i.deep_link) ?? (i.source_app !== 'shell' ? i.source_app : null);
-    if (app && shell.bundles.has(app)) onOpen(app, routeOfLink(i.deep_link));
-    else if (app) showToast(`${sourceName(app)} is not installed on this phone.`, 'error');
+    // T-75: an app's item opens that app only, on its link if the link is its own. Items the shell
+    // wrote for the owner (quick add "call Ava") may link to another app.
+    const linked = appOfLink(i.deep_link);
+    const app = i.source_app === 'shell' ? linked : i.source_app;
+    if (!app) return;
+    if (!shell.bundles.has(app)) return showToast(`${sourceName(app)} is not installed on this phone.`, 'error');
+    shell.openLink(linked === app && i.deep_link ? i.deep_link : `superapp://${app}/`);
   }
 
   async function toggle(i: AgendaItem) {

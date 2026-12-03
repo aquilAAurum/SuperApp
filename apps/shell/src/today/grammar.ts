@@ -29,6 +29,34 @@ export interface Parsed {
   person: Person | null;
   /** What was understood, in order, for the chips under the input. */
   chips: string[];
+  /** "550 cal chicken & rice": food for EatWell, opened prefilled for the owner to confirm (SA-2026-005 M5-13). */
+  calories: Calories | null;
+}
+
+export type MealWord = 'breakfast' | 'lunch' | 'dinner' | 'snack';
+
+export interface Calories {
+  kcal: number;
+  /** From a meal word in the text; null lets EatWell pick by the hour. */
+  meal: MealWord | null;
+  /** The rest of the text, ≤ 120 characters (EatWell's description limit). */
+  description: string;
+}
+
+const CAL = /(?:^|\s)(\d{2,5})\s?(?:kcal|cals?|calories)(?=\s|$)(?!\s+(?:st|street|ave|avenue|rd|road|blvd|dr|drive|ln|lane)\b)/i;
+const MEAL_WORD = /(?:^|\s)(breakfast|lunch|dinner|snacks?)(?=\s|$)/i;
+
+/** Calories in quick add text, or null. 10–10,000 kcal; "5 Cal St" or "550 Cal Ave" is an address, not food. */
+export function parseCalories(text: string): Calories | null {
+  const m = CAL.exec(text);
+  if (!m) return null;
+  const kcal = Number(m[1]);
+  if (kcal < 10 || kcal > 10_000) return null;
+  let rest = text.slice(0, m.index) + ' ' + text.slice(m.index + m[0].length);
+  const w = MEAL_WORD.exec(rest);
+  const meal = w ? (w[1]!.toLowerCase().replace(/s$/, '') as MealWord) : null;
+  if (w) rest = rest.slice(0, w.index) + ' ' + rest.slice(w.index + w[0].length);
+  return { kcal, meal, description: rest.replace(/\s+/g, ' ').trim().slice(0, 120) };
 }
 
 const WEEKDAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
@@ -60,7 +88,7 @@ export function matchPerson(name: string, people: readonly Person[]): Person | n
 
 export function parseQuickAdd(text: string, now: Date, people: readonly Person[] = []): Parsed {
   let rest = ` ${text.trim()} `;
-  const out: Parsed = { title: '', kind: null, day: null, timeMin: null, durationMin: null, buffer: null, category: null, fyi: false, person: null, chips: [] };
+  const out: Parsed = { title: '', kind: null, day: null, timeMin: null, durationMin: null, buffer: null, category: null, fyi: false, person: null, chips: [], calories: parseCalories(text) };
   const take = (re: RegExp, fn: (m: RegExpExecArray) => boolean) => {
     const m = re.exec(rest);
     if (m && fn(m)) rest = rest.slice(0, m.index) + ' ' + rest.slice(m.index + m[0].length);

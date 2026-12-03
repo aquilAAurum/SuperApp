@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { matchPerson, parseQuickAdd } from './grammar.ts';
+import { matchPerson, parseCalories, parseQuickAdd } from './grammar.ts';
 
 // Saturday 28 Nov 2026, 10:02.
 const now = new Date(2026, 10, 28, 10, 2);
@@ -43,5 +43,30 @@ describe('quick-add grammar (I-14)', () => {
     expect(parseQuickAdd('Meet 13pm', now).timeMin).toBeNull();
     expect(parseQuickAdd('Trip +500m drive', now).buffer).toBeNull();
     expect(parseQuickAdd('Read #fyi', now)).toMatchObject({ category: 'fyi', fyi: true, title: 'Read' });
+  });
+});
+
+// SA-2026-005 M5-13: calories go to EatWell, prefilled for confirmation.
+describe('quick add calorie cases', () => {
+  it.each([
+    ['550 cal chicken & rice', { kcal: 550, meal: null, description: 'chicken & rice' }],
+    ['550 kcal chicken & rice', { kcal: 550, meal: null, description: 'chicken & rice' }],
+    ['550 calories chicken & rice', { kcal: 550, meal: null, description: 'chicken & rice' }],
+    ['chicken & rice 550cal', { kcal: 550, meal: null, description: 'chicken & rice' }],
+    ['lunch 550 cal chicken & rice', { kcal: 550, meal: 'lunch', description: 'chicken & rice' }],
+    ['320 cals snacks almonds', { kcal: 320, meal: 'snack', description: 'almonds' }],
+    ['Breakfast 400 Calories', { kcal: 400, meal: 'breakfast', description: '' }],
+    ['dinner 900 kcal', { kcal: 900, meal: 'dinner', description: '' }],
+  ])('%s', (text, want) => {
+    expect(parseCalories(text)).toEqual(want);
+    expect(parseQuickAdd(text, new Date('2026-12-03T12:00:00')).calories).toEqual(want);
+  });
+
+  it.each(['Meet Ava at 5 Cal St', 'Drop off at 550 Cal Ave', 'calendar review 3pm', 'call Ava', '20000 kcal', '5 cal', 'Lunch noon for 30m'])('no false hit: %s', (text) => {
+    expect(parseCalories(text)).toBeNull();
+  });
+
+  it('cuts the description to 120 characters', () => {
+    expect(parseCalories(`550 cal ${'x'.repeat(200)}`)!.description).toHaveLength(120);
   });
 });

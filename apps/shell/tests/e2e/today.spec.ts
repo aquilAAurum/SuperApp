@@ -206,4 +206,17 @@ test('Diagnostics shows how long the last start took (R3 S2)', async ({ page, se
   await page.getByRole('button', { name: /Diagnostics/ }).click();
   await expect(page.getByTestId('diag-boot')).toHaveText(/^Today shown at \d+ ms; ready at \d+ ms$/);
   await expect(page.getByTestId('diag-write')).toHaveText('Mark a task done on Today to measure');
+
+});
+
+// T-75 (SA-2026-005 M5-11): an item written for one app opens that app, whatever its link says.
+test('a foreign agenda link opens its own app', async ({ page, server }) => {
+  await page.clock.setFixedTime(new Date(2026, 10, 28, 10, 2));
+  seed(server);
+  // Written straight on the server (bypassing the shell's T-75 write check), as a stale or hostile record would be.
+  server.ops.apply({ opId: 'seed-op-foreign-xxxx', collection: 'core_agenda', recordId: rid(20), op: 'create', payload: { kind: 'date', title: 'Weigh-in day', start: DAY, all_day: true, source_app: 'eatwell', deep_link: 'superapp://contacts/person/p1', status: 'open' } });
+  await signIn(page);
+  await page.getByRole('list', { name: 'All day' }).getByRole('button', { name: /Weigh-in day/ }).click();
+  await expect(page.locator('iframe[data-app-id="eatwell"]')).toBeVisible({ timeout: 10_000 });
+  await expect(page.locator('iframe[data-app-id="contacts"]')).toHaveCount(0);
 });

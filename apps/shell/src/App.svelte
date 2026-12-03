@@ -76,13 +76,15 @@
     view = 'home';
   }
 
-  /** Opens an app, optionally on a route from a deep link (e.g. `/person/<id>`). */
-  async function open(appId: string, route = '/') {
+  /**
+   * Opens an app: plainly (launcher, Apps, Diagnostics, share), or on a route when a link opened it
+   * (`openedBy`, SA-2026-005); a running app is then told with `app.navigate` instead of restarting.
+   */
+  async function open(appId: string, route = '/', openedBy?: string) {
     activeApp = appId;
     view = 'app';
-    shell.setRoute(appId, route);
+    shell.routeTo(appId, route, openedBy);
     const st = await shell.lifecycle.launch(appId);
-    if (route !== '/') shell.navigateRunning(appId, route);
     if (st.state === 'crashed') {
       showToast(`${appId} could not start: ${st.lastError}`, 'error');
       goHome();
@@ -91,7 +93,11 @@
 
   onMount(() => {
     shell.mountHost(host);
-    shell.onNotificationOpen = (appId, route) => void open(appId, route);
+    shell.onLinkOpen = (appId, route, openedBy) => void open(appId, route, openedBy);
+    shell.onShowView = (v) => {
+      goHome();
+      if (v === 'settings') view = 'settings';
+    };
     shell.onAppClosed = (appId) => {
       if (activeApp === appId) {
         activeApp = null;
@@ -132,7 +138,12 @@
     });
     shell
       .boot()
-      .then((v) => (view = v))
+      .then((v) => {
+        view = v;
+        // A link that arrived during start-up opens now that Today is shown (SA-2026-005 §5.3).
+        if (v === 'home') shell.linksReady();
+        else shell.linksSignedOut();
+      })
       .catch((err: Error) => {
         showToast(`Startup failed: ${err.message}`, 'error');
         view = 'setup';
@@ -158,7 +169,7 @@
     {#if view === 'loading'}
       <p class="loading" role="status">Starting…</p>
     {:else if view === 'setup'}
-      <Setup {shell} onDone={() => (view = 'home')} />
+      <Setup {shell} onDone={() => { view = 'home'; shell.linksReady(); }} />
     {:else if view === 'home'}
       <Today {shell} day={selectedDay} onDay={(d) => (selectedDay = d)} onOpen={open} onNavigate={(v) => navigate(v, 'home')} onQuickAdd={() => (adding = true)} />
     {:else if view === 'week'}
@@ -196,14 +207,14 @@
         sheet={$contactSheet}
         onOpenContacts={(id) => {
           shell.contactSheet.set(null);
-          void open('contacts', `/person/${id}`);
+          shell.openLink(`superapp://contacts/person/${id}`);
         }}
       />
     {/key}
   {/if}
   {#if $eventSheet}
     {#key $eventSheet.id}
-      <EventSheet {shell} item={$eventSheet} onOpenApp={(appId, route) => void open(appId, route)} />
+      <EventSheet {shell} item={$eventSheet} onOpenApp={(appId, route) => void shell.openLink(`superapp://${appId}${route}`)} />
     {/key}
   {/if}
   {#if $pendingShare}

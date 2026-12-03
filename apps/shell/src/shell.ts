@@ -19,7 +19,9 @@ import { cleanShare, MAX_FILE_BYTES, shareTargets, type SharedItem } from './fil
 import { isLauncherApp } from './host/deprecated.ts';
 import { DEFAULT_QUIET_HOURS, deliveryTime, nativeId, validQuietHours, type QuietHours } from './notify/policy.ts';
 import { DEFAULT_REACH, PREF_REACH, REACH_ID, reachNudge, reachPersonOf, validReach, type ReachSetting } from './notify/reach.ts';
-import { reachPiles, routeOfLink, ymd, type AgendaItem } from './today/agenda.ts';
+import { appOfLink, reachPiles, ymd, type AgendaItem } from './today/agenda.ts';
+import { AppContexts, LinkOpener, linkHandlers, type Caller, type OpenResult } from './links/open.ts';
+import type { LinkTarget } from './links/links.ts';
 import type { CorePerson, TouchKind } from './today/people.ts';
 import type { Person } from './today/grammar.ts';
 
@@ -86,8 +88,10 @@ export class Shell {
   private readonly backRouting = new BackRouting();
   /** Copies shipped in the APK; the fallback when a server-installed version is rolled back. */
   private readonly builtins = new Map<string, BundleRef>();
-  /** Route each app starts on (`app.getContext().route`), set by deep links such as `superapp://contacts/person/<id>`. */
-  private readonly routes = new Map<string, string>();
+  /** What each app is opened on (`app.getContext()`: route and openedBy), set by links (SA-2026-005). */
+  private readonly contexts: AppContexts;
+  /** The one way into an app by link: nav.open, Android links, notifications, Today, quick add (§5.3). */
+  readonly links: LinkOpener;
   /** Updates waiting for their app to stop running (spec §Hot updates: applies on next start). */
   private readonly pendingBundles = new Map<string, BundleRef>();
   readonly updater: SubappUpdater;
@@ -108,8 +112,10 @@ export class Shell {
   private consentPending = new Map<string, Promise<void>>();
   /** Set by the UI: called when an app asks to close or crashes while visible. */
   onAppClosed: (appId: string) => void = () => undefined;
-  /** A notification was tapped: open its app on the route from its deep link (set by App.svelte). */
-  onNotificationOpen: (appId: string, route: string) => void = () => undefined;
+  /** A link opened an app: show it (set by App.svelte, which then launches it). */
+  onLinkOpen: (appId: string, route: string, openedBy: Caller) => void = () => undefined;
+  /** Show Today (a `superapp://shell/` link) or Settings (a link toast's action); set by App.svelte. */
+  onShowView: (view: 'home' | 'settings') => void = () => undefined;
   /** "Share to Supra" waiting for the owner to choose an app (SA-2026-004 S4). */
   readonly pendingShare: Writable<SharedItem | null> = writable(null);
   /** Today's contact sheet (ADR-012 #3, #4): which person it is open for, if any. */
@@ -156,7 +162,7 @@ export class Shell {
         this.onAppClosed(appId);
       },
       markReady: (appId) => log.info('subapp.ready', { appId }),
-      route: (appId) => this.routes.get(appId) ?? '/',
+      context: (appId) => this.contexts.get(appId),
       setHandlesBack: (appId, enabled) => this.backRouting.set(appId, enabled),
     });
     const kv: Promise<KvBackend> = this.broker.openDatabase().then((db) => (db ? new SqliteKv(db) : new IndexedDbKv()));
@@ -231,6 +237,14 @@ export class Shell {
         },
       ),
     );
+    this.links = new LinkOpener({
+      logger: log,
+      deepLinksOf: (appId) => this.bundles.get(appId)?.manifest.deepLinks ?? null,
+      unavailable: (appId) => (this.state.get().safeMode ? 'safe mode' : this.lifecycle.get(appId)?.state === 'disabled' ? 'disabled' : null),
+      openApp: (appId, route, openedBy) => this.onLinkOpen(appId, route, openedBy),
+      openShell: (t) => this.openShellRoute(t),
+    });
+    Object.assign(this.handlers, linkHandlers(this.links));
     // Browser builds have no Android notifications: show them as toasts so flows are testable.
     this.broker.webNotify = (n) => showToast(n.body ? `${n.title}: ${n.body}` : n.title);
     this.router = new BridgeRouter({
@@ -244,6 +258,7 @@ export class Shell {
       },
       requestConsent: (appId, manifest, scope) => this.askConsent(appId, manifest, scope),
     });
+    this.contexts = new AppContexts({ hasSession: (appId) => this.router.hasSession(appId), emit: (appId, topic, payload) => this.router.emit(appId, topic, payload) });
     this.cleanups.push(this.grants.onChange(() => void this.broker.setPref(GRANTS_PREF, JSON.stringify(this.grants.toJSON())).catch(() => undefined)));
     this.grantsMirror = new GrantsMirror(this.server.grantsServer(), log);
     this.cleanups.push(this.grants.onChange(() => this.scheduleGrantsMirror()));
@@ -283,6 +298,8 @@ export class Shell {
     };
     window.addEventListener('message', onMessage);
     this.cleanups.push(() => window.removeEventListener('message', onMessage));
+    // Inbound Android links (M5-07): registered at once so a link that started Supra is not lost.
+    void this.broker.onAppUrlOpen((url) => this.receiveInbound(url)).then((off) => this.cleanups.push(off));
   }
 
   mountHost(el: HTMLElement): void {
@@ -447,7 +464,8 @@ export class Shell {
         if (e.action !== 'tap' && this.router.emit(e.appId, 'notify.action', { id: e.id, action: e.action })) return;
         // R3 S4: the app was not running. Open it, and hand the action over once it is active.
         if (e.action !== 'tap') this.actionQueue.set(e.appId, [...(this.actionQueue.get(e.appId) ?? []), { id: e.id, action: e.action }].slice(-5));
-        this.onNotificationOpen(e.appId, routeOfLink(e.deepLink));
+        // Through the link parser (§5.3); the link was limited to the posting app at post time (T-48).
+        this.openLink(e.deepLink && appOfLink(e.deepLink) === e.appId ? e.deepLink : `superapp://${e.appId}/`);
       })
       .then((off) => this.cleanups.push(off));
     const updates = setInterval(() => void this.checkForUpdates(), Shell.UPDATE_INTERVAL_MS);
@@ -583,6 +601,7 @@ export class Shell {
     await this.broker.removeSecret(SECRET_SNAPSHOT).catch(() => undefined);
     await this.server.signOut();
     this.live.set(false);
+    this.linksSignedOut();
     this.state.update((s) => ({ ...s, user: null }));
   }
 
@@ -680,6 +699,7 @@ export class Shell {
     const item = this.today.items.get().find((i) => i.person === personId && i.title.startsWith('Reach out to '));
     const name = item ? item.title.replace(/^Reach out to /, '') : 'this contact';
     if (action === 'logged') {
+      // The only place a shell action runs: Android's notification action callback, never a URI (T-71).
       try {
         await this.logTouch(personId, 'Message', '');
         showToast(`Touch with ${name} logged.`);
@@ -692,6 +712,79 @@ export class Shell {
     }
     // Tap or "Message": the contact sheet, ready to message and log.
     this.contactSheet.set({ personId, name, status: 'From your reach-out reminder' });
+  }
+
+  // --- links (SA-2026-005 S1) ---
+
+  /**
+   * Opens a `superapp://` link for the shell's own screens (`openedBy: 'shell'`) or Android
+   * (`'android'`). A refusal is logged by the opener and shown as one toast (D03 §C.4); nothing opens.
+   */
+  openLink(link: string, caller: 'shell' | 'android' = 'shell'): OpenResult {
+    const r = this.links.open(link, caller);
+    if (r.ok || r.code === 'RATE_LIMITED') return r; // the first one is already opening
+    const appId = appOfLink(link);
+    const name = appId ? this.bundles.get(appId)?.manifest.name : undefined;
+    if (r.code !== 'UNAVAILABLE') showToast("Supra can't open that link.", 'error');
+    else if (this.state.get().safeMode) showToast("Safe mode is on, so apps can't open.", 'error', 6000, { label: 'Open Settings', run: () => this.onShowView('settings') });
+    else showToast(`${name ?? 'That app'} is off. Turn it on in App manager.`, 'error', 6000);
+    return r;
+  }
+
+  /** Why a link to this app cannot open now (quick add shows it), or null. */
+  linkBlocked(appId: string): string | null {
+    const name = this.bundles.get(appId)?.manifest.name;
+    if (!name) return `${appId[0]!.toUpperCase()}${appId.slice(1)} isn't installed`;
+    if (this.state.get().safeMode) return 'Safe mode is on';
+    if (this.lifecycle.get(appId)?.state === 'disabled') return `${name} is off`;
+    return null;
+  }
+
+  private openShellRoute(t: Extract<LinkTarget, { kind: 'shell' }>): void {
+    this.onShowView('home');
+    if (t.route !== 'person') return;
+    // Navigation only: the sheet's buttons still need a tap (T-71).
+    const item = this.today.items.get().find((i) => i.person === t.personId && i.title.startsWith('Reach out to '));
+    this.contactSheet.set({ personId: t.personId, name: item ? item.title.replace(/^Reach out to /, '') : 'this contact', status: 'Opened from a link' });
+  }
+
+  private inbound: string | null = null;
+  private linksOpen = false;
+  private booted = false;
+  private lastInbound = { url: '', at: 0 };
+
+  /** An Android `superapp://` link (cold start or while running). Held until Today is shown. */
+  receiveInbound(url: string): void {
+    // The launch link and a re-delivered intent can arrive twice; the second is dropped quietly.
+    const now = Date.now();
+    if (url === this.lastInbound.url && now - this.lastInbound.at < 2000) return;
+    this.lastInbound = { url, at: now };
+    if (this.linksOpen) return void this.openLink(url, 'android');
+    if (this.booted && !this.state.get().user) {
+      log.warn('nav.refused', { caller: 'android', target: null, pattern: null, code: 'SIGNED_OUT' });
+      return void showToast('Sign in first, then open the link again.');
+    }
+    this.inbound = url;
+  }
+
+  /** Today is on screen (after boot or sign-in): route a link that arrived before it (§5.3 rule 8). */
+  linksReady(): void {
+    this.booted = true;
+    this.linksOpen = true;
+    const url = this.inbound;
+    this.inbound = null;
+    if (url) this.openLink(url, 'android');
+  }
+
+  /** Boot ended on the setup screen: a held link is dropped with a toast. */
+  linksSignedOut(): void {
+    this.booted = true;
+    this.linksOpen = false;
+    if (this.inbound) {
+      this.inbound = null;
+      log.warn('nav.refused', { caller: 'android', target: null, pattern: null, code: 'SIGNED_OUT' });
+      showToast('Sign in first, then open the link again.');
+    }
   }
 
   async setQuietHours(q: QuietHours): Promise<void> {
@@ -910,10 +1003,10 @@ export class Shell {
 
   /**
    * Point an app at a route before it opens (cold start reads it from `app.getContext`), and tell an
-   * already-running app to go there (`app.navigate` event). Returns whether a running app was told.
+   * already-running app opened by a link to go there (`app.navigate { route, openedBy }`).
    */
-  setRoute(appId: string, route: string): void {
-    this.routes.set(appId, route);
+  routeTo(appId: string, route = '/', openedBy?: Caller): boolean {
+    return this.contexts.routeTo(appId, route, openedBy);
   }
 
 
@@ -923,10 +1016,6 @@ export class Shell {
    */
   backToApp(appId: string): boolean {
     return this.backRouting.route(appId, this.lifecycle.get(appId)?.state, (a, t, p) => this.router.emit(a, t, p));
-  }
-
-  navigateRunning(appId: string, route: string): boolean {
-    return this.router.emit(appId, 'app.navigate', { route });
   }
 
   statuses(fn: (s: readonly AppStatus[]) => void): () => void {

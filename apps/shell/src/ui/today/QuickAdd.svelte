@@ -5,6 +5,7 @@
   import { showToast } from '../store.ts';
   import { CATEGORIES, reachPiles, shortName, type AgendaCategory } from '../../today/agenda.ts';
   import { clock, parseQuickAdd, type Person } from '../../today/grammar.ts';
+  import { appLink } from '../../links/links.ts';
 
   const { shell, day, onClose }: { shell: Shell; day: string; onClose: () => void } = $props();
 
@@ -30,6 +31,17 @@
   // Fields the owner set by hand: the grammar no longer fills them (R2 S2, I-14).
   const touched = $state({ kind: false, date: false, time: false, duration: false, category: false });
   const parsed = $derived(parseQuickAdd(title, new Date(), people));
+  // SA-2026-005 M5-13/M5-15 (D03 §5): calories open EatWell prefilled; nothing is logged here.
+  const cal = $derived(parsed.calories);
+  const eatwellBlocked = $derived(cal ? shell.linkBlocked('eatwell') : null);
+
+  function openInEatWell() {
+    if (!cal) return;
+    if (eatwellBlocked) return showToast(`${eatwellBlocked}.`, 'error');
+    const link = appLink('eatwell', '/add', { name: cal.description, kcal: String(cal.kcal), meal: cal.meal });
+    // The sheet closes only once the shell accepted the open; on a refusal it stays, with a toast.
+    if (shell.openLink(link).ok) onClose();
+  }
 
   // Fill untouched fields from what was typed, so the form always shows what will be saved.
   $effect(() => {
@@ -116,6 +128,13 @@
         {/if}
       </p>
     {/if}
+    {#if cal}
+      <div class="cal" data-testid="qa-calories">
+        <span class="chip static">EatWell · {cal.kcal} kcal{cal.meal ? ` · ${cal.meal}` : ''}</span>
+        <button type="button" class="primary" aria-disabled={eatwellBlocked ? 'true' : undefined} aria-describedby={eatwellBlocked ? 'qa-cal-why' : undefined} onclick={openInEatWell}>Open in EatWell</button>
+        {#if eatwellBlocked}<p id="qa-cal-why" class="hint">{eatwellBlocked}</p>{/if}
+      </div>
+    {/if}
 
     <fieldset>
       <legend>Type</legend>
@@ -166,7 +185,7 @@
     {#if error}<p class="error" role="alert">{error}</p>{/if}
     <div class="actions">
       <button type="button" onclick={onClose}>Cancel</button>
-      <button type="submit" class="primary" disabled={busy}>{busy ? 'Saving…' : 'Add'}</button>
+      <button type="submit" class:primary={!cal} disabled={busy}>{busy ? 'Saving…' : cal ? 'Add to agenda' : 'Add'}</button>
     </div>
   </form>
 </div>
@@ -343,6 +362,19 @@
     display: grid;
     grid-template-columns: 1fr 1fr;
     gap: var(--space-3);
+  }
+  .cal {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+    margin-top: var(--space-2);
+  }
+  .cal .hint {
+    flex-basis: 100%;
+  }
+  .cal button[aria-disabled='true'] {
+    opacity: 0.6;
   }
   .actions {
     display: flex;

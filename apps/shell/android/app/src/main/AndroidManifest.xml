@@ -44,7 +44,17 @@
                 <data android:mimeType="image/*" />
             </intent-filter>
 
-            <!-- Reserved, added with their features: superapp:// deep links (M5), optional HOME launcher (open question). -->
+            <!-- superapp:// links from other Android apps and ntfy pushes (SA-2026-005 M5-07, M5-09). Navigation
+                 only: the shell's link parser checks every link against the target app's declared deepLinks
+                 (THREAT_MODEL T-66, T-67, T-71). No permission; singleTask coalesces repeated intents (T-70). -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="superapp" />
+            </intent-filter>
+
+            <!-- Reserved, added with its feature: optional HOME launcher (open question). -->
         </activity>
 
         <!-- Health Connect privacy rationale (ADR-010): required before Health Connect shows Supra's

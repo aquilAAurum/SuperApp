@@ -22,6 +22,21 @@ async function assertAppOwns(engine: SyncEngine, appId: string, collection: stri
   if (existing && existing[field] !== appId) throw new ShellError('SCOPE_DENIED', `${collection} record ${id} belongs to ${String(existing[field])}.`);
 }
 
+/**
+ * T-75 (SA-2026-005 M5-11): an agenda item or glance card may only deep-link to its own app, the
+ * rule `notify.post` already enforces (T-48). Today opens the link, so a link to another app would
+ * bypass `nav.open`. An empty link is allowed.
+ */
+function assertOwnLink(appId: string, collection: string, data: Record<string, unknown> | null): void {
+  if (!APP_OWNED_FIELD[collection] || !data || !('deep_link' in data)) return;
+  const link = data.deep_link;
+  if (link === null || link === undefined || link === '') return;
+  const own = `superapp://${appId}`;
+  if (typeof link !== 'string' || (link !== own && !link.startsWith(`${own}/`))) {
+    throw new ShellError('INVALID_PARAMS', `deep_link must point at this app (${own}/...).`);
+  }
+}
+
 export const READ_REFRESH_MAX_AGE_MS = 10_000;
 
 /** M3 handlers: `data.*` (scopes and declared collections are checked by the router first). */
@@ -46,10 +61,12 @@ export function dataHandlers(engine: SyncEngine): Partial<Record<MethodName, Han
       return r;
     },
     'data.create': async ({ appId }, p) => {
+      assertOwnLink(appId, str(p.collection), p.data as Record<string, unknown>);
       await assertAppOwns(engine, appId, str(p.collection), null, p.data as Record<string, unknown>);
       return engine.data.create(appId, str(p.collection), p.data as Record<string, unknown>, p.id as string | undefined);
     },
     'data.update': async ({ appId }, p) => {
+      assertOwnLink(appId, str(p.collection), p.data as Record<string, unknown>);
       await assertAppOwns(engine, appId, str(p.collection), str(p.id), p.data as Record<string, unknown>);
       return engine.data.update(appId, str(p.collection), str(p.id), p.data as Record<string, unknown>, p.baseVersion as number | undefined);
     },

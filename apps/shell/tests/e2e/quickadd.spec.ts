@@ -95,4 +95,80 @@ test.describe('Quick add and suggestions (Refresh R2 S2)', () => {
     await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
     expect(await scan()).toEqual([]);
   });
+
+  // SA-2026-005 M5-13 (D-4): calories open EatWell prefilled for confirmation; nothing is logged here.
+  test('calories open EatWell prefilled', async ({ page, server }) => {
+    const agendaBefore = server.ops.liveRecords('core_agenda').length;
+    await page.getByTestId('add-button').click();
+    const sheet = page.getByTestId('quick-add');
+    await sheet.getByLabel('What').fill('550 cal chicken & rice');
+    await expect(sheet.getByTestId('qa-calories')).toContainText('EatWell · 550 kcal');
+    // One primary action (D03): Open in EatWell; the agenda submit is secondary and says so.
+    await expect(sheet.locator('button.primary')).toHaveText(['Open in EatWell']);
+    await expect(sheet.getByRole('button', { name: 'Add to agenda' })).toBeVisible();
+    await sheet.getByRole('button', { name: 'Open in EatWell' }).click();
+    await expect(sheet).toBeHidden();
+    const f = page.frameLocator('iframe[data-app-id="eatwell"]');
+    await expect(f.getByRole('heading', { name: 'Quick add calories' })).toBeVisible({ timeout: 10_000 });
+    await expect(f.getByTestId('prefill-source')).toHaveText('From Supra quick add. Check, then tap Add to diary.');
+    await expect(f.getByRole('spinbutton', { name: 'Calories' })).toHaveValue('550');
+    await expect(f.getByLabel('Description (optional)')).toHaveValue('chicken & rice');
+    await expect(f.getByLabel('Meal')).toHaveValue('breakfast'); // EatWell's mealForHour at 10:02
+    await page.waitForTimeout(800);
+    expect(server.ops.liveRecords('eatwell_entries')).toHaveLength(0);
+    expect(server.ops.liveRecords('core_agenda')).toHaveLength(agendaBefore);
+    await f.getByRole('button', { name: 'Add to diary' }).click();
+    await expect.poll(() => server.ops.liveRecords('eatwell_entries').length, { timeout: 15_000 }).toBe(1);
+    expect(server.ops.liveRecords('eatwell_entries')[0]).toMatchObject({ meal: 'breakfast', name: 'chicken & rice', kcal: 550 });
+    expect(server.ops.liveRecords('core_agenda')).toHaveLength(agendaBefore);
+  });
+
+  test('a meal word in the text picks the meal', async ({ page }) => {
+    await page.getByTestId('add-button').click();
+    const sheet = page.getByTestId('quick-add');
+    await sheet.getByLabel('What').fill('dinner 700 kcal pasta');
+    await expect(sheet.getByTestId('qa-calories')).toContainText('EatWell · 700 kcal · dinner');
+    await sheet.getByRole('button', { name: 'Open in EatWell' }).click();
+    const f = page.frameLocator('iframe[data-app-id="eatwell"]');
+    await expect(f.getByLabel('Meal')).toHaveValue('dinner', { timeout: 10_000 });
+    await expect(f.getByLabel('Description (optional)')).toHaveValue('pasta');
+  });
+
+  // M5-15: EatWell cannot open; the reason is visible and the agenda path still works.
+  test('EatWell off: Open in EatWell explains why', async ({ page, server }) => {
+    await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    await page.getByLabel(/safe mode/i).check();
+    await page.getByRole('button', { name: 'Back to launcher' }).click();
+    await page.getByTestId('add-button').click();
+    const sheet = page.getByTestId('quick-add');
+    await sheet.getByLabel('What').fill('550 cal chicken & rice');
+    const open = sheet.getByRole('button', { name: 'Open in EatWell' });
+    await expect(open).toHaveAttribute('aria-disabled', 'true');
+    await expect(open).toHaveAccessibleDescription('Safe mode is on');
+    await expect(sheet.getByText('Safe mode is on', { exact: true })).toBeVisible();
+    await open.focus();
+    await expect(open).toBeFocused(); // still reachable by keyboard and D-pad
+    await page.keyboard.press('Enter'); // activating it shows the reason (Playwright treats aria-disabled as not clickable)
+    await expect(page.getByText('Safe mode is on.', { exact: true })).toBeVisible();
+    await expect(sheet).toBeVisible();
+    await expect(page.locator('iframe[data-app-id]')).toHaveCount(0);
+    await sheet.getByLabel('Task').check();
+    await sheet.getByRole('button', { name: 'Add to agenda' }).click();
+    await expect.poll(() => live(server, '550 cal chicken & rice')).toMatchObject({ kind: 'task', source_app: 'shell' });
+  });
+
+  test('keyboard order with calories: What → Open in EatWell → … → Add to agenda', async ({ page }) => {
+    await page.getByTestId('add-button').click();
+    const sheet = page.getByTestId('quick-add');
+    await sheet.getByLabel('What').fill('550 cal chicken & rice');
+    await page.keyboard.press('Tab');
+    await expect(sheet.getByRole('button', { name: 'Open in EatWell' })).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(sheet.getByLabel('Event')).toBeFocused();
+    await sheet.getByRole('button', { name: 'Cancel' }).focus();
+    await page.keyboard.press('Tab');
+    await expect(sheet.getByRole('button', { name: 'Add to agenda' })).toBeFocused();
+    const scan = (await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).exclude('iframe').analyze()).violations.map((v) => v.id);
+    expect(scan).toEqual([]);
+  });
 });
