@@ -2,7 +2,8 @@ import type { Capabilities } from '@superapp/contracts/capabilities';
 import type { WelcomeMessage } from '@superapp/contracts/envelope';
 import type { FoodLookupResult, FoodSearchResult } from '@superapp/contracts/food';
 import type { HealthReadMetric, HealthReadResult, HealthStatus, HealthWriteRecord, HealthWriteResult, HealthWriteType } from '@superapp/contracts/health';
-import { BridgeClient, PortTransport, type CallOptions, type HostWindow, type Transport } from './client.ts';
+import { FILE_MAX_BASE64, FILE_TOO_LARGE } from '@superapp/contracts/files';
+import { BridgeClient, BridgeError, PortTransport, type CallOptions, type HostWindow, type Transport } from './client.ts';
 import { StandaloneTransport } from './standalone.ts';
 
 export { BridgeClient, BridgeError, PortTransport, SDK_VERSION, type CallOptions, type Transport } from './client.ts';
@@ -98,10 +99,16 @@ export interface SuperApp {
    */
   /** API 1.4 (SA-2026-004 S4). Declare files.read / files.write; each asks for consent once. */
   files: {
-    /** Opens the phone's picker (photo picker or files). Up to 10 files, 25 MB each. */
+    /**
+     * Opens the phone's picker (photo picker or files). Up to 10 files, 25 MB (26,214,400 bytes) each.
+     * Larger files are held back and Supra tells the owner the file is too big; `skipped` counts every file left out.
+     */
     /** `capture: 'environment'` opens the camera for a new photo (API 1.5). */
-    pick(opts?: { accept?: string[]; multiple?: boolean; capture?: 'environment' | 'user' }): Promise<{ files: PickedFile[] }>;
-    /** Stores a file on your server (25 MB max). Apps only ever see their own files. */
+    pick(opts?: { accept?: string[]; multiple?: boolean; capture?: 'environment' | 'user' }): Promise<{ files: PickedFile[]; skipped?: number }>;
+    /**
+     * Stores a file on your server: 25 MB max (26,214,400 bytes, i.e. 34,952,536 base64 characters).
+     * A larger file is refused with INVALID_PARAMS before it is sent. Apps only ever see their own files.
+     */
     upload(f: { name: string; mime: string; dataBase64: string; tags?: string[] }): Promise<{ id: string; name: string; mime: string; size: number }>;
     get(id: string): Promise<PickedFile & { id: string }>;
     /** A short-lived signed link (for sharing or opening outside Supra). */
@@ -217,7 +224,11 @@ export function connect(opts: ConnectOptions): SuperApp {
     },
     files: {
       pick: (opts = {}) => call('files.pick', { ...opts }, { timeoutMs: 120_000 }),
-      upload: (f) => call('files.upload', { ...f }, { timeoutMs: 120_000 }),
+      // Refuse an oversized file here, with the shell's message, instead of posting ~35 MB to be refused.
+      upload: (f) =>
+        typeof f.dataBase64 === 'string' && f.dataBase64.length > FILE_MAX_BASE64
+          ? Promise.reject(new BridgeError({ code: 'INVALID_PARAMS', message: FILE_TOO_LARGE, retryable: false }))
+          : call('files.upload', { ...f }, { timeoutMs: 120_000 }),
       get: (id) => call('files.get', { id }, { timeoutMs: 60_000 }),
       getUrl: (id) => call('files.getUrl', { id }),
     },

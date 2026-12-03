@@ -128,6 +128,7 @@ Each slice ships a debug APK and a D10 device check:
 
 ## Appendix: Change Log
 - 0.1 (2026-11-28): initial; slices S1–S4; decisions D1–D4 for Nick.
+- 0.6 (2026-12-03): Sprint P2-1 fix built (Jules): the `files.upload` schema now holds a whole 25 MiB file (`dataBase64` up to 34,952,536 characters; it stopped at 20,000,000, about 15 MB). The limit lives once in `packages/contracts/src/files.ts` (26,214,400 bytes, the same as `core_files.file.maxSize`) and the schema, SDK and shell all use it. A larger upload is refused with "Files are limited to 25 MB (26,214,400 bytes)." (the SDK refuses it before sending). A picked file over the limit is no longer dropped silently: the app still gets only the files that fit, and the shell shows the owner the same message. Tests at the boundary: 24 MiB accepted, 26 MiB refused (contract, SDK, shell, E2E). Pixel check pending (D10).
 - 0.5 (2026-11-29): S4 built.
   - **Bridge API 1.4:** adds `files.get`, because subapp images allow only `data:` and `blob:` sources, so a server link can't be displayed. SDK 1.4.0 adds `sa.files`, `sa.nav.share` and `sa.onShare`.
   - **Pick:** `files.pick` uses the shell's own file input, which opens Android's photo or document picker; up to 10 files, 25 MB each.

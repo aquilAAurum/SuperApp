@@ -2,7 +2,7 @@
  * Composition root. Wires logger → router → handshake → lifecycle and exposes Svelte-compatible
  * stores to the UI. No domain features live here (spec: the shell is a platform).
  */
-import { API_VERSION, type Capabilities, type Manifest, METHODS, type MethodName } from '@superapp/contracts';
+import { API_VERSION, FILE_TOO_LARGE, type Capabilities, type Manifest, METHODS, type MethodName } from '@superapp/contracts';
 import { log, type LogEntry } from './core/logger.ts';
 import { RingLog } from './core/observable.ts';
 import { BridgeRouter } from './bridge/router.ts';
@@ -15,7 +15,7 @@ import { notifyHandlers } from './notify/handlers.ts';
 import { filesHandlers, type FileRecord } from './files/handlers.ts';
 import { foodHandlers } from './food/handlers.ts';
 import { fileToBase64, pickWithInput } from './files/picker.ts';
-import { cleanShare, shareTargets, type SharedItem } from './files/rules.ts';
+import { cleanShare, MAX_FILE_BYTES, shareTargets, type SharedItem } from './files/rules.ts';
 import { isLauncherApp } from './host/deprecated.ts';
 import { DEFAULT_QUIET_HOURS, deliveryTime, nativeId, validQuietHours, type QuietHours } from './notify/policy.ts';
 import { DEFAULT_REACH, PREF_REACH, REACH_ID, reachNudge, reachPersonOf, validReach, type ReachSetting } from './notify/reach.ts';
@@ -207,8 +207,16 @@ export class Shell {
       foodHandlers({ barcode: (c) => this.server.foodBarcode(c), search: (q) => this.server.foodSearch(q) }, log),
       filesHandlers(
         {
+          // A file over the limit is not read at all (it is reported by size and held back by the handler).
           pick: async (accept, multiple, capture) =>
-            Promise.all((await pickWithInput(accept, multiple, capture)).map(async (f) => ({ name: f.name, mime: f.type || 'application/octet-stream', size: f.size, dataBase64: await fileToBase64(f) }))),
+            Promise.all(
+              (await pickWithInput(accept, multiple, capture)).map(async (f) => ({
+                name: f.name,
+                mime: f.type || 'application/octet-stream',
+                size: f.size,
+                dataBase64: f.size > MAX_FILE_BYTES ? '' : await fileToBase64(f),
+              })),
+            ),
           upload: (appId, f) => this.server.uploadFile(appId, f),
           record: (id) => this.server.fileRecord(id),
           download: (rec) => this.server.downloadFile(rec as FileRecord & { file: string }),
@@ -216,6 +224,10 @@ export class Shell {
           share: (s) => this.broker.share(s),
         },
         log,
+        {
+          tooLarge: (appId, n) =>
+            showToast(`${n === 1 ? 'That file is' : `${n} files are`} too big for ${this.bundles.get(appId)?.manifest.name ?? appId}. ${FILE_TOO_LARGE}`, 'error', 8000),
+        },
       ),
     );
     // Browser builds have no Android notifications: show them as toasts so flows are testable.

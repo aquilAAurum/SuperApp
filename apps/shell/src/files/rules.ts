@@ -2,10 +2,10 @@
  * Files and sharing rules (SA-2026-004 S4, D4, T-49). Pure, so the limits and type matching are
  * unit-tested; the picker, the server and Android supply the bytes.
  */
-import type { Manifest } from '@superapp/contracts';
+import { FILE_MAX_BYTES, type Manifest } from '@superapp/contracts';
 
-/** D4: 25 MB per file. */
-export const MAX_FILE_BYTES = 25 * 1024 * 1024;
+/** D4: 25 MB per file. The limit lives in the contract so the schema, SDK and shell agree (P2-1). */
+export const MAX_FILE_BYTES = FILE_MAX_BYTES;
 export const MAX_PICK_FILES = 10;
 
 const ACCEPT_RE = /^([a-z]+\/(\*|[a-z0-9.+-]+)|\.[a-z0-9]{1,10})$/i;
