@@ -296,16 +296,24 @@ function itemView(c: Checklist, item: Item): HTMLElement {
         const id = `m-${m.key}-${i}`;
         const v = r?.values[m.key]?.[i];
         const input = el('input', { id, type: 'text', inputmode: 'decimal', autocomplete: 'off', maxlength: '12', value: typeof v === 'number' ? String(v) : '' });
+        // WCAG 3.3.1: a value that is not a number is named in text, and is not saved over the last good one.
+        const err = el('span', { id: `${id}-err`, class: 'field-error', hidden: true }, 'Numbers only, e.g. 412 or 1.5. Not saved.');
         input.addEventListener('change', () => {
+          const n = parseNumber(input.value);
+          const invalid = input.value.trim() !== '' && n === null;
+          input.setAttribute('aria-invalid', String(invalid));
+          err.hidden = !invalid;
+          if (invalid) input.setAttribute('aria-describedby', err.id);
+          else input.removeAttribute('aria-describedby');
+          if (invalid) return;
           const values = { ...current().values };
           const arr = Array.from({ length: m.runs }, (_, k) => values[m.key]?.[k] ?? null);
-          arr[i] = parseNumber(input.value);
-          input.setAttribute('aria-invalid', String(input.value.trim() !== '' && arr[i] === null));
+          arr[i] = n;
           values[m.key] = arr;
           void saveResult(c, item, { values });
         });
         const label = m.runs > 1 ? `${m.label}, run ${i + 1} (${m.unit})` : `${m.label} (${m.unit})`;
-        wrap.append(el('div', { class: 'field' }, el('label', { for: id }, label), input));
+        wrap.append(el('div', { class: 'field' }, el('label', { for: id }, label), input, err));
       }
       fs.append(wrap);
     }

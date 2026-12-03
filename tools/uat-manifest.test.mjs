@@ -24,6 +24,8 @@ describe('uat manifest on bridge API 1.5', () => {
     const v = validateManifest(manifest);
     expect(v.ok ? 'ok' : v.errors.join('; ')).toBe('ok');
     expect(JSON.parse(read('subapps/uat/package.json')).version).toBe(manifest.version);
+    // The report names the app version (model.ts APP_VERSION); it must follow the manifest.
+    expect(read('subapps/uat/src/model.ts')).toContain(`export const APP_VERSION = '${manifest.version}';`);
   });
 
   it('meets the API 1.5 rules: no query names in deepLinks, sdk range takes 1.5 shells and the bundled SDK', () => {

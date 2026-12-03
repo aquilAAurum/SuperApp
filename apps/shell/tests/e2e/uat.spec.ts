@@ -153,6 +153,110 @@ test.describe('Test checklist subapp', () => {
     expect(server.ops.liveRecords('uat_results')).toEqual([]);
     expect(server.ops.liveRecords('uat_runs')).toEqual([]);
   });
+
+  // P2-2 D08 (Jane, UAT audit): D03 §C.2 focus order on the Checklist, Item (with numbers) and Report screens.
+  test('keyboard order: Checklist, an item with numbers, and Report (D03 §C.2)', async ({ page, server }) => {
+    await signIn(page);
+    await openUat(page);
+    const f = uat(page);
+    const focused = (l: ReturnType<typeof f.getByRole>) => expect.poll(() => l.evaluate((el) => el === document.activeElement)).toBe(true);
+    await f.getByTestId('open-p2-1').click();
+    const heading = f.getByRole('heading', { level: 1, name: 'P2-1 Pixel checks' });
+    await focused(heading);
+    await page.keyboard.press('Shift+Tab');
+    await expect(f.getByRole('button', { name: 'Back to checklists' })).toBeFocused();
+    await page.keyboard.press('Tab');
+    const firstItem = f.getByTestId('items').getByRole('button').first();
+    for (const target of [f.getByLabel('Build under test'), f.getByTestId('open-report'), f.getByRole('button', { name: 'All', exact: true }), f.getByRole('button', { name: 'Not done', exact: true }), f.getByRole('button', { name: 'Failed or blocked', exact: true }), firstItem]) {
+      await expect(target).toBeFocused();
+      await page.keyboard.press('Tab');
+    }
+
+    // N-1 records two measurements of three runs each: every run field comes first, in order, before
+    // the screenshot tick (D03 §C.2 row 3).
+    await f.getByTestId('item-N-1').click();
+    await focused(f.getByRole('heading', { level: 1 }));
+    await page.keyboard.press('Shift+Tab');
+    await expect(f.getByRole('button', { name: 'Back to list' })).toBeFocused();
+    await page.keyboard.press('Tab');
+    const runs = ['Ready at (Y)', 'adb TotalTime (optional)'].flatMap((m) => [1, 2, 3].map((i) => f.getByLabel(`${m}, run ${i} (ms)`)));
+    const itemOrder = [...runs, f.getByLabel('Taken: P2-1_N-1.png'), f.getByLabel('Label for P2-1_N-1.png'), f.getByLabel('PASS'), f.getByLabel('Note')];
+    for (const target of itemOrder) {
+      await expect(target).toBeFocused();
+      await page.keyboard.press('Tab');
+    }
+    await expect(f.getByRole('button', { name: 'Previous' })).toBeFocused();
+    for (let i = 0; i < itemOrder.length + 1; i++) await page.keyboard.press('Shift+Tab'); // back through every stop to Back
+    await expect(f.getByRole('button', { name: 'Back to list' })).toBeFocused();
+    await page.keyboard.press('Enter');
+    await focused(f.getByTestId('item-N-1')); // Back returns focus to the item's row
+
+    // Report: Back → heading → Share as text → Save .md to my server → the preview.
+    await f.getByTestId('open-report').click();
+    await focused(f.getByRole('heading', { level: 1, name: 'Report: P2-1' }));
+    await page.keyboard.press('Shift+Tab');
+    await expect(f.getByRole('button', { name: 'Back to list' })).toBeFocused();
+    await page.keyboard.press('Tab');
+    for (const target of [f.getByTestId('share'), f.getByTestId('save'), f.getByTestId('report-preview')]) {
+      await expect(target).toBeFocused();
+      await page.keyboard.press('Tab');
+    }
+    await f.getByRole('button', { name: 'Back to list' }).click();
+    await focused(f.getByTestId('open-report'));
+    expect(server.ops.liveRecords('uat_results')).toEqual([]); // moving around writes nothing
+  });
+
+  // P2-2 D08 (Jane, UAT audit) U-1: WCAG 3.3.1, an entry that is not a number is named in text and
+  // never replaces the saved value.
+  test('a measurement that is not a number is explained and not saved', async ({ page, server }) => {
+    await signIn(page);
+    await openUat(page);
+    await openItem(page, 'p2-1', 'N-1');
+    const f = uat(page);
+    const run1 = f.getByLabel('Ready at (Y), run 1 (ms)');
+    await run1.fill('412');
+    await run1.press('Tab');
+    await expect.poll(() => server.ops.liveRecords('uat_results').find((r) => r.item === 'N-1')?.values, { timeout: 15_000 }).toEqual({ ready: [412, null, null] });
+    await run1.fill('41O');
+    await run1.press('Tab');
+    await expect(run1).toHaveAttribute('aria-invalid', 'true');
+    await expect(run1).toHaveAccessibleDescription('Numbers only, e.g. 412 or 1.5. Not saved.');
+    await expect(f.locator('#m-ready-0-err')).toBeVisible();
+    await axe(page);
+    await f.getByLabel('Note').fill('typo check');
+    await f.getByLabel('Note').blur();
+    await expect.poll(() => server.ops.liveRecords('uat_results').find((r) => r.item === 'N-1')?.note, { timeout: 15_000 }).toBe('typo check');
+    expect(server.ops.liveRecords('uat_results').find((r) => r.item === 'N-1')?.values).toEqual({ ready: [412, null, null] });
+    await run1.fill('41.5');
+    await run1.press('Tab');
+    await expect(run1).toHaveAttribute('aria-invalid', 'false');
+    await expect(f.locator('#m-ready-0-err')).toBeHidden();
+    await expect.poll(() => server.ops.liveRecords('uat_results').find((r) => r.item === 'N-1')?.values, { timeout: 15_000 }).toEqual({ ready: [41.5, null, null] });
+  });
+
+  // P2-2 D08 (Jane, UAT audit): D03 §D asks for AA in both themes; the Pixel 7 profile renders light.
+  test('every screen meets WCAG 2.1 AA in the dark theme', async ({ page, server }) => {
+    void server;
+    await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
+    await signIn(page);
+    await openUat(page);
+    const f = uat(page);
+    await expect(f.locator('html')).toHaveAttribute('data-theme', 'dark');
+    await axe(page);
+    await f.getByTestId('open-p2-1').click();
+    await expect(f.getByRole('heading', { level: 1, name: 'P2-1 Pixel checks' })).toBeVisible();
+    await axe(page);
+    await f.getByTestId('item-N-1').click();
+    await f.getByLabel('FAIL').check();
+    await f.getByLabel('Ready at (Y), run 1 (ms)').fill('x');
+    await f.getByLabel('Ready at (Y), run 1 (ms)').press('Tab');
+    await expect(f.locator('#m-ready-0-err')).toBeVisible();
+    await axe(page);
+    await f.getByRole('button', { name: 'Back to list' }).click();
+    await f.getByTestId('open-report').click();
+    await expect(f.getByRole('heading', { level: 1, name: 'Report: P2-1' })).toBeVisible();
+    await axe(page);
+  });
 });
 
 async function openItemAfterRestart(page: Page): Promise<void> {

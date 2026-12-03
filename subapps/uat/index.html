@@ -15,7 +15,7 @@
         --surface-2: #eef1f4;
         --text: #12161c;
         --muted: #586170;
-        --border: #8a939e;
+        --border: #7c8591; /* 3.4:1 on --bg, 3.7:1 on --surface: input boundaries meet WCAG 1.4.11 */
         --accent: #00747a;
         --accent-text: #ffffff;
         --danger: #b3261e;
@@ -58,6 +58,8 @@
       .strong { font-weight: 600; }
       .block { display: block; }
       .hint { font-size: 0.875rem; color: var(--muted); font-weight: 400; }
+      .field-error { color: var(--danger); font-size: 0.875rem; font-weight: 600; }
+      .field-error[hidden] { display: none; }
       .error { color: var(--danger); max-width: 560px; margin: 0 auto; padding: 0 16px; }
       .status { max-width: 560px; margin: 0 auto; padding: 8px 16px 24px; color: var(--muted); min-height: 1.5em; }
       button, input, textarea { font: inherit; color: inherit; }
