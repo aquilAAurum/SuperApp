@@ -71,7 +71,7 @@ describe('manifest', () => {
 });
 
 // M5-01 (API 1.6, SA-2026-005 §5.1): deep-link patterns may declare query names.
-describe('manifest deepLinks (API 1.6)', () => {
+describe('deepLinks query names', () => {
   const withLinks = (deepLinks: unknown) => validateManifest({ ...goodManifest, deepLinks });
   it.each([['/add?name&kcal&meal'], ['/person/:id'], ['/new?name&email'], ['/'], ['/?q'], ['/a?' + Array.from({ length: 10 }, (_, i) => `n${i}`).join('&')]])('accepts %s', (p) => {
     expect(withLinks([p]).ok).toBe(true);
@@ -89,6 +89,11 @@ describe('manifest deepLinks (API 1.6)', () => {
     const res = withLinks([p]);
     expect(res.ok).toBe(false);
     if (!res.ok) expect(res.errors.join(' ')).toMatch(/deepLinks/);
+  });
+  it('checks uniqueness on its own (the regex alone accepts a duplicate name)', () => {
+    expect(/^\/[A-Za-z0-9/:_-]*(\?[a-z][a-z0-9_]{0,31}(&[a-z][a-z0-9_]{0,31}){0,9})?$/.test('/add?a&a')).toBe(true);
+    expect(parseDeepLinkPattern('/add?a&a')).toBeNull();
+    expect(parseDeepLinkPattern('/add?a&b')).not.toBeNull();
   });
   it('splits a pattern into segments and query names', () => {
     expect(parseDeepLinkPattern('/add?name&kcal&meal')).toEqual({ pattern: '/add?name&kcal&meal', segments: ['add'], query: ['name', 'kcal', 'meal'] });
