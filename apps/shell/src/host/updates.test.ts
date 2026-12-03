@@ -3,7 +3,7 @@ import { zipSync } from 'fflate';
 import { describe, expect, it } from 'vitest';
 import { MemoryKv } from '../sync/kv.ts';
 import { compareVersions } from '@superapp/contracts';
-import { ROLLBACK_REFUSALS, SubappUpdater, verifyBundle, type SubappRecord } from './updates.ts';
+import { rollbackRefusal, SubappUpdater, verifyBundle, type SubappRecord } from './updates.ts';
 
 const logs: { level: string; msg: string; fields: Record<string, unknown> }[] = [];
 const logger = {
@@ -145,7 +145,7 @@ describe('SubappUpdater', () => {
   });
 });
 
-describe('manual rollback (SA-2026-005 M5-21, M5-22, T-74)', () => {
+describe('manual rollback (SA-2026-005 M5-21, M5-22, T-74 amended)', () => {
   async function installed(builtin = '1.0.0') {
     const ctx = setup({ hello: builtin });
     ctx.server.publish('hello', '1.1.0');
@@ -190,7 +190,7 @@ describe('manual rollback (SA-2026-005 M5-21, M5-22, T-74)', () => {
       throw new Error('offline');
     };
     expect(await u.manualRollback('hello')).toEqual({ rolledBack: false, reason: 'needs_server' });
-    expect(ROLLBACK_REFUSALS.needs_server).toMatch(/^Needs your server/);
+    expect(rollbackRefusal('needs_server', '1.1.0')).toMatch(/^Needs your server/);
     expect((await u.current('hello'))?.manifest.version).toBe('1.2.0');
     expect(await u.rollbackTarget('hello')).toBe('1.1.0');
   });
@@ -206,6 +206,40 @@ describe('manual rollback (SA-2026-005 M5-21, M5-22, T-74)', () => {
     expect((await u.current('hello'))?.manifest.version).toBe('1.2.0');
     expect(logs.filter((l) => l.msg === 'bundles.rollback_refused').map((l) => l.fields.reason)).toEqual(['not_listed', 'changed']);
     expect(logs.some((l) => l.msg === 'bundles.rolled_back')).toBe(false);
+  });
+
+  it('fetches a fresh server list on every attempt (no cached list)', async () => {
+    const { u, server } = await installed();
+    let lists = 0;
+    const real = server.listSubapps.bind(server);
+    server.listSubapps = async () => {
+      lists++;
+      return real();
+    };
+    const kept = server.records.find((r) => r.version === '1.1.0')!;
+    server.records = server.records.filter((r) => r !== kept);
+    expect(await u.manualRollback('hello')).toEqual({ rolledBack: false, reason: 'not_listed' });
+    server.records.push(kept); // listed again a moment later
+    expect(await u.manualRollback('hello')).toEqual({ rolledBack: true, from: '1.2.0', to: '1.1.0' });
+    expect(lists).toBe(2);
+  });
+
+  it('refuses a target on the never-offered-again list, and one whose stored manifest no longer validates', async () => {
+    const { kv, make } = await installed();
+    const state = (await kv.get<Record<string, { bad: string[] }>>('meta', 'subapps:state'))!;
+    state.hello!.bad.push('1.1.0');
+    await kv.commit([{ table: 'meta', key: 'subapps:state', value: state }]);
+    expect(await make().manualRollback('hello')).toEqual({ rolledBack: false, reason: 'never_again' });
+    state.hello!.bad = [];
+    await kv.commit([{ table: 'meta', key: 'subapps:state', value: state }]);
+    const stored = (await kv.get<{ manifest: Record<string, unknown> }>('meta', 'subapps:bundle:hello@1.1.0'))!;
+    await kv.commit([{ table: 'meta', key: 'subapps:bundle:hello@1.1.0', value: { ...stored, manifest: { ...stored.manifest, version: '9.9.9' } } }]);
+    expect(await make().manualRollback('hello')).toEqual({ rolledBack: false, reason: 'damaged' });
+    await kv.commit([{ table: 'meta', key: 'subapps:bundle:hello@1.1.0', value: { ...stored, manifest: { ...stored.manifest, car: {} } } }]);
+    expect(await make().manualRollback('hello')).toEqual({ rolledBack: false, reason: 'damaged' });
+    expect((await make().current('hello'))?.manifest.version).toBe('1.2.0');
+    expect(rollbackRefusal('damaged', '1.1.0')).toBe("Can't roll back: the kept copy of 1.1.0 is damaged.");
+    expect(rollbackRefusal('never_again', '1.1.0')).toBe("Can't roll back: 1.1.0 is on the never-offered list.");
   });
 
   it('refuses a version already marked never-offered-again by a crash rollback', async () => {

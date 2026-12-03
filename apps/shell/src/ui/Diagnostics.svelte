@@ -7,7 +7,7 @@
   import type { AppStatus } from '../host/lifecycle.ts';
   import { DEPRECATED_APPS } from '../host/deprecated.ts';
 
-  const { shell, onBack, onOpen }: { shell: Shell; onBack: () => void; onOpen: (appId: string) => void } = $props();
+  const { shell, onBack, onOpen, onExport }: { shell: Shell; onBack: () => void; onOpen: (appId: string) => void; onExport: () => void } = $props();
   // `shell` is a constant composition root and is never reassigned.
   // svelte-ignore state_referenced_locally
   const shellState = shell.state;
@@ -43,6 +43,10 @@
   <button type="button" onclick={onBack} aria-label="Back to launcher">←</button>
   <h1>Diagnostics</h1>
 </header>
+
+<section class="section">
+  <button type="button" data-nav="exportlogs" onclick={onExport}>Export logs</button>
+</section>
 
 <section class="section" aria-labelledby="health-h">
   <h2 id="health-h">Health</h2>

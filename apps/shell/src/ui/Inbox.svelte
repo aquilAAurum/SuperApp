@@ -4,7 +4,8 @@
   import type { InboxItem } from '../notify/inbox.ts';
   import { showToast } from './store.ts';
 
-  // SA-2026-005 M5-25: notifications apps posted, newest first, from the local mirror (works offline).
+  // SA-2026-005 M5-25, D03 §C.1–C.3: notifications apps posted, newest first, from the local mirror
+  // (works offline; read marks sync later).
   const { shell, onBack }: { shell: Shell; onBack: () => void } = $props();
   // svelte-ignore state_referenced_locally
   const changed = shell.inboxChanged;
@@ -28,55 +29,69 @@
   });
 
   const appName = (id: string) => shell.bundles.get(id)?.manifest.name ?? id;
-  function when(d: Date): string {
+  const time = (d: Date) => d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+  function dayLabel(d: Date): string {
     const now = new Date();
-    const time = d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
-    if (d.toDateString() === now.toDateString()) return time;
-    const y = new Date(now);
-    y.setDate(now.getDate() - 1);
-    if (d.toDateString() === y.toDateString()) return `yesterday ${time}`;
-    return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+    if (d.toDateString() === now.toDateString()) return 'Today';
+    const y = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+    if (d.toDateString() === y.toDateString()) return 'Yesterday';
+    return d.toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' });
   }
+  const groups = $derived.by(() => {
+    const out: { label: string; items: InboxItem[] }[] = [];
+    for (const i of items) {
+      const label = dayLabel(i.at);
+      if (out.at(-1)?.label === label) out.at(-1)!.items.push(i);
+      else out.push({ label, items: [i] });
+    }
+    return out;
+  });
 
   async function open(i: InboxItem) {
     if (!(await shell.openInboxItem(i))) {
-      showToast(`${appName(i.appId)} is not available. Enable it in Settings → App manager.`, 'error');
-      await load();
+      showToast(`${appName(i.appId)} is off or not installed. Turn it on in App manager.`, 'error');
+      await shell.refreshInbox();
     }
   }
 
   async function markAll() {
+    if (unread === 0) return showToast('Nothing unread.');
     const n = await shell.inbox.markAllRead();
-    await load();
-    showToast(n ? `Marked ${n} as read.` : 'Nothing unread.');
+    await shell.refreshInbox();
+    showToast(`Marked ${n} as read.`);
   }
 </script>
 
 <header class="bar">
-  <button type="button" onclick={onBack} aria-label="Back to Settings">←</button>
+  <button type="button" onclick={onBack} aria-label="Back">←</button>
   <h1 tabindex="-1" bind:this={heading}>Inbox</h1>
-  <button type="button" class="mark" onclick={markAll} disabled={unread === 0}>Mark all read</button>
+  <button type="button" class="mark" onclick={markAll} aria-disabled={unread === 0 ? 'true' : undefined}>Mark all read</button>
 </header>
 
 <section class="section" aria-label="Notifications">
-  {#if loaded && items.length === 0}
+  {#if !loaded}
+    <p class="muted" role="status">Loading…</p>
+  {:else if items.length === 0}
     <p class="muted" data-testid="inbox-empty">Nothing yet. Apps' notifications appear here.</p>
   {:else}
-    <ul class="list" data-testid="inbox">
-      {#each items as i (i.id)}
-        <li>
-          <button type="button" class="row" data-testid="inbox-item" data-read={i.read} onclick={() => open(i)}>
-            <span class="head">
-              {#if !i.read}<span class="dot" aria-hidden="true">●</span><span class="sr">Unread:</span>{/if}
-              <span class="app">{appName(i.appId)}</span> · <time datetime={i.at.toISOString()}>{when(i.at)}</time>
-            </span>
-            <span class="title">{i.title}</span>
-            {#if i.body}<span class="body">{i.body}</span>{/if}
-          </button>
-        </li>
-      {/each}
-    </ul>
-    <p class="muted small">Kept for 30 days.</p>
+    {#each groups as g (g.label)}
+      <h2>{g.label}</h2>
+      <ul class="list" data-testid="inbox">
+        {#each g.items as i (i.id)}
+          <li>
+            <button type="button" class="row" data-testid="inbox-item" data-read={i.read} onclick={() => open(i)}>
+              <span class="head">
+                {#if !i.read}<span class="dot" aria-hidden="true">●</span><span class="sr">Unread. </span>{/if}
+                <span class="app">{appName(i.appId)}</span><span class="sr">,</span> · <time datetime={i.at.toISOString()}>{time(i.at)}</time><span class="sr">.</span>
+              </span>
+              <span class="title">{i.title}</span>
+              {#if i.body}<span class="body">{i.body}</span>{/if}
+            </button>
+          </li>
+        {/each}
+      </ul>
+    {/each}
+    <p class="muted small">Items are removed after 30 days.</p>
   {/if}
 </section>
 
@@ -96,18 +111,27 @@
     min-width: var(--tap-target);
     padding: 0;
   }
+  .mark[aria-disabled='true'] {
+    opacity: 0.6;
+  }
   h1 {
     flex: 1;
     font-size: var(--font-size-lg);
     font-weight: var(--weight-semibold);
     margin: 0;
   }
+  h2 {
+    font-size: var(--font-size-sm);
+    font-weight: var(--weight-semibold);
+    color: var(--color-text-muted);
+    margin: var(--space-3) 0 var(--space-2);
+  }
   .section {
-    padding: var(--space-4);
+    padding: 0 var(--space-4) var(--space-4);
   }
   .list {
     list-style: none;
-    margin: 0 0 var(--space-3);
+    margin: 0;
     padding: 0;
     border: 1px solid var(--color-border);
     border-radius: var(--radius-md);

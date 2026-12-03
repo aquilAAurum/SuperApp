@@ -65,17 +65,28 @@ export interface UpdaterSummary {
   bytes: number | null;
 }
 
-export type ManualRollbackRefusal = 'no_target' | 'missing' | 'needs_server' | 'not_listed' | 'changed';
+export type ManualRollbackRefusal = 'no_target' | 'missing' | 'needs_server' | 'not_listed' | 'changed' | 'never_again' | 'damaged';
 export type ManualRollbackResult = { rolledBack: true; from: string; to: string } | { rolledBack: false; reason: ManualRollbackRefusal };
 
-/** What the owner reads when a manual rollback is refused. */
-export const ROLLBACK_REFUSALS: Readonly<Record<ManualRollbackRefusal, string>> = {
-  no_target: 'There is no earlier version to roll back to.',
-  missing: 'The earlier version is no longer stored on this phone.',
-  needs_server: 'Needs your server. Roll back when you are connected.',
-  not_listed: 'Your server no longer lists that version, so it cannot be trusted.',
-  changed: 'That version changed on your server since it was installed, so it cannot be trusted.',
-};
+/** What the owner reads when a manual rollback is refused (D03 §C.3). Each refusal changes nothing. */
+export function rollbackRefusal(reason: ManualRollbackRefusal, version: string | null): string {
+  const v = version ?? 'that version';
+  switch (reason) {
+    case 'needs_server':
+      return 'Needs your server. Roll back when you are connected.';
+    case 'not_listed':
+      return `Can't roll back: your server no longer lists ${v}.`;
+    case 'changed':
+      return `Can't roll back: your server's copy of ${v} has changed.`;
+    case 'never_again':
+      return `Can't roll back: ${v} is on the never-offered list.`;
+    case 'missing':
+    case 'damaged':
+      return `Can't roll back: the kept copy of ${v} is damaged.`;
+    default:
+      return "Can't roll back: there is no earlier published version kept.";
+  }
+}
 
 export type CheckResult = { appId: string; version: string; outcome: 'installed' | 'rejected'; reason?: string };
 
@@ -205,11 +216,14 @@ export class SubappUpdater {
   }
 
   /**
-   * One-tap manual rollback (SA-2026-005 M5-21, M5-22; T-74). Only to the kept previous version, and
-   * only while the server still lists that version with the SHA-256 stored when it was installed:
-   * a version the server withdrew, or one whose record changed, is refused. While the server cannot
-   * be reached the rollback is refused (Q-3 (a)). The version rolled back from is never offered
-   * again, as after a crash (Q-2 (a)); a newer one still installs.
+   * One-tap manual rollback (SA-2026-005 M5-21, M5-22; T-74 as amended 2026-12-03). Only to the
+   * kept previous *published* version (rolling back to the APK copy, D03 A-1, is not approved).
+   * Before activating: a fresh server list (fetched now, never cached) must hold the target with the
+   * SHA-256 stored at install; the target must not be on the never-offered-again list; its stored
+   * manifest must still validate with the same id and version. Server unreachable → refused (Q-3 (a)).
+   * Every refusal changes nothing. The version rolled back from is never offered again, as after a
+   * crash (Q-2 (a)); a newer one still installs. Called only from the App manager (no bridge method
+   * or link reaches it, T-71).
    */
   async manualRollback(appId: string): Promise<ManualRollbackResult> {
     await this.load();
@@ -220,8 +234,11 @@ export class SubappUpdater {
       return { rolledBack: false, reason };
     };
     if (!a || !target) return refuse('no_target');
+    if (a.bad.includes(target)) return refuse('never_again');
     const stored = await this.deps.kv.get<StoredBundle>('meta', bundleKey(appId, target));
     if (!stored) return refuse('missing');
+    const v = validateManifest(stored.manifest);
+    if (!v.ok || v.manifest.id !== appId || v.manifest.version !== target || typeof stored.html !== 'string' || !/^[0-9a-f]{64}$/.test(stored.sha256)) return refuse('damaged');
     let records: SubappRecord[];
     try {
       records = await this.deps.source.listSubapps();
@@ -232,7 +249,7 @@ export class SubappUpdater {
     if (listed.length === 0) return refuse('not_listed');
     if (!listed.some((r) => r.sha256 === stored.sha256)) return refuse('changed');
     // The state may have moved while the server answered (an update check, a crash rollback).
-    if (a.current === null || a.previous !== target) return refuse('no_target');
+    if (a.current === null || a.previous !== target || a.bad.includes(target)) return refuse('no_target');
     const r = await this.rollback(appId, 'manual');
     return r.rolledBack ? { rolledBack: true, from: r.from, to: target } : refuse('no_target');
   }

@@ -28,10 +28,10 @@ import { SubappLifecycle, type AppStatus } from './host/lifecycle.ts';
 import { domFrameFactory } from './host/frames.ts';
 import { loadBuiltinBundles, type BundleRef } from './host/bundles.ts';
 import { BackRouting } from './host/back.ts';
-import { ROLLBACK_REFUSALS, SubappUpdater, type CheckResult, type InstalledBundle } from './host/updates.ts';
+import { rollbackRefusal, SubappUpdater, type CheckResult, type InstalledBundle } from './host/updates.ts';
 import { appManagerRows, type AppManagerRow } from './host/app-manager.ts';
 import { NotificationInbox, type InboxItem } from './notify/inbox.ts';
-import { buildExport, shareText, type ExportBundle } from './diagnostics/export.ts';
+import { buildExport, sharePayload, type ExportBundle } from './diagnostics/export.ts';
 import { visible } from './sync/data.ts';
 import { CapabilityBroker } from './native/CapabilityBroker.ts';
 import { ServerClient, type Reachability, type SignedInUser } from './server/ServerClient.ts';
@@ -134,8 +134,10 @@ export class Shell {
   readonly disabledApps: Writable<string[]> = writable([]);
   /** Notification inbox (SA-2026-005 M5-24..M5-26). */
   readonly inbox: NotificationInbox;
-  /** Bumped when inbox rows change, so the inbox screen and its unread count reload. */
+  /** Bumped when inbox rows change, so the inbox screen reloads. */
   readonly inboxChanged: Writable<number> = writable(0);
+  /** Unread inbox rows that are due (Settings row, Today header button). */
+  readonly inboxUnread: Writable<number> = writable(0);
   private builtinSizes = new Map<string, number | null>();
 
   private readonly handlers: Partial<Record<MethodName, Handler>>;
@@ -201,7 +203,7 @@ export class Shell {
       deviceId: () => this.state.get().deviceId,
       logger: log,
     });
-    this.sync.watch('core_notifications', () => this.inboxChanged.update((n) => n + 1));
+    this.sync.watch('core_notifications', () => void this.refreshInbox());
     this.today = new TodayService({
       sync: this.sync,
       health: this.broker.health,
@@ -484,6 +486,7 @@ export class Shell {
       .then((off) => this.cleanups.push(off));
     // The inbox reads from the mirror (offline too); tracking it keeps it in catch-up and realtime.
     void this.sync.refresh('core_notifications');
+    void this.refreshInbox();
     const updates = setInterval(() => void this.checkForUpdates(), Shell.UPDATE_INTERVAL_MS);
     this.cleanups.push(() => clearInterval(updates));
     void this.onResume();
@@ -491,6 +494,7 @@ export class Shell {
 
   async onResume(): Promise<void> {
     void this.checkIncomingShare();
+    void this.refreshInbox(); // held rows become due while Supra sleeps
     const r = await this.refreshReachability();
     if (r.state !== 'online') return;
     const schema = await this.server.schemaVersion();
@@ -700,17 +704,18 @@ export class Shell {
    */
   async rollbackApp(appId: string): Promise<{ ok: boolean; message: string }> {
     const name = this.bundles.get(appId)?.manifest.name ?? appId;
+    const target = await this.updater.rollbackTarget(appId);
     if (this.state.get().reachability.state !== 'online') await this.refreshReachability();
     if (this.state.get().reachability.state !== 'online') {
       log.warn('bundles.rollback_refused', { appId, reason: 'needs_server' });
-      return { ok: false, message: ROLLBACK_REFUSALS.needs_server };
+      return { ok: false, message: rollbackRefusal('needs_server', target) };
     }
     const r = await this.updater.manualRollback(appId);
-    if (!r.rolledBack) return { ok: false, message: ROLLBACK_REFUSALS[r.reason] };
-    const wasRunning = this.isRunning(appId);
-    if (wasRunning) {
+    if (!r.rolledBack) return { ok: false, message: rollbackRefusal(r.reason, target) };
+    if (this.isRunning(appId)) {
       this.lifecycle.close(appId, 'rolled_back');
       this.onAppClosed(appId);
+      showToast(`${name} was closed to roll it back.`);
     }
     const back = await this.updater.current(appId);
     const ref = back ? serverRef(back) : this.builtins.get(appId);
@@ -719,10 +724,16 @@ export class Shell {
       this.bundles.set(appId, ref);
       this.lifecycle.register(ref);
     }
-    return { ok: true, message: `${wasRunning ? `${name} was closed and ` : `${name} `}rolled back to ${r.to}. ${r.from} won't be offered again.` };
+    return { ok: true, message: `${name} rolled back to ${r.to}. ${r.from} won't be offered again.` };
   }
 
   // --- notification inbox (SA-2026-005 M5-25) ---
+
+  async refreshInbox(): Promise<void> {
+    const items = await this.inbox.items().catch(() => []);
+    this.inboxUnread.set(items.filter((i) => !i.read).length);
+    this.inboxChanged.update((n) => n + 1);
+  }
 
   /**
    * A tap on an inbox row: mark it read, then open its app on the deep link (already limited to the
@@ -743,10 +754,8 @@ export class Shell {
   async buildLogExport(now: Date = new Date()): Promise<ExportBundle> {
     const apps = await this.appManager();
     const t = this.bootTiming.get();
-    const webView = await this.broker
-      .device()
-      .then((d) => d.webViewVersion || navigator.userAgent)
-      .catch(() => navigator.userAgent);
+    const dev = await this.broker.device().catch(() => null);
+    const webView = dev?.webViewVersion || navigator.userAgent;
     return buildExport({
       logs: this.logs.all(),
       rejections: this.router.rejections.all(),
@@ -755,6 +764,7 @@ export class Shell {
         shellVersion: SHELL_VERSION,
         apiVersion: API_VERSION,
         platform: this.broker.platform,
+        osVersion: dev?.osVersion ?? '',
         webView,
         reachability: this.state.get().reachability.state,
         lastStart: { snapshotMs: t.snapshotMs, readyMs: t.readyMs, paintedMs: t.paintedMs, writeMs: t.writeMs },
@@ -776,16 +786,14 @@ export class Shell {
     return { id, bundle };
   }
 
-  /** Share after export (Q-6 (a)): a text summary through the existing share; the zip stays on the server. */
-  async shareLogExport(id: string, bundle: ExportBundle): Promise<'shared' | 'copied' | 'failed'> {
-    const text = shareText(id, bundle);
-    if (await this.broker.share({ title: 'Supra diagnostics', text }).catch(() => false)) return 'shared';
-    try {
-      await navigator.clipboard.writeText(text);
-      return 'copied';
-    } catch {
-      return 'failed';
-    }
+  /**
+   * Share after export (Q-6 (a), D03 §C.5): the redacted text summary through the existing share, as
+   * title and text only (never the share `url` field, T-73); the zip stays on the server.
+   */
+  async shareLogExport(id: string, bundle: ExportBundle): Promise<boolean> {
+    const ok = await this.broker.share(sharePayload(id, bundle)).catch(() => false);
+    log.info('diagnostics.shared', { held: !ok });
+    return ok;
   }
 
   async setSafeMode(on: boolean): Promise<void> {

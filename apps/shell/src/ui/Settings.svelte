@@ -30,16 +30,16 @@
     showToast(on ? 'Safe mode on: all subapps disabled.' : 'Safe mode off.');
   }
 
-  // SA-2026-005 S2: the inbox's unread count and the number of apps, for the System rows.
+  // SA-2026-005 S2 (D03 §C.1): the inbox's unread count and the App manager's attention count.
   // svelte-ignore state_referenced_locally
-  const inboxChanged = shell.inboxChanged;
-  let unread = $state(0);
+  const inboxUnread = shell.inboxUnread;
+  let appsValue = $state('');
   $effect(() => {
-    void $inboxChanged;
-    void shell.inbox.items().then((items) => (unread = items.filter((i) => !i.read).length));
+    void shell.appManager().then((rows) => {
+      const look = rows.filter((r) => r.lastError || !r.sdkOk || r.state === 'crashed').length;
+      appsValue = look ? `${look} needs a look` : `${rows.length} apps`;
+    });
   });
-  // svelte-ignore state_referenced_locally
-  const appCount = shell.bundles.size;
 
   // svelte-ignore state_referenced_locally
   const quiet = shell.quietHours;
@@ -122,21 +122,21 @@
   <h2 id="system-h">System</h2>
   <ul class="nav">
     <li>
-      <button type="button" class="navrow" onclick={() => onNavigate('sync')} aria-describedby="sync-row-state">
+      <button type="button" class="navrow" data-nav="sync" onclick={() => onNavigate('sync')} aria-describedby="sync-row-state">
         <span class="nl">Sync centre</span><span class="nv" id="sync-row-state" aria-hidden="true" data-state={$syncState.label}>{$syncState.label === 'Pending' ? `Pending (${$syncState.queued})` : $syncState.label}</span>
       </button>
     </li>
     <li>
-      <button type="button" class="navrow" onclick={() => onNavigate('permissions')} aria-describedby="perm-row-state"><span class="nl">Permissions</span><span class="nv" id="perm-row-state" aria-hidden="true">{grantCount} decided</span></button>
+      <button type="button" class="navrow" data-nav="inbox" data-testid="settings-inbox" onclick={() => onNavigate('inbox')} aria-describedby="inbox-row-state"><span class="nl">Inbox</span><span class="nv" id="inbox-row-state" aria-hidden="true">{$inboxUnread ? `${$inboxUnread} unread` : 'Nothing new'}</span></button>
     </li>
     <li>
-      <button type="button" class="navrow" onclick={() => onNavigate('appmanager')} aria-describedby="apps-row-state"><span class="nl">App manager</span><span class="nv" id="apps-row-state" aria-hidden="true">{appCount} apps</span></button>
+      <button type="button" class="navrow" data-nav="appmanager" onclick={() => onNavigate('appmanager')} aria-describedby="apps-row-state"><span class="nl">App manager</span><span class="nv" id="apps-row-state" aria-hidden="true">{appsValue}</span></button>
     </li>
     <li>
-      <button type="button" class="navrow" onclick={() => onNavigate('inbox')} aria-describedby="inbox-row-state" data-testid="settings-inbox"><span class="nl">Inbox</span><span class="nv" id="inbox-row-state" aria-hidden="true">{unread ? `${unread} unread` : 'All read'}</span></button>
+      <button type="button" class="navrow" data-nav="permissions" onclick={() => onNavigate('permissions')} aria-describedby="perm-row-state"><span class="nl">Permissions</span><span class="nv" id="perm-row-state" aria-hidden="true">{grantCount} decided</span></button>
     </li>
     <li>
-      <button type="button" class="navrow" onclick={() => onNavigate('diagnostics')}><span class="nl">Diagnostics</span></button>
+      <button type="button" class="navrow" data-nav="diagnostics" onclick={() => onNavigate('diagnostics')}><span class="nl">Diagnostics</span></button>
     </li>
   </ul>
 </section>
