@@ -47,3 +47,25 @@ describe('published/ folder', () => {
     expect(checkPublished(join(tmpdir(), 'does-not-exist-pub'))).toEqual([]);
   });
 });
+
+// M5-01 (API 1.6): the new deepLinks rule still accepts every manifest in the repository.
+describe('manifests in the repository (API 1.6)', () => {
+  it('every subapp manifest in subapps/ and published/ passes validateManifest', async () => {
+    const { readdirSync, readFileSync } = await import('node:fs');
+    const { validateManifest } = await import('../packages/contracts/src/manifest.ts');
+    const root = new URL('..', import.meta.url).pathname;
+    const files = [
+      ...readdirSync(join(root, 'subapps')).map((d) => join(root, 'subapps', d, 'app.json')),
+      ...readdirSync(join(root, 'published')).flatMap((d) =>
+        readdirSync(join(root, 'published', d))
+          .filter((f) => f.endsWith('.json'))
+          .map((f) => join(root, 'published', d, f)),
+      ),
+    ];
+    expect(files.length).toBeGreaterThan(4);
+    for (const f of files) {
+      const res = validateManifest(JSON.parse(readFileSync(f, 'utf8')));
+      expect(res.ok ? 'ok' : `${f}: ${res.errors.join('; ')}`).toBe('ok');
+    }
+  });
+});

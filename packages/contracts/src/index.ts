@@ -5,6 +5,7 @@ export * from './topics.ts';
 export * from './scopes.ts';
 export * from './envelope.ts';
 export * from './manifest.ts';
+export * from './links.ts';
 export * from './methods.ts';
 export * from './capabilities.ts';
 export * from './health.ts';
