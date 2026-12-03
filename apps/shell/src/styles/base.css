@@ -15,7 +15,8 @@ body {
   width: 100%;
   overflow: hidden;
   overscroll-behavior: none;
-  background: var(--color-bg);
+  /* What shows behind the status bar, navigation bar and cutout margins (P2-1: black on dark). */
+  background: var(--color-system-bars);
   color: var(--color-text);
   font-family: var(--font-body);
   font-size: var(--font-size-md);
@@ -27,8 +28,11 @@ body {
 #app {
   height: 100%;
   overflow: hidden;
-  /* Keep shell content clear of the Android status and navigation bars. */
+  /* Keep shell content clear of the Android status and navigation bars. The padding (the bars) shows
+     the page's --color-system-bars; only the content box gets the canvas colour. */
   padding: var(--inset-top) var(--inset-right) var(--inset-bottom) var(--inset-left);
+  background: var(--color-bg);
+  background-clip: content-box;
 }
 
 button,

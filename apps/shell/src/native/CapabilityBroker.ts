@@ -5,7 +5,7 @@
  *   - the same shell runs on web (E2E, dev) and on other form factors with capabilities discovered,
  *     not assumed (spec principle "device-agnostic contracts").
  */
-import { Capacitor, registerPlugin } from '@capacitor/core';
+import { Capacitor, registerPlugin, SystemBars, SystemBarsStyle } from '@capacitor/core';
 import type { Attendee, DeviceCalendar, DeviceEvent } from '../calendar/device.ts';
 import type { NetworkState } from '../core/reachability.ts';
 import { App } from '@capacitor/app';
@@ -142,6 +142,15 @@ export class CapabilityBroker {
       return { connected: s.up, vpn: s.vpn };
     }
     return { connected: (await Network.getStatus()).connected, vpn: null };
+  }
+
+  /**
+   * Status and navigation bar icons for the palette on screen (P2-1). The bars themselves are
+   * transparent (edge-to-edge); the page paints black behind them on the dark theme.
+   */
+  async setSystemBarsDark(dark: boolean): Promise<void> {
+    if (!this.isNative) return;
+    await SystemBars.setStyle({ style: dark ? SystemBarsStyle.Dark : SystemBarsStyle.Light });
   }
 
   async onNetworkChange(fn: (s: NetworkSummary) => void): Promise<() => void> {

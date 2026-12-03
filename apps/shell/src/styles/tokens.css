@@ -1,8 +1,9 @@
 /*
- * Design tokens v2.0.0 (CORE-21; ADR-012 #2, SA-2026-010 R1 "Clean field"). Dark-first "Obsidian &
+ * Design tokens v2.1.0 (CORE-21; ADR-012 #2, SA-2026-010 R1 "Clean field"). Dark-first "Obsidian &
  * Electric Cobalt": a four-tier slate surface hierarchy, hairline borders instead of shadows, and
  * low-opacity semantic tints. All shell styling uses these custom properties; hard-coded values are
  * prohibited outside this file. Named by role, not appearance.
+ * v2.1.0 (P2-1, additive): --color-system-bars, black behind the system bars on the dark theme.
  *
  * Contrast (WCAG 2.1 AA, checked against --color-surface #131822 and --color-bg #0B0E14):
  * text 16.2:1, muted 6.9:1, accent text 4.8:1, white on accent fill #2563EB 5.2:1,
@@ -18,6 +19,8 @@
   --color-border: #262f42; /* border-hairline */
   --color-text: #f1f5f9; /* text-primary */
   --color-text-muted: #94a3b8; /* text-secondary */
+  /* Behind the Android status and navigation bars and the cutout margins (spec §8.3, P2-1): pure black on OLED. */
+  --color-system-bars: #000000;
 
   /* Accent: Electric Cobalt. --color-accent is for text, lines and the now-needle; filled controls use --color-accent-fill. */
   --color-accent: #3b82f6;
@@ -108,6 +111,7 @@
   :root:not([data-theme='dark']) {
     color-scheme: light;
     --color-bg: #f5f7fa;
+    --color-system-bars: #f5f7fa;
     --color-surface: #ffffff;
     --color-surface-raised: #eef1f6;
     --color-border: #d9dfe8;
@@ -142,6 +146,7 @@
 :root[data-theme='light'] {
   color-scheme: light;
   --color-bg: #f5f7fa;
+  --color-system-bars: #f5f7fa;
   --color-surface: #ffffff;
   --color-surface-raised: #eef1f6;
   --color-border: #d9dfe8;
