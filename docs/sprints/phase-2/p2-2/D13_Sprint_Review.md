@@ -194,6 +194,7 @@ ADR-022 §4: links only; no APK or zip is committed or attached.
 | **U-4..U-6** (new) | Test checklist: Previous/Next natively disabled at the ends; arrow keys save each radio; theme read once (Info) | Anansi | Decide or accept |
 | **2nd look** (new) | Session 3's own fixes `d13cea4`, `7e8944c`, `bebc241` need a second look (ADR-002) | Nick or another session | Reviewed on PR #58 |
 | **CI** (new) | No CI run on any P2-2 commit yet | Kumi Wai | Required checks green on PR #58 |
+| **DI-1** (new) | Profile §5 data inventory does not yet list the inbox rows (`core_notifications`, 30-day purge), log exports (`diagnostics`, 30-day purge) or the Test checklist's `uat_runs` / `uat_results` (owner-only test notes and numbers) | Priya (§D deferred to the Phase 2 board review, ADR-022 #a) | Rows added at the milestone review |
 | **Coach drafts** (new) | D15 recommendations 1–10 (draft PR at kickoff, checkpoints, `E2E_PORT`/`PB_PORT`/ESLint ignore, deviation expiry) | Coach drafts, Nick decides | Accepted or declined |
 
 Closed this sprint: **K-1** (keyboard tests), **J-2**, **J-3**, **TR-1..TR-6**, **J-4** (`d13cea4`), **SL-1** (`7e8944c`), **U-1..U-3** (`bebc241`).
