@@ -154,11 +154,11 @@
     <button type="button" onclick={checkUpdates} aria-disabled={offline || checking ? 'true' : undefined} aria-describedby="check-note">{checking ? 'Checking…' : 'Check for updates'}</button>
     <p class="note" id="check-note">{offline ? 'Needs your server.' : 'Updates pull on open and every 6 hours, and apply the next time the app starts.'}</p>
   </section>
-  <section class="section" aria-label="Installed apps">
+  <section class="section" aria-label="Installed apps" data-testid="settings-subapps">
     {#if loaded && rows.length === 0}
       <p class="muted">No apps installed yet.</p>
     {:else}
-      <ul class="list" data-testid="settings-subapps">
+      <ul class="list">
         {#each mainRows as r (r.appId)}
           <li data-app-id={r.appId}>
             <button type="button" class="navrow" data-manager-app={r.appId} onclick={() => openApp(r.appId)}>

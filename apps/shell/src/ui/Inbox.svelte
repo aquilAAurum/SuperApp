@@ -29,7 +29,10 @@
   });
 
   const appName = (id: string) => shell.bundles.get(id)?.manifest.name ?? id;
-  const time = (d: Date) => d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const time = (d: Date) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  // D03 §C.3: "Unread. EatWell, 12:31. Lunch not logged yet." (state, app, time, title, then body).
+  const label = (i: InboxItem) => `${i.read ? '' : 'Unread. '}${appName(i.appId)}, ${time(i.at)}. ${i.title}${/[.!?]$/.test(i.title) ? '' : '.'}${i.body ? ` ${i.body}` : ''}`;
   function dayLabel(d: Date): string {
     const now = new Date();
     if (d.toDateString() === now.toDateString()) return 'Today';
@@ -79,10 +82,10 @@
       <ul class="list" data-testid="inbox">
         {#each g.items as i (i.id)}
           <li>
-            <button type="button" class="row" data-testid="inbox-item" data-read={i.read} onclick={() => open(i)}>
+            <button type="button" class="row" data-testid="inbox-item" data-read={i.read} aria-label={label(i)} onclick={() => open(i)}>
               <span class="head">
-                {#if !i.read}<span class="dot" aria-hidden="true">●</span><span class="sr">Unread. </span>{/if}
-                <span class="app">{appName(i.appId)}</span><span class="sr">,</span> · <time datetime={i.at.toISOString()}>{time(i.at)}</time><span class="sr">.</span>
+                {#if !i.read}<span class="dot" aria-hidden="true">●</span>{/if}
+                <span class="app">{appName(i.appId)}</span> · <time datetime={i.at.toISOString()}>{time(i.at)}</time>
               </span>
               <span class="title">{i.title}</span>
               {#if i.body}<span class="body">{i.body}</span>{/if}
@@ -168,14 +171,6 @@
   }
   .title {
     overflow-wrap: anywhere;
-  }
-  .sr {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip: rect(0 0 0 0);
-    white-space: nowrap;
   }
   .muted {
     color: var(--color-text-muted);
