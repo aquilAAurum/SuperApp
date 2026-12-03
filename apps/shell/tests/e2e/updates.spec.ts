@@ -39,6 +39,17 @@ async function checkForUpdates(page: Page): Promise<void> {
   await page.getByRole('button', { name: 'Check for updates' }).click();
 }
 
+/**
+ * After sign-in the shell runs one update check of its own (the end of `onResume`). A version
+ * published before that check reads the list is installed by it, not by the test's tap, and the tap
+ * then says "All subapps are up to date." (P2-2 D08 J-4). So tests publish only after the start-up
+ * check has read the list; a tap while it is still running waits for it and reads again
+ * (`Shell.checkForUpdatesNow`).
+ */
+async function startupCheckRead(server: MockServer): Promise<void> {
+  await expect.poll(() => server.requests.includes('GET /api/collections/subapps/records')).toBe(true);
+}
+
 const managerRow = (page: Page, appId: string) => page.getByTestId('settings-subapps').locator(`[data-app-id="${appId}"]`);
 
 async function expectNoAxeViolations(page: Page) {
@@ -48,8 +59,8 @@ async function expectNoAxeViolations(page: Page) {
 
 test.describe('subapp updates by pull', () => {
   test.beforeEach(async ({ page, server }) => {
-    void server;
     await signIn(page);
+    await startupCheckRead(server);
   });
 
   test('a newer published version is downloaded, verified and runs on the next start', async ({ page, server }) => {
@@ -88,8 +99,8 @@ test.describe('subapp updates by pull', () => {
 
 test.describe('App manager (SA-2026-005 S2)', () => {
   test.beforeEach(async ({ page, server }) => {
-    void server;
     await signIn(page);
+    await startupCheckRead(server);
   });
 
   test('App manager shows every installed app (M5-20)', async ({ page }) => {

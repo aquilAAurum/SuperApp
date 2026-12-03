@@ -32,6 +32,7 @@ import { loadBuiltinBundles, type BundleRef } from './host/bundles.ts';
 import { BackRouting } from './host/back.ts';
 import { rollbackRefusal, SubappUpdater, type CheckResult, type InstalledBundle, type ManualRollbackResult } from './host/updates.ts';
 import { appManagerRows, type AppManagerRow } from './host/app-manager.ts';
+import { UpdateCheckGate } from './host/update-gate.ts';
 import { NotificationInbox, type InboxItem } from './notify/inbox.ts';
 import { buildExport, sharePayload, type ExportBundle } from './diagnostics/export.ts';
 import { visible } from './sync/data.ts';
@@ -531,11 +532,18 @@ export class Shell {
   checkForUpdates(): Promise<CheckResult[]> {
     // One check at a time, including the install and the toast: a resume check and a tap on
     // "Check for updates" used to overlap, share the updater's results and each toast them.
-    this.updateCheck ??= this.runUpdateCheck().finally(() => (this.updateCheck = null));
-    return this.updateCheck;
+    return this.updateChecks.shared();
   }
 
-  private updateCheck: Promise<CheckResult[]> | null = null;
+  /**
+   * The owner's "Check for updates": waits for a running background check, then reads the server
+   * again, so the answer never comes from a list read before the tap (P2-2 D08 J-4).
+   */
+  checkForUpdatesNow(): Promise<CheckResult[]> {
+    return this.updateChecks.fresh();
+  }
+
+  private readonly updateChecks = new UpdateCheckGate<CheckResult[]>(() => this.runUpdateCheck());
 
   private async runUpdateCheck(): Promise<CheckResult[]> {
     this.lastUpdateCheck = Date.now();

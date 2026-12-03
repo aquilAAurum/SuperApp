@@ -56,7 +56,7 @@
     if (offline) return showToast('Needs your server.', 'error');
     checking = true;
     try {
-      const res = await shell.checkForUpdates();
+      const res = await shell.checkForUpdatesNow();
       const rejected = res.filter((r) => r.outcome === 'rejected');
       if (rejected.length) showToast(`Update rejected: ${rejected.map((r) => `${r.appId} ${r.version} (${r.reason})`).join('; ')}`, 'error', 8000);
       else if (!res.length) showToast('All subapps are up to date.');
