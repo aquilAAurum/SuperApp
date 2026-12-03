@@ -40,6 +40,8 @@ Cross-cutting conditions (not item failures, but `2_DESIGN` and `5_REVIEW` exits
 
 **DoR: 6 of 8 items Pass; 2 Fail (S2 inbox, S2 log export) for want of Priya's §D confirmation.** Build of all items is already under way (gate deviation, logged). Janus does not move the two failing items past `3_BUILD` until the §D delta is confirmed, and no item past `3_BUILD` until Jane's audit is recorded.
 
+**Re-check 2026-12-03 (after the S1 and S2 build, branch `p2-2-integration`):** unchanged. Priya's §D sign-off is still pending, so S2 inbox and S2 log export still Fail and the counts stay 6 of 8 Pass; Jane's D03 audit is still open.
+
 **Required of the build agents** (from D03 and the amended threat rows):
 1. Export path: field allow-list **and** value-pattern redaction (URL of any scheme → `[url]`, email, phone in E.164 and national formats, bearer/JWT) over every zip entry, the `summary` and the share text; share sends text only, never the `url` field (T-73, M5-29 as tightened).
 2. Manual rollback: fresh server list at tap time, SHA-256 equal to the one stored at install, not on the never-offered list, stored manifest re-validated; refused offline; reachable only from the App manager (T-74 as amended).

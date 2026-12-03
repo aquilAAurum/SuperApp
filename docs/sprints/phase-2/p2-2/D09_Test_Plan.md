@@ -11,14 +11,14 @@ To: Jules (S1 and S2 build), Janus
 | :-- | :-- |
 | Project / Profile | [`project-profile.md`](../../../../project-profile.md) |
 | Sprint | P2-2 (S1 Links, S2 Owner view) |
-| Artifact under review | S1 and S2 PRs (branches `p2-2-s1-links`, `p2-2-s2-owner`): PR # ☐ · SHA ☐ |
+| Artifact under review | S1 and S2 PRs (branches `p2-2-s1-links`, `p2-2-s2-owner`): PR # ☐ · SHA ☐. Built and run locally on the local integration branch `p2-2-integration` (S1 + S2 trial merge `e454b3e` + DoR `c8dd493`; not pushed, no PR) |
 | Evidence | CI `ci.yml` jobs (Step 0, lint, typecheck, unit, E2E + axe, PocketBase integration, Android build) for the PR head ☐ |
 | Gate deviation | Build started before P2-1 D10 PASS ([Plan §2 Scope changes](../Sprint_P2-2_Plan.md)). Pixel rows (§E) run only after P2-1 D10 is PASS and the P2-2 debug APK may be installed |
 
 ### B. Summary
 **Coverage status:** all 28 acceptance criteria (M5-01..M5-15, M5-20..M5-31, M5-40) are mapped to an automated test; nine also have a Pixel row in §E (M5-05, M5-07, M5-09, M5-13, M5-21, M5-23, M5-25, M5-28, M5-30), as do K3 and K4. No threat in §C.11–C.12 is High; all twelve rows are mapped anyway. One criterion is **tightened** by the threat model: M5-29 also covers national-format phone numbers, JWTs and `superapp://` links (T-73 amendment).
 
-Levels: **Unit** (Vitest, in CI "unit"), **E2E** (`apps/shell/tests/e2e`, Playwright, hermetic, PocketBase mocked, axe-core), **Integration** (`server/tests/integration/server.test.ts`, real PocketBase, CI), **Step 0** (`tools/validate.mjs`), **Pixel** (manual, §E, Nick runs, Russ records). "new" = the test file or case does not exist at `556c9b7`; the build creates it under the name given (the PRD's names).
+Levels: **Unit** (Vitest, in CI "unit"), **E2E** (`apps/shell/tests/e2e`, Playwright, hermetic, PocketBase mocked, axe-core), **Integration** (`server/tests/integration/server.test.ts`, real PocketBase, CI), **Step 0** (`tools/validate.mjs`), **Pixel** (manual, §E, Nick runs, Russ records). "new" = the test file or case does not exist at `556c9b7`; the build creates it under the name given (the PRD's names). Where the build put a test somewhere else, or under another name, §D.8 gives the actual location; it wins over the planned one in §D.1–D.7.
 
 ### C. Learning & Preference Signal (populated by Janus after Nick's decision)
 | Field | Value |
@@ -36,7 +36,7 @@ Levels: **Unit** (Vitest, in CI "unit"), **E2E** (`apps/shell/tests/e2e`, Playwr
 | M5-02 | One parser: link → (app, route) or refusal | Unit | `links.test.ts` (new), table-driven, one row per case in the AC: declared path, `:param`, trailing slash, root, 65-char segment, 201-char value, 11 params, control char, `..`, `%2e%2e`, `%252F`, HTML value (returned as text), fragment, undeclared name, duplicate name, unknown app; plus 513-char link and `superapp://<app>` root without declaration (Q-7) | Every refusal case asserts the code |
 | M5-03 | `nav.open` opens the target on the route with `openedBy`; running target gets `app.navigate` | Unit + E2E | `apps/shell/src/bridge/router.test.ts` `nav.open` cases (new); `links.spec.ts` (new) "nav.open opens the target with openedBy" and "a running target receives app.navigate instead of restarting" | Fixture app holding `nav.open` (bridge test app) |
 | M5-04 | Typed refusals, one log line each, no parameter values | Unit | `router.test.ts`: `SCOPE_DENIED`, `NOT_FOUND` (unknown app, not installed, undeclared path), `INVALID_PARAMS`; `apps/shell/src/core/core.test.ts` "link log carries pattern, not values" (new, T-69) | Assert the log entry has caller, target, pattern, code and no raw link |
-| M5-05 | Safe mode or disabled target → `UNAVAILABLE`, nothing opens | E2E + Pixel | `links.spec.ts` "links are refused in safe mode", "links to a turned-off app are refused" (new, T-66); **P2-2-4** | |
+| M5-05 | Safe mode or disabled target → `UNAVAILABLE`, nothing opens | E2E + Pixel | `links.spec.ts` "links are refused in safe mode", "links to a turned-off app are refused" (new, T-66), "the turned-off toast opens the App manager (D03 §C.4)" (the toast's action); **P2-2-4** | |
 | M5-06 | Loop guard: same caller → target within 2 s → `RATE_LIMITED` | Unit | `router.test.ts` "loop guard" (new, T-70), fake clock: 1.9 s refused, 2.1 s allowed, other target allowed | |
 | M5-07 | Inbound `VIEW` link opens the route with `openedBy: 'android'`; undeclared path → toast, logged, nothing opens | E2E + **Pixel** | `links.spec.ts` simulated `appUrlOpen` (new); **P2-2-1**, **P2-2-2** | Toast copy from D03 §C.4 |
 | M5-08 | Inbound links reach only navigation-only shell routes; "Logged it" only from the notification callback | Unit | Inbound router cases in `links.test.ts` (new, T-71): `superapp://shell/` → Today; `/person/<id>` → sheet with no action run; any other shell path refused and logged | Assert no outbox op after the sheet opens |
@@ -61,7 +61,7 @@ Levels: **Unit** (Vitest, in CI "unit"), **E2E** (`apps/shell/tests/e2e`, Playwr
 | M5-26 | Inbox rows removed 30 days after posting, read or not | Integration + Unit | `server/tests/integration/server.test.ts` "core_notifications purge" (new); unit purge function test (new, server unit) | Boundary: 29 d 23 h kept, 30 d removed |
 | M5-27 | Another user cannot list or read `core_notifications` or `diagnostics` | Integration | `server.test.ts` "core_notifications owner-only", "diagnostics owner-only" (new, T-72) | Second user in the fixture |
 | M5-28 | Export shows contents, uploads one `diagnostics` record (`device`, zip, `summary`); offline disabled "Needs your server" | E2E + Integration | `diagnostics.spec.ts` (new): contents list, one upload request, offline state; `server.test.ts` "diagnostics create by owner" (new) | |
-| M5-29 | Export redaction (tightened by T-73) | Unit | `apps/shell/src/core/export.test.ts` (new; location per build): seeded session token, password field, full server URL, `superapp://` link with parameters, email, E.164 **and** national-format numbers, JWT, health value → none in any zip entry, `summary` or share text; ISO `ts`, versions, durations and 15-char record ids survive; non-allow-listed fields dropped; rejection `message` scanned | **Required control for S2** (THREAT_MODEL M-2) |
+| M5-29 | Export redaction (tightened by T-73) | Unit | `apps/shell/src/diagnostics/export.test.ts` "M5-29 export redaction (T-73 amended)" (planned as `apps/shell/src/core/export.test.ts`; built here): seeded session token, password field, full server URL, `superapp://` link with parameters, email, E.164 **and** national-format numbers, JWT, health value → none in any zip entry, `summary` or share text; ISO `ts`, versions, durations and 15-char record ids survive; non-allow-listed fields dropped; rejection `message` scanned | **Required control for S2** (THREAT_MODEL M-2) |
 | M5-30 | Share opens the share sheet with the text summary only; no zip, token or URL | Unit + **Pixel** | Unit "share summary" (new): text built per D03 §C.5, `url` field absent, passes the redaction scan; **P2-2-7** | |
 | M5-31 | `diagnostics` rows removed 30 days after creation | Integration + Unit | `server.test.ts` "diagnostics purge" (new); unit purge (new) | |
 
@@ -125,6 +125,43 @@ Automated: one Playwright test per screen in the spec named, driving **keyboard 
 | SDK size | CI "SDK size budget" after `sa.nav.open` lands |
 | No `alert`/`confirm`/`prompt` | Lint (existing) and the E2E dialog guard |
 | API minor bump only | `contracts.test.ts` API version 1.6; E2E regression suites unchanged |
+
+#### D.8 As built: actual test locations (Jules, 2026-12-03, `p2-2-integration`)
+
+Recorded from the code, not from a run; results go in D10 with CI run links (CORE-01). Paths are from the repository root; `e2e/` is `apps/shell/tests/e2e/`.
+
+| AC / item | Unit | E2E / Integration / Step 0 |
+| :-- | :-- | :-- |
+| M5-01 | `packages/contracts/src/contracts.test.ts` "deepLinks query names"; `tools/published.test.mjs` "manifests in the repository (API 1.6)" | Step 0 manifest validation |
+| M5-02 | `apps/shell/src/links/links.test.ts` "parseLink" | — |
+| M5-03 | `apps/shell/src/bridge/router.test.ts` "nav.open (API 1.6)"; `packages/sdk/src/sdk.test.ts` "nav.open sends the link…" | `e2e/links.spec.ts` "nav.open opens the target with openedBy", "a running target receives app.navigate instead of restarting" |
+| M5-04, K1 | `router.test.ts` "refuses with %s, logged with caller and code and no value (M5-04)"; `apps/shell/src/core/core.test.ts` "link redaction" › "link log carries pattern, not values"; `links.test.ts` "K1: every refusal is logged…" | — |
+| M5-05 | `links.test.ts` "M5-05: safe mode or a disabled target → UNAVAILABLE, nothing opens" | `e2e/links.spec.ts` "links are refused in safe mode", "links to a turned-off app are refused", "the turned-off toast opens the App manager (D03 §C.4)" |
+| M5-06 | `router.test.ts` "loop guard (M5-06, T-70)…"; `links.test.ts` "loop guard…" | — |
+| M5-07 | — | `e2e/links.spec.ts` "an Android link opens the card cold with openedBy android; an undeclared one is refused with a toast" |
+| M5-08, T-71 | `links.test.ts` "inbound router: shell routes", "no shell route reaches the App manager actions" | — |
+| M5-09 | — | `tools/validate.mjs` check "Main activity intent filters are allow-listed; one superapp:// VIEW filter (SA-2026-005 M5-09)" |
+| M5-10, K2 | — | `e2e/links.spec.ts` "an inbound link never writes" (declared patterns only; app roots excluded, see open item W-1 in [README](README.md)) |
+| M5-11 | `router.test.ts` "agenda/glance deep-link ownership" | `e2e/today.spec.ts` "a foreign agenda link opens its own app" |
+| M5-12 | — | Step 0 manifest validation; `e2e/contacts.spec.ts` regression. Publish deferred (open item P-1) |
+| M5-13 | `apps/shell/src/today/grammar.test.ts` "quick add calorie cases"; `subapps/eatwell/src/model.test.ts` "route parser /add" | `e2e/quickadd.spec.ts` "calories open EatWell prefilled"; `e2e/eatwell.spec.ts` "prefilled sheet writes nothing until Add to diary" |
+| M5-14 | `subapps/eatwell/src/model.test.ts` "route parser /add" | `e2e/eatwell.spec.ts` "a bad prefill value leaves Calories empty" |
+| M5-15 | — | `e2e/quickadd.spec.ts` "EatWell off: Open in EatWell explains why" |
+| M5-20 | `apps/shell/src/host/app-manager.test.ts` "App manager rows (SA-2026-005 M5-20)" | `e2e/updates.spec.ts` "App manager shows every installed app (M5-20)" (axe on list and detail) |
+| M5-21, K5 | `apps/shell/src/host/updates.test.ts` "manual rollback (SA-2026-005 M5-21, M5-22, T-74 amended)" | `e2e/updates.spec.ts` "roll back by hand from the App manager (M5-21)" |
+| M5-22, T-74 | `updates.test.ts` "manual rollback…" and "refuses a version already marked never-offered-again by a crash rollback" | `e2e/updates.spec.ts` "offline: Roll back is aria-disabled with its reason and changes nothing (M5-22, Q-3)" |
+| M5-23 | `apps/shell/src/host/lifecycle.test.ts` "disables one app: ends its session, refuses launches, survives safe mode and re-registration (M5-23)" | `e2e/updates.spec.ts` "turned-off app is hidden from the launcher and stays off after reload (M5-23)" |
+| M5-24 | `apps/shell/src/notify/handlers.test.ts` "notify.post writes the inbox (SA-2026-005 M5-24)" | `e2e/inbox.spec.ts` "a subapp's notify.post lands in the inbox; the shell's own test notification does not (M5-24, Q-4)"; `server/tests/integration/server.test.ts` "M5-24 core_notifications takes inbox rows…". Repost after purge and the reach-out reminder are not covered (open items N-1, N-2) |
+| M5-25 | `apps/shell/src/notify/inbox.test.ts` "inbox (SA-2026-005 M5-25, M5-26)" | `e2e/inbox.spec.ts` "notification inbox (M5-25)" (ordering, hidden until due, tap, Mark all read, offline, axe) |
+| M5-26 | `server/tests/unit/owner-core.test.ts` "owner view retention" › "M5-26 removes inbox rows 30 days after posting…" | `server.test.ts` "M5-26 core_notifications purge and M5-31 diagnostics purge…" |
+| M5-27, T-72 | — | `server.test.ts` "M5-27 core_notifications owner-only…", "M5-27 diagnostics owner-only…" |
+| M5-28 | — | `e2e/diagnostics.spec.ts` "log export (M5-28)"; `server.test.ts` "M5-28 diagnostics create by owner…" |
+| M5-29, K6, T-73 | **`apps/shell/src/diagnostics/export.test.ts`** "M5-29 export redaction (T-73 amended)" (national-format numbers by heuristic, open item R-1) | — |
+| M5-30 | `export.test.ts` "M5-30 share summary (Q-6 (a), D03 §C.5)" | `e2e/diagnostics.spec.ts` "shows the contents, uploads one diagnostics record, then shares the text summary only" |
+| M5-31 | `owner-core.test.ts` "M5-31 removes diagnostics records 30 days after creation" | `server.test.ts` "M5-26 … and M5-31 diagnostics purge…" |
+| M5-40 | `router.test.ts` "bus.* and nav.back stay NOT_IMPLEMENTED (M5-40)" | — |
+| T-76 | `apps/shell/src/bridge/device-handlers.test.ts` "reports device info without the device name, plus battery and network" (asserts the exact `{ connected, type }` shape, so no VPN flag; no separately named case) | — |
+| D.6 keyboard paths | — | Built: `e2e/quickadd.spec.ts` "keyboard order with calories…", `e2e/eatwell.spec.ts` "prefilled sheet focus…". App manager, Inbox and Export logs E2E assert focus on open and focus return only (`updates.spec.ts`, `inbox.spec.ts`, `diagnostics.spec.ts`); the planned `Tab`-order traversal tests for those screens were not written (open item K-1) |
 
 ### E. Pixel rows to append to the next D10 (Part 7, Sprint P2-2)
 
