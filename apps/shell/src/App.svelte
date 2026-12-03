@@ -11,6 +11,8 @@
   import Settings from './ui/Settings.svelte';
   import SyncCentre from './ui/SyncCentre.svelte';
   import Permissions from './ui/Permissions.svelte';
+  import AppManager from './ui/AppManager.svelte';
+  import Inbox from './ui/Inbox.svelte';
   import ShareTarget from './ui/ShareTarget.svelte';
   import ContactSheet from './ui/today/ContactSheet.svelte';
   import EventSheet from './ui/today/EventSheet.svelte';
@@ -22,7 +24,7 @@
 
   const { shell }: { shell: Shell } = $props();
 
-  type View = 'loading' | 'setup' | 'home' | 'week' | 'apps' | 'app' | 'diagnostics' | 'settings' | 'sync' | 'permissions';
+  type View = 'loading' | 'setup' | 'home' | 'week' | 'apps' | 'app' | 'diagnostics' | 'settings' | 'sync' | 'permissions' | 'appmanager' | 'inbox';
   let view = $state<View>('loading');
   let selectedDay = $state(ymd(new Date()));
   // First frame of Today (snapshot or live), for Diagnostics → Start-up.
@@ -40,7 +42,7 @@
   let activeApp = $state<string | null>(null);
   // Sync centre and Diagnostics live in Settings (spec §5); Back returns to where they were opened from.
   let returnTo = $state<View>('home');
-  function navigate(v: 'sync' | 'diagnostics' | 'settings' | 'permissions', from: View) {
+  function navigate(v: 'sync' | 'diagnostics' | 'settings' | 'permissions' | 'appmanager' | 'inbox', from: View) {
     returnTo = from;
     view = v;
   }
@@ -169,6 +171,10 @@
       <SyncCentre {shell} onBack={() => (view = returnTo)} />
     {:else if view === 'permissions'}
       <Permissions {shell} onBack={() => (view = returnTo)} />
+    {:else if view === 'appmanager'}
+      <AppManager {shell} onBack={() => (view = returnTo)} />
+    {:else if view === 'inbox'}
+      <Inbox {shell} onBack={() => (view = returnTo)} />
     {:else if view === 'diagnostics'}
       <Diagnostics {shell} onBack={() => (view = returnTo)} onOpen={open} />
     {:else if view === 'settings'}

@@ -51,6 +51,32 @@ export interface InstalledBundle {
   loadHtml: () => Promise<string>;
 }
 
+export interface UpdaterSummary {
+  appId: string;
+  /** Server version in charge (null: the builtin copy runs). */
+  server: string | null;
+  /** Kept previous server version: the manual rollback target. */
+  previous: string | null;
+  /** Versions never offered again (crashed twice, or rolled back by hand). */
+  bad: string[];
+  installedAt: string | null;
+  sha256: string | null;
+  /** Byte length of the stored entry HTML. */
+  bytes: number | null;
+}
+
+export type ManualRollbackRefusal = 'no_target' | 'missing' | 'needs_server' | 'not_listed' | 'changed';
+export type ManualRollbackResult = { rolledBack: true; from: string; to: string } | { rolledBack: false; reason: ManualRollbackRefusal };
+
+/** What the owner reads when a manual rollback is refused. */
+export const ROLLBACK_REFUSALS: Readonly<Record<ManualRollbackRefusal, string>> = {
+  no_target: 'There is no earlier version to roll back to.',
+  missing: 'The earlier version is no longer stored on this phone.',
+  needs_server: 'Needs your server. Roll back when you are connected.',
+  not_listed: 'Your server no longer lists that version, so it cannot be trusted.',
+  changed: 'That version changed on your server since it was installed, so it cannot be trusted.',
+};
+
 export type CheckResult = { appId: string; version: string; outcome: 'installed' | 'rejected'; reason?: string };
 
 export const MAX_BUNDLE_BYTES = 10 * 1024 * 1024;
@@ -149,10 +175,66 @@ export class SubappUpdater {
     return out;
   }
 
-  /** What runs for each app, for Settings. */
-  async summary(): Promise<{ appId: string; server: string | null; previous: string | null; bad: string[] }[]> {
+  /**
+   * What runs for each app, for the App manager (SA-2026-005 M5-20): the server version in charge,
+   * the kept rollback target, versions never offered again, and the stored bundle's details.
+   */
+  async summary(): Promise<UpdaterSummary[]> {
     await this.load();
-    return Object.entries(this.state).map(([appId, s]) => ({ appId, server: s.current, previous: s.previous, bad: [...s.bad] }));
+    const out: UpdaterSummary[] = [];
+    for (const [appId, s] of Object.entries(this.state)) {
+      const b = s.current ? await this.deps.kv.get<StoredBundle>('meta', bundleKey(appId, s.current)) : null;
+      out.push({
+        appId,
+        server: s.current,
+        previous: s.previous,
+        bad: [...s.bad],
+        installedAt: b?.installedAt ?? null,
+        sha256: b?.sha256 ?? null,
+        bytes: b ? new TextEncoder().encode(b.html).byteLength : null,
+      });
+    }
+    return out;
+  }
+
+  /** The version a manual rollback would return to: the kept previous published version, if any. */
+  async rollbackTarget(appId: string): Promise<string | null> {
+    await this.load();
+    const a = this.state[appId];
+    return a?.current && a.previous ? a.previous : null;
+  }
+
+  /**
+   * One-tap manual rollback (SA-2026-005 M5-21, M5-22; T-74). Only to the kept previous version, and
+   * only while the server still lists that version with the SHA-256 stored when it was installed:
+   * a version the server withdrew, or one whose record changed, is refused. While the server cannot
+   * be reached the rollback is refused (Q-3 (a)). The version rolled back from is never offered
+   * again, as after a crash (Q-2 (a)); a newer one still installs.
+   */
+  async manualRollback(appId: string): Promise<ManualRollbackResult> {
+    await this.load();
+    const a = this.state[appId];
+    const target = a?.current && a.previous ? a.previous : null;
+    const refuse = (reason: ManualRollbackRefusal): ManualRollbackResult => {
+      this.deps.logger.warn('bundles.rollback_refused', { appId, reason });
+      return { rolledBack: false, reason };
+    };
+    if (!a || !target) return refuse('no_target');
+    const stored = await this.deps.kv.get<StoredBundle>('meta', bundleKey(appId, target));
+    if (!stored) return refuse('missing');
+    let records: SubappRecord[];
+    try {
+      records = await this.deps.source.listSubapps();
+    } catch {
+      return refuse('needs_server');
+    }
+    const listed = records.filter((r) => r.appId === appId && r.version === target);
+    if (listed.length === 0) return refuse('not_listed');
+    if (!listed.some((r) => r.sha256 === stored.sha256)) return refuse('changed');
+    // The state may have moved while the server answered (an update check, a crash rollback).
+    if (a.current === null || a.previous !== target) return refuse('no_target');
+    const r = await this.rollback(appId, 'manual');
+    return r.rolledBack ? { rolledBack: true, from: r.from, to: target } : refuse('no_target');
   }
 
   /** Pull: install every app whose newest good server version beats what is on the phone. One at a time. */

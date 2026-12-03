@@ -13,7 +13,8 @@ export interface MirrorEntry {
 }
 
 export type OutboxStatus = 'queued' | 'dead' | 'conflict';
-export type OpKind = 'create' | 'update' | 'delete';
+/** `restore` (ADR-005) un-deletes a soft-deleted record, optionally with a payload. */
+export type OpKind = 'create' | 'update' | 'delete' | 'restore';
 
 /** Spec §Sync write path step 2. */
 export interface OutboxRow {

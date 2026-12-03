@@ -40,7 +40,7 @@ export async function resolveRow(store: SyncStore, seq: number, action: Resoluti
     const base = entry.confirmedVersion;
     const rebased = chain.map((r, i) => ({ ...r, opId: deps.newOpId(), status: 'queued' as const, attempts: 0, nextAttemptAt: 0, lastError: null, server: null, conflictKind: undefined, baseVersion: r.op === 'create' ? null : base + i }));
     let record = { ...entry.record };
-    for (const r of chain) record = r.op === 'delete' ? { ...record, deleted: true } : { ...record, ...r.payload };
+    for (const r of chain) record = r.op === 'delete' ? { ...record, deleted: true } : r.op === 'restore' ? { ...record, ...r.payload, deleted: false } : { ...record, ...r.payload };
     const next: MirrorEntry = { ...entry, record, pending: chain.length };
     await store.commit({ entries: [next], rows: rebased });
     return { collection: row.collection, ids: [row.recordId] };
@@ -97,7 +97,7 @@ export async function editRow(store: SyncStore, seq: number, patch: Record<strin
   const rebasedLater = row.status === 'conflict' ? later.map((r, i) => ({ ...r, opId: deps.newOpId(), baseVersion: r.op === 'create' ? null : (base ?? 0) + i + 1 })) : [];
   let record = { ...(entry?.record ?? { id: row.recordId }) } as MirrorEntry['record'];
   record = { ...record, ...payload };
-  for (const r of later) record = r.op === 'delete' ? { ...record, deleted: true } : { ...record, ...r.payload };
+  for (const r of later) record = r.op === 'delete' ? { ...record, deleted: true } : r.op === 'restore' ? { ...record, ...r.payload, deleted: false } : { ...record, ...r.payload };
   const mirror: MirrorEntry = { collection: row.collection, record, confirmedVersion: entry?.confirmedVersion ?? 0, pending: 1 + later.length };
   await store.commit({ entries: [mirror], rows: [next, ...rebasedLater] });
   return { collection: row.collection, ids: [row.recordId] };
