@@ -42,6 +42,10 @@ test.describe('log export (M5-28)', () => {
     await expect(page.getByText('Logs uploaded to your server (record diag00000000001).')).toBeVisible();
     // Focus moves to the next step (D03 §C.2).
     await expect(page.getByTestId('export-share')).toBeFocused();
+    await expectNoAxeViolations(page); // with Share summary shown (P2-2 D08 J-3)
+    await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
+    await expectNoAxeViolations(page);
+    await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'no-preference' });
 
     expect(server.requests.filter((r) => r === 'POST /api/collections/diagnostics/records')).toHaveLength(1);
     expect(server.diagnostics).toHaveLength(1);

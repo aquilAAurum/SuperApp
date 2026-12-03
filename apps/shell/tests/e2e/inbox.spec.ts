@@ -56,6 +56,10 @@ test.describe('notification inbox (M5-25)', () => {
     await expect(rows.first()).toHaveAccessibleName(/^Unread\. Hello, \d{2}:\d{2}\. Hello: Newest\. Tap to open Hello\.$/);
     await expect(page.getByText('Items are removed after 30 days.')).toBeVisible();
     await expectNoAxeViolations(page);
+    // Both themes (P2-2 D08 J-3); reduced motion so axe reads settled colours, as today.spec.ts does.
+    await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
+    await expectNoAxeViolations(page);
+    await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'no-preference' });
 
     // Tap: marked read (synced through ops) and the app opens where the row points.
     await rows.first().click();

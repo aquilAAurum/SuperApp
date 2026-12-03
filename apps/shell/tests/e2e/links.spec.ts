@@ -1,4 +1,5 @@
 import { readFileSync, readdirSync } from 'node:fs';
+import AxeBuilder from '@axe-core/playwright';
 import type { Page } from '@playwright/test';
 import { expect, launchHello, signIn, test, type MockServer } from './fixtures.ts';
 
@@ -19,6 +20,12 @@ function seed(server: MockServer): void {
     server.ops.records.set(`${collection}/${rec.id}`, { owner: 'user00000000001', deleted: false, version: 1, updated: new Date(1_690_000_000_000 + ++clock * 1000).toISOString(), ...rec } as never);
   put('contacts_entities', { id: AVA, kind: 'person', title: 'Ava Torres' });
   put('contacts_people', { id: id('pava'), entity: AVA, display_name: 'Ava Torres', cadence_days: 30 });
+}
+
+/** WCAG 2.1 AA on the shell's own page (the subapp frames have their own scans). */
+async function expectNoAxeViolations(page: Page) {
+  const results = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).exclude('iframe').analyze();
+  expect(results.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`)).toEqual([]);
 }
 
 /** Ops the server applied and requests that change something (realtime subscriptions are reads). */
@@ -72,6 +79,7 @@ test.describe('Links between apps (SA-2026-005 S1)', () => {
     await androidLink(page, 'superapp://contacts/secret/1');
     await expect(page.getByText("Supra can't open that link.")).toBeVisible();
     await expect(page.getByTestId('subapp-host')).toBeHidden();
+    await expectNoAxeViolations(page); // the refusal toast (D03 §C.4; P2-2 D08 J-3)
     await androidLink(page, 'superapp://nosuchapp/');
     await expect(page.getByText("Supra can't open that link.").first()).toBeVisible();
     // A cold start reads openedBy from app.getContext().
@@ -107,6 +115,7 @@ test.describe('Links between apps (SA-2026-005 S1)', () => {
     await androidLink(page, `superapp://contacts/person/${AVA}`);
     await expect(page.getByText('Contacts is off. Turn it on in App manager.')).toBeVisible();
     await expect(page.locator('iframe[data-app-id]')).toHaveCount(0);
+    await expectNoAxeViolations(page); // the toast with its "Open App manager" action (P2-2 D08 J-3)
     // Another app's nav.open gets UNAVAILABLE, with no toast (the caller shows its own message).
     await page.getByRole('button', { name: 'Back to App manager' }).click();
     await page.getByRole('button', { name: 'Back to Settings' }).click();
@@ -177,4 +186,19 @@ test.describe('Links between apps (SA-2026-005 S1)', () => {
     await page.waitForTimeout(1000);
     expect(writes(server)).toEqual(before);
   });
+});
+
+// D03 §C.4 "Signed out" and SA-2026-005 §5.3 rule 8: a link that arrives while nobody is signed in
+// is dropped with one toast, and is not opened later by signing in (P2-2 threat review TR-6).
+test('a link that arrives signed out is dropped with a toast and does not open after sign-in', async ({ page, server }) => {
+  seed(server);
+  await page.goto('/');
+  await expect(page.getByLabel('Server URL')).toBeVisible();
+  await androidLink(page, `superapp://contacts/person/${AVA}`);
+  await expect(page.getByText('Sign in first, then open the link again.')).toBeVisible();
+  await expect(page.locator('iframe[data-app-id]')).toHaveCount(0);
+  await expectNoAxeViolations(page);
+  await signIn(page);
+  await page.waitForTimeout(500);
+  await expect(page.locator('iframe[data-app-id]')).toHaveCount(0);
 });

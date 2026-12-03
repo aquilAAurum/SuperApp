@@ -114,6 +114,11 @@ test.describe('App manager (SA-2026-005 S2)', () => {
     // Back returns focus to the app's row (D03 §C.2).
     await page.getByRole('button', { name: 'Back to App manager' }).click();
     await expect(page.locator('[data-manager-app="hello"]')).toBeFocused();
+    // Both themes (tokens are redefined for dark; P2-2 D08 J-3).
+    await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
+    await expectNoAxeViolations(page);
+    await managerRow(page, 'hello').getByRole('button').click();
+    await expectNoAxeViolations(page);
   });
 
   test('roll back by hand from the App manager (M5-21)', async ({ page, server }) => {
@@ -166,6 +171,7 @@ test.describe('App manager (SA-2026-005 S2)', () => {
     const rollback = page.getByTestId('rollback');
     await expect(rollback).toHaveAttribute('aria-disabled', 'true');
     await expect(page.locator('#rollback-note')).toHaveText('Needs your server.');
+    await expectNoAxeViolations(page); // aria-disabled with its visible reason (P2-2 D08 J-3)
     await rollback.click({ force: true }); // aria-disabled stays focusable and clickable (D03)
     await expect(page.getByText('Needs your server. Roll back when you are connected.')).toBeVisible();
     await expect(page.getByTestId('detail-running')).toHaveText('1.3.0 · published');
