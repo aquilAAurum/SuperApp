@@ -44,9 +44,21 @@ export function stamp(d: Date, timeZone: string): string {
   return `${get('year')}-${get('month')}-${get('day')} ${get('hour')}:${get('minute')}`;
 }
 
-/** Table cells: one line, no pipes breaking the row. */
-const cell = (s: string) => s.replace(/\r?\n+/g, ' ').replace(/\|/g, '\\|').trim();
-const oneLine = (s: string) => s.replace(/\s*\r?\n\s*/g, ' / ').trim();
+/**
+ * Markdown escaping for text from the checklist, the run and Nick's notes (CodeQL js/incomplete-sanitization).
+ * One pass over one character class, so a backslash in the input is escaped together with everything else:
+ * an input `\|` becomes `\\\|` (a literal backslash, then a literal pipe) and cannot turn the escape we add
+ * into an escaped backslash followed by a bare pipe that ends the table cell. Covers the table delimiter `|`,
+ * code spans, emphasis, links and raw HTML.
+ */
+export const mdEscape = (s: string) => s.replace(/[\\`*_[\]<>|]/g, '\\$&');
+const LINE_BREAKS = /\s*[\r\n\u2028\u2029]+\s*/g;
+/** Plain text on one line (raw: names and labels before they are escaped). */
+const oneLine = (s: string) => s.replace(LINE_BREAKS, ' / ').trim();
+/** Text inside a Markdown line (list items, headings): one line, escaped. */
+export const inline = (s: string) => mdEscape(oneLine(s));
+/** Table cells: one line, escaped, so nothing in the input can end the cell or the row. */
+export const cell = (s: string) => mdEscape(s.replace(LINE_BREAKS, ' ').trim());
 
 function valueText(item: Item, r: ItemResult | undefined): string {
   return item.measures
@@ -76,7 +88,7 @@ export function buildReport(c: Checklist, run: Run | null, results: Map<string, 
   const device = [env.model ?? unknown, env.osVersion ? `Android ${env.osVersion}` : null, env.webView ? `WebView ${env.webView}` : null, env.formFactor].filter(Boolean).join(' · ');
 
   const head = [
-    `# ${title}`,
+    `# ${inline(title)}`,
     '',
     '| Field | Value |',
     '| :-- | :-- |',
@@ -85,7 +97,7 @@ export function buildReport(c: Checklist, run: Run | null, results: Map<string, 
     `| Bridge API | ${cell(env.apiVersion ?? unknown)} |`,
     `| Test checklist | ${cell(`${env.appVersion}; run started ${run?.started_at ? stamp(new Date(run.started_at), env.timeZone) : 'not started'}`)} |`,
     `| Device | ${cell(`${device}${env.platform && env.platform !== 'android' ? ` (${env.platform})` : ''}`)} |`,
-    `| Date | ${date} (${env.timeZone}) |`,
+    `| Date | ${cell(`${date} (${env.timeZone})`)} |`,
     `| Checklist source | ${cell(c.source)} |`,
     '',
     '## Summary',
@@ -103,13 +115,13 @@ export function buildReport(c: Checklist, run: Run | null, results: Map<string, 
     if (!problems.length) out.push('None.', '');
     for (const i of problems) {
       const r = results.get(i.id)!;
-      out.push(`- **${i.id} · ${oneLine(i.title)}** · ${i.severity} · **${resultWord(r.result)}**`);
+      out.push(`- **${inline(i.id)} · ${inline(i.title)}** · ${i.severity} · **${resultWord(r.result)}**`);
       const v = valueText(i, r);
-      if (v) out.push(`  - Value: ${v}`);
-      out.push(`  - Note: ${r.note.trim() ? oneLine(r.note) : 'none'}`);
-      if (!compact) out.push(`  - Expected: ${oneLine(i.expected)}`);
+      if (v) out.push(`  - Value: ${inline(v)}`);
+      out.push(`  - Note: ${r.note.trim() ? inline(r.note) : 'none'}`);
+      if (!compact) out.push(`  - Expected: ${inline(i.expected)}`);
       const s = shotsText(c, i, r);
-      if (s) out.push(`  - Screenshots: ${s}`);
+      if (s) out.push(`  - Screenshots: ${inline(s)}`);
     }
     out.push('');
     return out;
@@ -126,14 +138,14 @@ export function buildReport(c: Checklist, run: Run | null, results: Map<string, 
     const r = results.get(i.id);
     return r && r.note.trim() && r.result !== 'fail' && r.result !== 'blocked';
   });
-  const notes = noted.length ? ['## Notes on other items', '', ...noted.map((i) => `- **${i.id}** (${resultWord(results.get(i.id)!.result)}): ${oneLine(results.get(i.id)!.note)}`), ''] : [];
+  const notes = noted.length ? ['## Notes on other items', '', ...noted.map((i) => `- **${inline(i.id)}** (${resultWord(results.get(i.id)!.result)}): ${inline(results.get(i.id)!.note)}`), ''] : [];
 
   const files: string[] = [];
   for (const i of c.items) {
     const r = results.get(i.id);
     for (const s of i.shots) {
       const st = r?.shots[shotKey(s)];
-      if (st?.taken) files.push(`- ${shotFile(c, i, s)}${st.label.trim() ? `: ${oneLine(st.label)}` : ''}`);
+      if (st?.taken) files.push(`- ${inline(shotFile(c, i, s))}${st.label.trim() ? `: ${inline(st.label)}` : ''}`);
     }
   }
   const attach = [`## Screenshots to attach (${files.length})`, '', ...(files.length ? files : ['None ticked yet.']), ''];
@@ -143,8 +155,8 @@ export function buildReport(c: Checklist, run: Run | null, results: Map<string, 
   let shareText = markdown;
   if (markdown.length > SHARE_TEXT_MAX) {
     const ids = (res: Result) => c.items.filter((i) => (results.get(i.id)?.result ?? '') === res).map((i) => i.id);
-    const byResult = (['pass', 'na', ''] as Result[]).map((res) => `- ${resultWord(res)} (${ids(res).length}): ${ids(res).join(', ') || 'none'}`);
-    const tail = `Full report with values and screenshot names: ${fileName} (Save .md to my server).`;
+    const byResult = (['pass', 'na', ''] as Result[]).map((res) => `- ${resultWord(res)} (${ids(res).length}): ${inline(ids(res).join(', ')) || 'none'}`);
+    const tail = `Full report with values and screenshot names: ${inline(fileName)} (Save .md to my server).`;
     const compact = [...head, ...problemLines(true), '## Other results', '', ...byResult, '', tail].join('\n');
     shareText = compact.length <= SHARE_TEXT_MAX ? compact : `${compact.slice(0, SHARE_TEXT_MAX - tail.length - 6)}\n…\n\n${tail}`;
   }

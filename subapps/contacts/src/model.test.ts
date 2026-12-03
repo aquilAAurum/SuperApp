@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { suggestContext, inLens, primaryContext, matchPhoneContact, toE164, exportCsv, exportMarkdown, entityWithEmail, newContactWrites, parseNewRoute, addDays, alumniOf, buildModel, cadenceLabel, reachTargets, launchUrl, identityFor, fromReminder, openerApp, departmentOf, withDepartment, sharedBackground, seniorityOf, vaultAttributes, cardView, consolidatedLinks, sharedWork, dueList, emptyRaw, graphData, healthOf, linkGroups, nextScheduled, search, sharedContext, touchWrites, upcomingDates, validatePersonEdit, type Raw } from './model.ts';
+import { suggestContext, inLens, primaryContext, matchPhoneContact, toE164, exportCsv, exportMarkdown, mdInline, entityWithEmail, newContactWrites, parseNewRoute, addDays, alumniOf, buildModel, cadenceLabel, reachTargets, launchUrl, identityFor, fromReminder, openerApp, departmentOf, withDepartment, sharedBackground, seniorityOf, vaultAttributes, cardView, consolidatedLinks, sharedWork, dueList, emptyRaw, graphData, healthOf, linkGroups, nextScheduled, search, sharedContext, touchWrites, upcomingDates, validatePersonEdit, type Raw } from './model.ts';
 
 // Fictional people and organisations only (Supra---Contacts AGENTS.md rule 5).
 const id = (s: string) => s.padEnd(15, '0').slice(0, 15);
@@ -420,6 +420,15 @@ describe('0.5.0 contexts, phone contacts, export', () => {
     const md = exportMarkdown(m);
     expect(md).toContain('## Ava Torres');
     expect(md).toContain('- **email:** ava@northwind.example');
+  });
+  it('escapes Markdown in the export: backslash first, then emphasis, code, links, HTML, pipes and line breaks', () => {
+    const raw = withContexts();
+    raw.entities.push({ id: id('evil5'), kind: 'person', title: 'Zed **Bold** [x](https://evil.example) <img src=x> `c` \\| #1\nLine2' });
+    raw.points.push({ id: id('cp9'), entity: id('evil5'), channel: 'email', value: 'z\\_q@x.example\r\n<script>', value_norm: '', is_valid: true });
+    const md = exportMarkdown(buildModel(raw, TODAY));
+    expect(md).toContain('## Zed \\*\\*Bold\\*\\* \\[x\\](https://evil.example) \\<img src=x\\> \\`c\\` \\\\\\|  1 Line2\n');
+    expect(md).toContain('- **email:** z\\\\\\_q@x.example \\<script\\>\n');
+    expect(mdInline('a\\|b')).toBe('a\\\\\\|b');
   });
 });
 

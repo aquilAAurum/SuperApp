@@ -113,7 +113,7 @@ test.describe('Test checklist subapp', () => {
     await expect(preview).toContainText('# UAT report: P2-1 Pixel checks');
     await expect(preview).toContainText('| Bridge API | 1.6 |');
     await expect(preview).toContainText('- **F-2 · 26 MiB refused with a clear error** · High · **FAIL**');
-    await expect(preview).toContainText('- P2-1_F-2.png');
+    await expect(preview).toContainText('- P2-1\\_F-2.png'); // Markdown-escaped file name: renders as P2-1_F-2.png
     await axe(page);
 
     await f.getByTestId('share').click();
