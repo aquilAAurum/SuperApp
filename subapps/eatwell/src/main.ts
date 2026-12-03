@@ -1818,7 +1818,16 @@ function openRoute(route: string, openedBy: string | undefined): void {
   date = localToday();
   sheets = [{ kind: 'quick', meal: prefill.meal, prefill: { kcal: prefill.kcal, name: prefill.name, source: prefillSource(openedBy) } }];
   render();
-  ($('main').querySelector('#sheet-title') as HTMLElement | null)?.focus();
+  focusTitle(20);
+}
+
+/** The shell shows the frame only after the handshake, and a hidden element takes no focus: retry briefly, unless the owner has moved on. */
+function focusTitle(tries: number): void {
+  const title = $('main').querySelector('#sheet-title') as HTMLElement | null;
+  if (!title) return;
+  title.focus();
+  const idle = document.activeElement === null || document.activeElement === document.body;
+  if (idle && tries > 0) setTimeout(() => focusTitle(tries - 1), 100);
 }
 
 async function main(): Promise<void> {
