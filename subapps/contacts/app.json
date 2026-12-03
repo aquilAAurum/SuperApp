@@ -1,8 +1,8 @@
 {
   "id": "contacts",
   "name": "Contacts",
-  "version": "0.5.0",
-  "sdk": ">=1.0 <2.0",
+  "version": "0.6.0",
+  "sdk": ">=1.6 <2.0",
   "entry": "index.html",
   "formFactors": [
     "phone",
@@ -41,7 +41,10 @@
     "emits": [],
     "listens": []
   },
-  "deepLinks": [],
+  "deepLinks": [
+    "/person/:id",
+    "/new?name&email"
+  ],
   "intents": [],
   "car": null,
   "background": {

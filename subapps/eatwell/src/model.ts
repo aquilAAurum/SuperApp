@@ -579,3 +579,34 @@ export function newId(rand: (n: number) => Uint8Array = (n) => crypto.getRandomV
   const abc = 'abcdefghijklmnopqrstuvwxyz0123456789';
   return Array.from(rand(15), (b) => abc[b % abc.length]).join('');
 }
+
+// ------------------------------------------------------------------ prefill from a link (0.7.0, API 1.6)
+// Supra's quick add ("550 cal chicken & rice") opens `/add?name=…&kcal=…&meal=…` (SA-2026-005 M5-13).
+// The values only fill the Quick add calories sheet; nothing is logged until the owner taps Add to diary.
+
+export interface AddPrefill {
+  meal: Meal;
+  /** Empty when the value was missing or not a whole number of calories in 1..10,000 (M5-14). */
+  kcal: string;
+  name: string;
+}
+
+/** `/add?name&kcal&meal` → the sheet's prefill, or null for any other route. Bad values are dropped, never fatal. */
+export function parseAddRoute(route: string, hour: number): AddPrefill | null {
+  const m = /^\/add(?:\?(.*))?$/.exec(route);
+  if (!m) return null;
+  const q = new URLSearchParams(m[1] ?? '');
+  const k = (q.get('kcal') ?? '').trim();
+  const n = /^\d{1,5}$/.test(k) ? Number(k) : NaN;
+  const meal = q.get('meal') ?? '';
+  return {
+    meal: (MEALS as readonly string[]).includes(meal) ? (meal as Meal) : mealForHour(hour),
+    kcal: n >= 1 && n <= 10_000 ? String(n) : '',
+    name: (q.get('name') ?? '').replace(/\s+/g, ' ').trim().slice(0, 120),
+  };
+}
+
+/** The line above a prefilled sheet: who filled it (D03 §5, T-66/T-68). */
+export function prefillSource(openedBy: string | undefined): string {
+  return openedBy === 'shell' ? 'From Supra quick add. Check, then tap Add to diary.' : 'Opened from a link. Check the values before adding.';
+}

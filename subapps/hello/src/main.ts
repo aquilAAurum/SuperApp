@@ -167,6 +167,27 @@ $('btn-share').addEventListener('click', async () => {
 
 $('btn-close').addEventListener('click', () => void sa.app.close());
 
+// API 1.6 (SA-2026-005 S1): the bridge test app opens links and shows how it was opened.
+function showRoute(route: string, openedBy: string | undefined): void {
+  $('link-route').textContent = route;
+  $('link-by').textContent = openedBy ?? 'nobody (plain launch)';
+  const m = /^\/echo(?:\?(.*))?$/.exec(route);
+  // Values are untrusted text: textContent only (T-67).
+  $('link-echo').textContent = m ? (new URLSearchParams(m[1] ?? '').get('text') ?? '') : '';
+}
+sa.app.onNavigate((e) => showRoute(e.route, e.openedBy));
+void sa.ready.then(() => sa.app.getContext()).then((c) => showRoute(c.route, c.openedBy)).catch(() => undefined);
+
+$('link-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  try {
+    await sa.nav.open($<HTMLInputElement>('link-text').value.trim());
+    result('Link: opened', true, 'result-link');
+  } catch (err) {
+    result(`Link refused: ${err instanceof BridgeError ? err.code : 'UNKNOWN'}`, false, 'result-link');
+  }
+});
+
 main().catch((err: Error) => {
   $('status').textContent = `Could not connect: ${err.message}`;
 });

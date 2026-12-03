@@ -55,6 +55,8 @@ import {
   localToday,
   mealForHour,
   newId,
+  parseAddRoute,
+  prefillSource,
   parseServings,
   parseYmd,
   perServing,
@@ -129,7 +131,8 @@ type Sheet =
   | { kind: 'barcode'; meal: Meal; plan?: string; code: string; note: string; busy: boolean }
   /** `servings` is a serving count, or for by-weight foods (per 100 g) an amount in `unit`. */
   | { kind: 'serving'; food: Loggable; meal: Meal; servings: string; unit?: string; entry?: Entry; plan?: string; planItem?: PlanItem }
-  | { kind: 'quick'; meal: Meal }
+  /** `prefill`: opened by a link (`/add?name&kcal&meal`, 0.7.0); `source` says who filled it (T-68). */
+  | { kind: 'quick'; meal: Meal; prefill?: { kcal: string; name: string; source: string } }
   | { kind: 'food'; food?: OwnFood; draft: FoodDraft; errors: Partial<Record<keyof FoodDraft, string>>; thenLog?: Meal }
   | { kind: 'weight' }
   | { kind: 'symptom'; entry?: Symptom; overall?: number; scores: Partial<Record<SymptomKind, number>>; bristol?: number; notes: string; more: boolean }
@@ -660,8 +663,14 @@ function servingSheet(s: Extract<Sheet, { kind: 'serving' }>): HTMLElement {
 }
 
 function quickSheet(s: Extract<Sheet, { kind: 'quick' }>): HTMLElement {
-  const name = h('input', { id: 'quick-name', placeholder: 'Quick add', maxLength: 120 });
-  const kcal = h('input', { id: 'quick-kcal', type: 'number', inputMode: 'numeric', min: '1', max: '10000' });
+  const p = s.prefill;
+  const name = h('input', { id: 'quick-name', placeholder: 'Quick add', maxLength: 120, value: p?.name ?? '' });
+  const kcal = h('input', { id: 'quick-kcal', type: 'number', inputMode: 'numeric', min: '1', max: '10000', value: p?.kcal ?? '', placeholder: p ? 'Enter calories' : '' });
+  // Keep what the owner changed if the sheet is drawn again.
+  if (p) {
+    name.addEventListener('input', () => (p.name = name.value));
+    kcal.addEventListener('input', () => (p.kcal = kcal.value));
+  }
   const err = h('p', { class: 'error', role: 'alert' });
   const submit = () => {
     const v = Number(kcal.value);
@@ -673,10 +682,14 @@ function quickSheet(s: Extract<Sheet, { kind: 'quick' }>): HTMLElement {
     const food: Loggable = { ref: '', name: name.value.trim() || 'Quick add', serving_label: '', source: 'recent', favorite: false, kcal: Math.round(v) };
     run(addEntry(food, s.meal, 1).then(() => closeSheet(true)), `Added to ${MEAL_LABEL[s.meal]}`);
   };
+  const header = sheetHeader('Quick add calories');
+  // Opened by a link: focus starts on the heading (D03), and a redraw keeps it there.
+  if (p) (header.querySelector('#sheet-title') as HTMLElement).tabIndex = -1;
   return h(
     'div',
     { class: 'sheet', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'sheet-title' },
-    sheetHeader('Quick add calories'),
+    header,
+    p ? h('p', { class: 'muted', 'data-testid': 'prefill-source' }, p.source) : null,
     h('div', { class: 'row' }, h('label', { for: 'quick-meal' }, 'Meal'), mealSelect(s.meal, (m) => (s.meal = m), 'quick-meal')),
     h('label', { for: 'quick-kcal' }, 'Calories'),
     kcal,
@@ -1789,6 +1802,25 @@ function render(): void {
   else if (top) (main.querySelector('#food-search, #servings, #quick-kcal, #food-name, #weight-value, #recipe-name') as HTMLElement | null)?.focus();
 }
 
+/*
+ * Links from Supra (0.7.0, API 1.6): `/add?name&kcal&meal` opens Quick add calories on today,
+ * filled in. Opening a link never writes: the entry is logged only by Add to diary (T-66).
+ */
+let pendingRoute: { route: string; openedBy?: string } | null = null;
+function openRoute(route: string, openedBy: string | undefined): void {
+  const prefill = parseAddRoute(route, new Date().getHours());
+  if (!prefill) return;
+  if (!loaded) {
+    pendingRoute = { route, openedBy };
+    return;
+  }
+  tab = 'today';
+  date = localToday();
+  sheets = [{ kind: 'quick', meal: prefill.meal, prefill: { kcal: prefill.kcal, name: prefill.name, source: prefillSource(openedBy) } }];
+  render();
+  ($('main').querySelector('#sheet-title') as HTMLElement | null)?.focus();
+}
+
 async function main(): Promise<void> {
   const ctx = await sa.ready;
   document.documentElement.dataset.theme = ctx.theme;
@@ -1799,6 +1831,10 @@ async function main(): Promise<void> {
     .capabilities()
     .then((c) => c.methods.includes('food.lookup'))
     .catch(() => false);
+  // Older shells (API < 1.6) send no openedBy; a route still opens the sheet.
+  const start = await sa.app.getContext();
+  if (start.route !== '/') pendingRoute = { route: start.route, openedBy: start.openedBy };
+  sa.app.onNavigate((e) => openRoute(e.route, e.openedBy));
   await watchAll(sa, (r) => {
     raw = r;
     const first = !loaded;
@@ -1807,6 +1843,7 @@ async function main(): Promise<void> {
     // throw away something the owner is typing: open forms keep their state until they close.
     const top = sheet();
     if (first || (!top && !(tab === 'goals' && goalsDirty)) || top?.kind === 'add') render();
+    if (first && pendingRoute) openRoute(pendingRoute.route, pendingRoute.openedBy);
     aimReminder();
     if (first) flushReminderActions();
   });

@@ -348,3 +348,4 @@ Sign-off: Qz (content), Anansi (D03), Mara (T-66..T-75, accepted for `2.5`; inde
 
 - 0.1 (2026-12-03): first draft for Nick's approval, scoped by Sprint P2-2 Plan §2 and D-1..D-4.
 - 0.2 (2026-12-03): approved by Nick; Q-1..Q-7 decided as recommended (all option (a)), ADR-009 accepted (Q-8), PRD approved (Q-9); body updated to the decisions (§3.2, §4, §5, §7, §10, §11, §12).
+- 0.2 build note (2026-12-03, Jules, branch `p2-2-s1-links`): S1 Links built to this version and to the DoR revisions (D03 copy and `aria-disabled`, D09 test names, T-74 amended). Bridge API 1.6, SDK 1.6.0, Contacts 0.6.0 and EatWell 0.7.0 with `deepLinks`; Hello (built-in bridge test app, never published) declares `/echo?text` without a version bump. **Not published** (no `published/` change): phones on API 1.5 reject the new manifests (§5.1) and the P2-1 gate is unmet. Body unchanged.
