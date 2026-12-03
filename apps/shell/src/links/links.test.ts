@@ -52,6 +52,21 @@ describe('parseLink', () => {
     ['undeclared path', 'superapp://contacts/settings', 'NOT_FOUND'],
     ['too many segments', 'superapp://contacts/person/abc/edit', 'NOT_FOUND'],
     ['undeclared path on an app with none', 'superapp://weather/alerts', 'NOT_FOUND'],
+    // P2-2 threat review (independent, adversarial cases for T-67 and T-71).
+    ['NUL in a value', 'superapp://eatwell/add?name=a%00b', 'INVALID_PARAMS'],
+    ['DEL in a value', 'superapp://eatwell/add?name=a%7Fb', 'INVALID_PARAMS'],
+    ['C1 control (NEL) in a value', 'superapp://eatwell/add?name=a%C2%85b', 'INVALID_PARAMS'],
+    ['encoded ? in a segment', 'superapp://contacts/person/abc%3Fx', 'INVALID_PARAMS'],
+    ['space in a segment', 'superapp://contacts/person/a b', 'INVALID_PARAMS'],
+    ['percent-encoded query name', 'superapp://eatwell/add?k%63al=1', 'INVALID_PARAMS'],
+    ['__proto__ as a query name', 'superapp://eatwell/add?__proto__=1', 'INVALID_PARAMS'],
+    ['query on a shell route', 'superapp://shell/person/abc?x=1', 'INVALID_PARAMS'],
+    ['shell route not on the list', 'superapp://shell/settings', 'NOT_FOUND'],
+    ['shell route with an extra segment', 'superapp://shell/person/abc/log', 'NOT_FOUND'],
+    ['userinfo before the app id', 'superapp://x@contacts/person/abc', 'NOT_FOUND'],
+    ['port after the app id', 'superapp://contacts:80/person/abc', 'NOT_FOUND'],
+    ['backslashes instead of slashes', 'superapp://contacts\\person\\abc', 'NOT_FOUND'],
+    ['uppercase scheme', 'SUPERAPP://contacts/person/abc', 'INVALID_PARAMS'],
   ])('refuses %s', (_name, link, code) => {
     const r = parse(link);
     expect(r).toMatchObject({ ok: false, refusal: { code } });
@@ -62,6 +77,31 @@ describe('parseLink', () => {
     if (!r.ok || r.target.kind !== 'app') throw new Error('expected ok');
     expect(r.target.params.name).toBe('a%2Fb');
     expect(new URLSearchParams(r.target.route.split('?')[1]).get('name')).toBe('a%2Fb');
+  });
+
+  it('decodes once: %2541 arrives as the text "%41", never "A" (no second decode)', () => {
+    const r = parse('superapp://eatwell/add?name=%2541&kcal=1');
+    if (!r.ok || r.target.kind !== 'app') throw new Error('expected ok');
+    expect(r.target.params.name).toBe('%41');
+    expect(new URLSearchParams(r.target.route.split('?')[1]).get('name')).toBe('%41');
+  });
+
+  it('a value of exactly 200 characters is accepted; empty query parts are ignored', () => {
+    const r = parse(`superapp://eatwell/add?&&name=${'x'.repeat(200)}&&`);
+    expect(r).toMatchObject({ ok: true, target: { params: { name: 'x'.repeat(200) } } });
+  });
+
+  it('the openedBy values shell and android can never name an installed app (TR-1)', () => {
+    const everything = () => ['/'];
+    expect(parseLink('superapp://android/', everything)).toMatchObject({ ok: false, refusal: { code: 'NOT_FOUND', appId: null } });
+    expect(parseLink('superapp://hello/', everything)).toMatchObject({ ok: true });
+  });
+
+  it('query names that are Object.prototype members are plain declared names, each once', () => {
+    const own = (id: string) => (id === 'notes' ? ['/p?constructor&tostring'] : null);
+    expect(parseLink('superapp://notes/p?constructor=a', own)).toMatchObject({ ok: true, target: { params: { constructor: 'a' } } });
+    expect(parseLink('superapp://notes/p?constructor=a&constructor=b', own)).toMatchObject({ ok: false, refusal: { code: 'INVALID_PARAMS' } });
+    expect(parseLink('superapp://notes/p?hasOwnProperty=1', own)).toMatchObject({ ok: false, refusal: { code: 'INVALID_PARAMS' } });
   });
 
   it('delivers HTML in a value as text, unchanged', () => {

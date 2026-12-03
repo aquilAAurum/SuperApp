@@ -4,6 +4,7 @@ import {
   canEmit,
   declaredScopes,
   isHelloMessage,
+  isAppId,
   isKnownScope,
   parseRequest,
   parseDeepLinkPattern,
@@ -53,6 +54,15 @@ describe('manifest', () => {
   ])('rejects %s', (_name, patch) => {
     const res = validateManifest({ ...goodManifest, ...patch });
     expect(res.ok).toBe(false);
+  });
+
+  // P2-2 threat review TR-1: `shell` and `android` are openedBy values (T-68) that the link opener
+  // trusts with Supra's own screens (T-71); a subapp must never be able to take either id.
+  it.each(['shell', 'android', 'core'])('reserves the app id %s', (id) => {
+    expect(isAppId(id)).toBe(false);
+    const res = validateManifest({ ...goodManifest, id, collections: [`${id}_things`] });
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.errors.join(' ')).toMatch(/id/);
   });
 
   it('derives bus scopes from events', () => {
