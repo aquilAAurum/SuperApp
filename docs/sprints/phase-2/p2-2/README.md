@@ -4,7 +4,7 @@ Persona outputs for Sprint P2-2 (Apps link to each other; the owner sees what is
 
 | Doc | Persona | File | Status |
 | :-- | :-- | :-- | :-- |
-| D03 Design Brief (App manager, inbox, log export and share, quick add → EatWell prefilled, link feedback) | Anansi | [D03_Design_Brief.md](D03_Design_Brief.md) | Draft; Jane's Input Model Contract audit pending; decision A-1 for Nick |
+| D03 Design Brief (App manager, inbox, log export and share, quick add → EatWell prefilled, link feedback) | Anansi | [D03_Design_Brief.md](D03_Design_Brief.md) | Draft; Jane's Input Model Contract audit pending; A-1 decided (Nick, 2026-12-03: (b), roll back to the built-in copy) |
 | D09 Test Plan (M5-01..M5-31, M5-40; Pixel rows for the next D10) | Russ | [D09_Test_Plan.md](D09_Test_Plan.md) | Draft; §D.8 records the actual test locations as built |
 | Definition of Ready validation | Janus | [Janus_DoR_Validation.md](Janus_DoR_Validation.md) | 6 of 8 items Pass; 2 Fail (Priya §D sign-off still pending) |
 | Janus log | Janus | [janus-log.md](janus-log.md) | Gate deviation logged 2026-12-03; S1 and S2 built, in `3_BUILD` |
