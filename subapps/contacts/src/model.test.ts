@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { suggestContext, inLens, primaryContext, matchPhoneContact, toE164, exportCsv, exportMarkdown, mdInline, entityWithEmail, newContactWrites, parseNewRoute, addDays, alumniOf, buildModel, cadenceLabel, reachTargets, launchUrl, identityFor, fromReminder, openerApp, departmentOf, withDepartment, sharedBackground, seniorityOf, vaultAttributes, cardView, consolidatedLinks, sharedWork, dueList, emptyRaw, graphData, healthOf, linkGroups, nextScheduled, search, sharedContext, touchWrites, upcomingDates, validatePersonEdit, type Raw } from './model.ts';
+import { profileRows, yamlText, editableYamlFields, planQuickEdit, planLinkedAdd, linkRelations, linkEdge, bulkCadencePatches, similarPeople, parsePersonRoute, addEmailWrite, nameFromEmail, personNameKey, type QuickEdit, suggestContext, inLens, primaryContext, matchPhoneContact, toE164, exportCsv, exportMarkdown, mdInline, entityWithEmail, newContactWrites, parseNewRoute, addDays, alumniOf, buildModel, cadenceLabel, reachTargets, launchUrl, identityFor, fromReminder, openerApp, departmentOf, withDepartment, sharedBackground, seniorityOf, vaultAttributes, cardView, consolidatedLinks, sharedWork, dueList, emptyRaw, graphData, healthOf, linkGroups, nextScheduled, search, sharedContext, touchWrites, upcomingDates, validatePersonEdit, type Raw } from './model.ts';
 
 // Fictional people and organisations only (Supra---Contacts AGENTS.md rule 5).
 const id = (s: string) => s.padEnd(15, '0').slice(0, 15);
@@ -441,5 +441,187 @@ describe('0.5.0 CSV guard', () => {
     expect(csv).toContain("\n'+cmd|calc,");
     expect(csv).toContain("\n'-2+3,");
     expect(csv).toContain("\n'@SUM(A1),");
+  });
+});
+
+describe('0.7.0: profile from the migrated YAML', () => {
+  const withYaml = () => {
+    const raw = fixture();
+    raw.entities = raw.entities.map((e) =>
+      e.id === E.ava
+        ? {
+            ...e,
+            seniority: 'c_suite',
+            frontmatter: {
+              type: 'contact',
+              first_name: 'Ava',
+              title: 'Old title from the vault',
+              email: 'old@northwind.example',
+              current_organization: '[[Northwind Foods]]',
+              former_organizations: ['[[Contoso Logistics]]', 'Globex'],
+              tier: 'Mamager',
+              cadence_days: 30,
+              Pet_type: 'Dog',
+              linkedin: '[profile](https://linkedin.example/in/ava)',
+              whatsapp: null,
+              topics_of_interest: [],
+              campaigns: ['Spring Gala'],
+            },
+          }
+        : e,
+    );
+    return buildModel(raw, TODAY);
+  };
+
+  it('lists the YAML fields in their order with live values for app-owned fields, skipping empty and bookkeeping fields', () => {
+    expect(profileRows(withYaml(), E.ava)).toEqual([
+      ['Job title', 'Director of Ops'],
+      ['Email', 'ava@northwind.example'],
+      ['Organization', 'Northwind Foods'],
+      ['Former organizations', 'Contoso Logistics, Globex'],
+      ['Seniority', 'C-Suite'],
+      ['Pet type', 'Dog'],
+      ['Linkedin', 'profile'],
+      ['Campaigns', 'Spring Gala'],
+      ['Phone', '+15550100101'],
+    ]);
+  });
+
+  it('builds a profile for contacts without YAML from live fields', () => {
+    const m = buildModel(fixture(), TODAY);
+    expect(profileRows(m, E.ava)).toEqual([
+      ['Job title', 'Director of Ops'],
+      ['Organization', 'Northwind Foods'],
+      ['Email', 'ava@northwind.example'],
+      ['Phone', '+15550100101'],
+    ]);
+    expect(profileRows(m, E.cy)).toEqual([]);
+  });
+
+  it('puts the profile in the graph panel data, without contact details when asked', () => {
+    const m = withYaml();
+    const node = graphData(m).nodes.find((n) => n.id === E.ava)!;
+    expect(node.info?.[0]).toEqual(['Job title', 'Director of Ops']);
+    const bare = graphData(m, { contactInfo: false }).nodes.find((n) => n.id === E.ava)!;
+    expect(bare.info?.some(([k]) => k === 'Email' || k === 'Phone' || k === 'Linkedin')).toBe(false);
+  });
+
+  it('formats YAML values', () => {
+    expect(yamlText(['[[A|alias]]', '', 'B'])).toBe('A, B');
+    expect(yamlText(true)).toBe('Yes');
+    expect(yamlText({ dog: 'Rex', cat: null })).toBe('dog: Rex; cat: ');
+  });
+
+  it('offers the unmapped YAML fields for quick edit', () => {
+    const e = withYaml().entities.get(E.ava)!;
+    expect(editableYamlFields(e).map((f) => [f.key, f.value, f.list])).toEqual([
+      ['former_organizations', 'Contoso Logistics, Globex', true],
+      ['Pet_type', 'Dog', false],
+      ['linkedin', 'profile', false],
+      ['whatsapp', '', false],
+      ['topics_of_interest', '', true],
+      ['campaigns', 'Spring Gala', true],
+    ]);
+  });
+});
+
+describe('0.7.0: quick edit', () => {
+  const m = buildModel(fixture(), TODAY);
+  const base = (over: Partial<QuickEdit> = {}): QuickEdit => ({ name: 'Ava Torres', job_title: 'Director of Ops', organization: 'Northwind Foods', seniority: '', email: 'ava@northwind.example', phone: '(555) 010-0101', location: '', yaml: {}, newKey: '', newValue: '', ...over });
+
+  it('writes nothing when nothing changed', () => {
+    const r = planQuickEdit(m, E.ava, base());
+    expect(r).toEqual({ ok: true, plan: { entityPatch: null, personPatch: null, newOrg: null, email: null, phone: null } });
+  });
+
+  it('renames, sets the level, links an existing organization and replaces the primary email', () => {
+    const r = planQuickEdit(m, E.ava, base({ name: ' Ava  Torres-Ng ', seniority: 'vp', organization: 'lakeside university', email: 'AVA@new.example' }));
+    expect(r.ok && r.plan).toEqual({
+      entityPatch: { title: 'Ava Torres-Ng', title_key: 'ava torres-ng', seniority: 'vp' },
+      personPatch: { display_name: 'Ava Torres-Ng', current_org: E.uni },
+      newOrg: null,
+      email: { pointId: id('cp1'), value: 'ava@new.example' },
+      phone: null,
+    });
+  });
+
+  it('creates an organization that is not there yet, adds a phone and a new YAML field', () => {
+    const r = planQuickEdit(m, E.cy, { ...base({ name: 'Cy Lund', job_title: '', organization: 'Fabrikam', email: '', phone: '+1 555 010 0199', newKey: 'Pet type', newValue: 'Cat' }) });
+    expect(r.ok && r.plan).toMatchObject({ newOrg: 'Fabrikam', phone: { pointId: null, value: '+1 555 010 0199' }, entityPatch: { frontmatter: { Pet_type: 'Cat' } } });
+  });
+
+  it('rejects bad input', () => {
+    const r = planQuickEdit(m, E.ava, base({ name: ' ', email: 'nope', phone: 'call me', seniority: 'boss', newValue: 'x' }));
+    expect(r.ok ? null : Object.keys(r.errors).sort()).toEqual(['email', 'name', 'newKey', 'phone', 'seniority']);
+  });
+});
+
+describe('0.7.0: building out the graph', () => {
+  const m = buildModel(fixture(), TODAY);
+
+  it('offers relations by type, person side first', () => {
+    expect(linkRelations('person', 'organization')[0]).toBe('works_at');
+    expect(linkRelations('organization', 'person')[0]).toBe('works_at');
+    expect(linkRelations('person', 'person')[0]).toBe('knows');
+    expect(linkRelations('project', 'person')[0]).toBe('involved_in');
+    expect(linkRelations(null, 'person')).toEqual([]);
+    expect(linkEdge(E.nw, 'organization', 'new', 'person', 'works_at')).toMatchObject({ source: 'new', target: E.nw, relation: 'works_at' });
+    expect(linkEdge(E.ava, 'person', 'new', 'organization', 'works_at')).toMatchObject({ source: E.ava, target: 'new' });
+  });
+
+  it('reuses an entity with the same name instead of duplicating it, and refuses a link that exists', () => {
+    const fresh = planLinkedAdd(m, E.nw, 'Gus Hale', 'person', 'works_at');
+    expect(fresh.ok && [fresh.existing, fresh.title, fresh.edge!('x')]).toEqual([null, 'Gus Hale', { source: 'x', target: E.nw, relation: 'works_at', origin: 'frontmatter', field: 'supra-app' }]);
+    const reuse = planLinkedAdd(m, E.nw, ' ben okafor ', 'person', 'works_at');
+    expect(reuse.ok && reuse.existing).toBe(E.ben);
+    expect(planLinkedAdd(m, E.nw, 'Ava Torres', 'person', 'works_at')).toEqual({ ok: false, error: 'Ava Torres is already linked that way.' });
+    expect(planLinkedAdd(m, E.nw, 'Ava Torres', 'person', 'boss_of')).toMatchObject({ ok: false });
+    expect(planLinkedAdd(m, null, 'Northwind Foods', 'organization', '')).toEqual({ ok: false, error: 'Northwind Foods is already in Contacts.' });
+    expect(planLinkedAdd(m, null, '  ', 'person', '')).toMatchObject({ ok: false });
+  });
+});
+
+describe('0.7.0: bulk cadence', () => {
+  it('turns everyone Off, skipping people already Off', () => {
+    const raw = fixture();
+    raw.people = raw.people.map((p) => (p.entity === E.dee ? { ...p, no_reach_out: true, cadence_days: 0 } : p));
+    const m = buildModel(raw, TODAY);
+    const off = bulkCadencePatches(m, [E.ava, E.ben, E.cy, E.dee, E.nw], 0);
+    expect(off.map((x) => x.id)).toEqual([id('p-ava'), id('p-ben'), id('p-cy')]);
+    expect(off[0]!.patch).toEqual({ no_reach_out: true, cadence_days: 0, next_touch: '' });
+    const after = buildModel({ ...raw, people: raw.people.map((p) => ({ ...p, ...(off.find((x) => x.id === p.id)?.patch ?? {}) })) }, TODAY);
+    expect(dueList(after)).toEqual([]);
+  });
+
+  it('moves a group onto a cadence, skipping those already on it', () => {
+    const m = buildModel(fixture(), TODAY);
+    const r = bulkCadencePatches(m, [E.ava, E.cy, E.ben], 30);
+    expect(r).toEqual([
+      { id: id('p-cy'), patch: { no_reach_out: false, cadence_days: 30 } },
+      { id: id('p-ben'), patch: { no_reach_out: false, cadence_days: 30 } },
+    ]);
+  });
+});
+
+describe('0.7.0: calendar add or update', () => {
+  const m = buildModel(fixture(), TODAY);
+
+  it('suggests people with the same name, first and last name, or surname and initial', () => {
+    expect(similarPeople(m, 'Torres, Ava', 'ava.t@x.example')).toEqual([{ id: E.ava, why: 'Same name' }]);
+    expect(similarPeople(m, 'Ava Maria Torres', '')).toEqual([{ id: E.ava, why: 'Same first and last name' }]);
+    expect(similarPeople(m, 'B. Okafor', '')).toEqual([{ id: E.ben, why: 'Same surname and initial' }]);
+    expect(similarPeople(m, '', 'cy.lund@x.example')).toEqual([{ id: E.cy, why: 'Same name' }]);
+    expect(similarPeople(m, '', 'x@y.example')).toEqual([]);
+    expect(personNameKey('Núñez, José')).toBe('jose nunez');
+    expect(nameFromEmail('first.last@x')).toBe('first last');
+  });
+
+  it('parses the add-email route and writes the address once', () => {
+    expect(parsePersonRoute('/person/abc?add_email=New%40X.example')).toEqual({ id: 'abc', addEmail: 'new@x.example' });
+    expect(parsePersonRoute('/person/abc?add_email=bad')).toEqual({ id: 'abc', addEmail: '' });
+    expect(parsePersonRoute('/new?x')).toBeNull();
+    expect(addEmailWrite(m, E.ava, 'ava@northwind.example')).toBeNull();
+    expect(addEmailWrite(m, E.ava, 'ava@home.example')).toMatchObject({ entity: E.ava, channel: 'email', value: 'ava@home.example', is_primary: false, source: 'calendar' });
+    expect(addEmailWrite(m, E.ben, 'ben@x.example')).toMatchObject({ is_primary: true });
   });
 });

@@ -1,8 +1,8 @@
 {
   "id": "contacts",
   "name": "Contacts",
-  "version": "0.4.3",
-  "sdk": ">=1.0 <2.0",
+  "version": "0.7.0",
+  "sdk": ">=1.6 <2.0",
   "entry": "index.html",
   "formFactors": [
     "phone",
@@ -14,7 +14,11 @@
       "core.people.read"
     ],
     "optional": [
-      "apps.launch"
+      "apps.launch",
+      "device.contacts.read",
+      "files.read",
+      "files.write",
+      "nav.open"
     ]
   },
   "collections": [
@@ -29,13 +33,18 @@
     "contacts_mentions",
     "contacts_enrichment",
     "contacts_imports",
-    "contacts_identities"
+    "contacts_identities",
+    "contacts_contexts",
+    "contacts_memberships"
   ],
   "events": {
     "emits": [],
     "listens": []
   },
-  "deepLinks": [],
+  "deepLinks": [
+    "/person/:id?add_email",
+    "/new?name&email"
+  ],
   "intents": [],
   "car": null,
   "background": {

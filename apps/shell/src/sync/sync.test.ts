@@ -26,6 +26,17 @@ describe('sync: write path', () => {
     s = setup();
   });
 
+  it('writes made side by side all reach the server (no outbox row overwritten)', async () => {
+    const ids: string[] = [];
+    for (let i = 0; i < 6; i++) ids.push((await s.data.create('hello', 'hello_notes', { text: `n${i}` })).record.id);
+    await s.worker.run();
+    await Promise.all([...ids.map((id) => s.data.update('hello', 'hello_notes', id, { text: 'off' })), s.data.update('hello', 'hello_notes', ids[0]!, { extra: 'second' })]);
+    expect((await s.worker.summary()).queued).toBe(7);
+    await s.worker.run();
+    expect(s.server.liveRecords('hello_notes').map((r) => r.text)).toEqual(Array(6).fill('off'));
+    expect(s.server.liveRecords('hello_notes').find((r) => r.id === ids[0])).toMatchObject({ extra: 'second', version: 3 });
+  });
+
   it('writes are local and pending immediately, then confirmed by the server', async () => {
     const { record, pending } = await s.data.create('hello', 'hello_notes', { text: 'hi' });
     expect(pending).toBe(true);

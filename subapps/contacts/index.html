@@ -73,6 +73,18 @@
       .c-error { color: var(--danger); margin: 4px 0 0; font-size: .9rem; }
       .c-timeline { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; }
       .c-fyi { color: var(--muted); font-size: .9rem; margin: 0 0 8px; }
+      .c-bulk:not(:empty) { position: sticky; bottom: 0; z-index: 2; background: var(--surface); border: 1px solid var(--border); border-radius: var(--r); padding: 8px 12px; margin-top: 12px; box-shadow: 0 -4px 12px rgba(0,0,0,.12); }
+      .c-bulk-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+      .c-bulk .c-chips { margin: 6px 0 0; }
+      .c-select-top { display: flex; align-items: center; gap: 8px; }
+      .c-select-top .c-label { margin: 0; }
+      .c-select-top select { flex: 1; }
+      .c-check-row { grid-template-columns: auto 1fr; cursor: pointer; }
+      .c-check-row input { width: 22px; height: 22px; min-height: 0; grid-row: 1 / span 2; align-self: center; margin: 0; }
+      .c-check-row .c-row-title, .c-check-row .c-row-sub { grid-column: 2; }
+      .c-people-actions { margin: 4px 0 8px; }
+      .c-danger { color: var(--danger); border-color: var(--danger); }
+      .c-more summary { cursor: pointer; min-height: 40px; display: flex; align-items: center; color: var(--accent); }
       .c-fyi .c-link { min-height: 0; padding: 0; font-size: inherit; }
       .c-group { font-size: .85rem; font-weight: 600; margin: 12px 0 4px; color: var(--text); }
       .c-indent { margin-left: 16px; }

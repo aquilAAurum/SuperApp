@@ -329,4 +329,88 @@ test.describe('Contacts subapp', () => {
     await f.getByRole('button', { name: 'Today' }).click();
     await expect(f.getByTestId('precutover')).toHaveCount(0);
   });
+  test('0.7.0: profile follows the migrated YAML with a quick edit; add linked builds out the graph; bulk Off then a group back', async ({ page, server }) => {
+    // Ava's note as migrated: YAML front matter kept on the entity.
+    const ava = server.ops.records.get(`contacts_entities/${id('ava')}`) as unknown as Record<string, unknown>;
+    server.ops.records.set(`contacts_entities/${id('ava')}`, { ...ava, version: 2, updated: new Date(1_690_000_500_000).toISOString(), seniority: 'manager', frontmatter: { type: 'contact', title: 'Director of Ops', current_organization: '[[Northwind Foods]]', tier: 'Manager', Pet_type: 'Dog', campaigns: ['Spring Gala'] } } as never);
+    await openContacts(page);
+    const f = contacts(page);
+    await f.getByRole('button', { name: 'People', exact: true }).click();
+    await f.getByTestId('search-results').getByRole('button', { name: /Ava Torres/ }).click();
+    const profile = f.getByTestId('card-profile');
+    await expect(profile).toContainText('Pet type');
+    await expect(profile).toContainText('Dog');
+    await expect(profile).toContainText('Manager');
+    await expect(profile.locator('dt').first()).toHaveText('Job title'); // YAML order
+
+    // Quick edit: level, a YAML field and a phone in one save.
+    await f.getByRole('button', { name: 'Edit' }).click();
+    await f.getByLabel('Level').selectOption('c_suite');
+    await f.getByLabel('Pet type', { exact: true }).fill('Cat');
+    await f.getByLabel('Phone').fill('+1 555 010 0199');
+    await f.getByRole('button', { name: 'Save' }).click();
+    await expect(profile).toContainText('C-Suite');
+    await expect(profile).toContainText('Cat');
+    await expect.poll(() => server.ops.liveRecords('contacts_entities').find((e) => e.id === id('ava'))?.seniority, { timeout: 15_000 }).toBe('c_suite');
+    await expect.poll(() => (server.ops.liveRecords('contacts_entities').find((e) => e.id === id('ava'))?.frontmatter as Record<string, unknown> | undefined)?.Pet_type, { timeout: 15_000 }).toBe('Cat');
+    await expect.poll(() => server.ops.liveRecords('contacts_contact_points').find((c) => c.entity === id('ava') && c.channel === 'phone')?.value_norm, { timeout: 15_000 }).toBe('+15550100199');
+
+    // Add linked from the graph: a new colleague at Northwind, back in the graph on the new node.
+    await f.getByRole('button', { name: 'Graph', exact: true }).click();
+    await f.getByLabel('Search the graph').fill('northwind');
+    await f.locator('#res li').first().click();
+    await f.getByRole('button', { name: '+ Add linked…' }).click();
+    await f.getByLabel('Name').fill('Gus Hale');
+    await expect(f.getByLabel('Type')).toHaveValue('person');
+    await expect(f.getByLabel(/How they connect/)).toHaveValue('works_at');
+    await f.getByRole('button', { name: 'Save' }).click();
+    await expect(f.locator('#panel h2')).toHaveText('Gus Hale');
+    await expect.poll(() => server.ops.liveRecords('contacts_edges').some((e) => e.target === id('northwind') && e.relation === 'works_at' && server.ops.liveRecords('contacts_entities').find((x) => x.id === e.source)?.title === 'Gus Hale'), { timeout: 15_000 }).toBe(true);
+    // The same name again links the existing record instead of duplicating it.
+    await f.getByLabel('Search the graph').fill('ben');
+    await f.locator('#res li').first().click();
+    await f.getByRole('button', { name: '+ Add linked…' }).click();
+    await f.getByLabel('Type').selectOption('person');
+    await f.getByLabel('Name').fill('gus hale');
+    await expect(f.getByTestId('link-hint')).toContainText('already in Contacts');
+    await f.getByRole('button', { name: 'Cancel' }).click();
+    await expect(f.locator('canvas#c')).toBeVisible();
+    await f.getByRole('button', { name: '← Contacts' }).click();
+
+    // Bulk: everyone Off from Settings (two taps), then Ben back on Monthly from People › Select.
+    await f.getByRole('button', { name: 'Settings' }).click();
+    await f.getByTestId('all-off').click();
+    await f.getByTestId('all-off').click();
+    await expect.poll(() => server.ops.liveRecords('contacts_people').filter((p) => p.no_reach_out === true).length, { timeout: 15_000 }).toBe(3);
+    await f.getByRole('button', { name: 'Today' }).click();
+    await expect(f.getByTestId('today-summary')).toHaveText('0 due this week (0 overdue)');
+    await f.getByRole('button', { name: 'People', exact: true }).click();
+    await f.getByTestId('people-select').click();
+    await f.getByTestId('search-results').getByLabel(/Ben Okafor/).check();
+    await f.getByTestId('bulk-bar').getByRole('button', { name: 'Monthly' }).click();
+    await expect.poll(() => server.ops.liveRecords('contacts_people').find((p) => p.id === id('pben'))?.cadence_days, { timeout: 15_000 }).toBe(30);
+    expect(server.ops.liveRecords('contacts_people').find((p) => p.id === id('pben'))?.no_reach_out).toBe(false);
+    expect(server.ops.liveRecords('contacts_people').find((p) => p.id === id('pava'))?.no_reach_out).toBe(true);
+  });
+
+  test('0.7.0: calendar add or update — a new address goes onto an existing card; a name match offers it on the card', async ({ page, server }) => {
+    const link = (url: string) => page.evaluate((u) => window.dispatchEvent(new CustomEvent('superapp:link', { detail: u })), url);
+    await openContacts(page);
+    const f = contacts(page);
+    await page.getByRole('button', { name: 'Back to launcher' }).click();
+    await link('superapp://contacts/new?name=Okafor%2C%20Ben&email=ben%40new.example');
+    await expect(f.getByRole('heading', { level: 2, name: 'Add or update contact' })).toBeVisible({ timeout: 10_000 });
+    await f.getByTestId('update-existing').getByRole('button', { name: /Add to Ben Okafor/ }).click();
+    await expect(f.getByRole('heading', { level: 2, name: 'Ben Okafor' })).toBeVisible();
+    await expect(f.getByTestId('card-points')).toContainText('ben@new.example');
+    await expect.poll(() => server.ops.liveRecords('contacts_contact_points').find((c) => c.entity === id('ben') && c.channel === 'email')?.source, { timeout: 15_000 }).toBe('calendar');
+
+    await page.getByRole('button', { name: 'Back to launcher' }).click();
+    await page.waitForTimeout(2100); // the loop guard drops a repeat within 2 s
+    await link(`superapp://contacts/person/${id('ava')}?add_email=ava%40home.example`);
+    await expect(f.getByTestId('add-email')).toContainText('ava@home.example');
+    await f.getByTestId('add-email').getByRole('button', { name: 'Add email' }).click();
+    await expect(f.getByTestId('add-email')).toHaveCount(0);
+    await expect(f.getByTestId('card-points')).toContainText('ava@home.example');
+  });
 });

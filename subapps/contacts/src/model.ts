@@ -39,6 +39,8 @@ export interface Entity extends Base {
   aliases?: unknown;
   tags?: unknown;
   body?: string;
+  /** The note's YAML front matter as migrated (key order kept); quick edit updates it (0.7.0). */
+  frontmatter?: unknown;
 }
 export interface Person extends Base {
   entity: string;
@@ -497,6 +499,8 @@ export interface GraphNode {
   email?: string;
   phone?: string;
   due?: string;
+  /** Profile rows for the side panel (0.7.0): the card's YAML fields with live values. */
+  info?: [string, string][];
 }
 export interface GraphLink {
   s: number;
@@ -557,6 +561,10 @@ export function graphData(m: Model, opts: { contactInfo?: boolean } = {}): Graph
         if (email) n.email = email;
         if (phone) n.phone = phone;
       }
+    }
+    if (e.kind === 'person' && !e.is_ghost) {
+      const info = profileRows(m, e.id).filter(([k]) => contactInfo || !CONTACT_LABELS.has(k));
+      if (info.length) n.info = info;
     }
     index.set(e.id, nodes.length);
     nodes.push(n);
@@ -1244,4 +1252,347 @@ export function exportMarkdown(m: Model): string {
     out.push('');
   }
   return out.join('\n');
+}
+
+// ------------------------------------------------------------------ profile = the migrated YAML (0.7.0)
+const normKey = (k: string) => k.trim().toLowerCase().replace(/[\s-]+/g, '_');
+/** YAML keys the app keeps in its own columns: shown with the live value under one label. */
+const LIVE_KEYS: Record<string, string> = {
+  title: 'Job title', job_title: 'Job title', role: 'Job title', position: 'Job title',
+  current_organization: 'Organization', current_org: 'Organization', organization: 'Organization', company: 'Organization', org: 'Organization',
+  tier: 'Seniority', seniority: 'Seniority', leadership_level: 'Seniority', level: 'Seniority',
+  relationship: 'Relationship',
+  location: 'Location', city: 'Location',
+  preferred_channel: 'Preferred channel',
+  how_met: 'How met',
+  email: 'Email', phone: 'Phone',
+};
+/** Reach-out state (shown by the cadence control) and bookkeeping: not profile rows. */
+const SKIP_KEYS = new Set(['type', 'supra_id', 'cadence_days', 'last_touch', 'next_touch', 'first_name', 'last_name', 'name', 'interaction_log']);
+const CONTACT_LABELS = new Set(['Email', 'Phone', 'Whatsapp', 'Linkedin']);
+
+/** One YAML value as text: wikilinks and Markdown links reduced to their text, lists joined. */
+export function yamlText(v: unknown): string {
+  if (v === null || v === undefined) return '';
+  if (Array.isArray(v)) return v.map(yamlText).filter(Boolean).join(', ');
+  if (typeof v === 'boolean') return v ? 'Yes' : 'No';
+  if (typeof v === 'object') return Object.entries(v as Record<string, unknown>).map(([k, x]) => `${k}: ${yamlText(x)}`).join('; ');
+  return String(v)
+    .replace(/\[\[([^\]|]+)(?:\|[^\]]+)?\]\]/g, '$1')
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .trim();
+}
+const labelOf = (k: string) => k.trim().replace(/_/g, ' ').replace(/^\w/, (c) => c.toUpperCase());
+export function frontmatterOf(e: Entity): Record<string, unknown> {
+  let fm = e.frontmatter;
+  if (typeof fm === 'string') {
+    try {
+      fm = JSON.parse(fm);
+    } catch {
+      fm = null;
+    }
+  }
+  return fm && typeof fm === 'object' && !Array.isArray(fm) ? (fm as Record<string, unknown>) : {};
+}
+
+/** Live values for the keys the app owns. */
+function liveProfile(m: Model, id: string): Map<string, string> {
+  const e = m.entities.get(id)!;
+  const p = m.personByEntity.get(id);
+  const out = new Map<string, string>();
+  const set = (k: string, v: string | null | undefined) => {
+    if (v && v.trim()) out.set(k, v.trim());
+  };
+  set('Job title', p?.job_title);
+  set('Organization', p?.current_org ? m.entities.get(p.current_org)?.title : undefined);
+  set('Seniority', seniorityOf(e));
+  set('Relationship', e.relationship);
+  set('Location', p?.location);
+  set('Preferred channel', p?.preferred_channel);
+  set('How met', p?.how_met);
+  set('Email', primaryPoint(m, id, ['email']));
+  set('Phone', primaryPoint(m, id, ['phone', 'google_voice']));
+  return out;
+}
+
+/**
+ * The card's profile: every field of the migrated YAML in its original order (empty ones left
+ * out), with the app's live value for the fields it keeps in columns, then live fields the YAML
+ * never had (contacts added in the app have no YAML at all).
+ */
+export function profileRows(m: Model, id: string): [string, string][] {
+  const e = m.entities.get(id);
+  if (!e) return [];
+  const live = liveProfile(m, id);
+  const rows: [string, string][] = [];
+  const used = new Set<string>();
+  for (const [k, v] of Object.entries(frontmatterOf(e))) {
+    const nk = normKey(k);
+    if (SKIP_KEYS.has(nk)) continue;
+    const liveLabel = LIVE_KEYS[nk];
+    if (liveLabel) {
+      if (used.has(liveLabel)) continue;
+      used.add(liveLabel);
+      const val = live.get(liveLabel) ?? (liveLabel === 'Seniority' ? '' : yamlText(v));
+      if (val) rows.push([liveLabel, val]);
+      continue;
+    }
+    const val = yamlText(v);
+    if (val) rows.push([labelOf(k), val]);
+  }
+  for (const [k, v] of live) if (!used.has(k)) rows.push([k, v]);
+  return rows;
+}
+
+/** YAML fields the quick edit offers as free text: everything the app has no column for. */
+export function editableYamlFields(e: Entity): { key: string; label: string; value: string; list: boolean }[] {
+  const out: { key: string; label: string; value: string; list: boolean }[] = [];
+  for (const [k, v] of Object.entries(frontmatterOf(e))) {
+    const nk = normKey(k);
+    if (SKIP_KEYS.has(nk) || LIVE_KEYS[nk] || nk === 'aliases' || nk === 'tags') continue;
+    if (v !== null && typeof v === 'object' && !Array.isArray(v)) continue; // nested maps stay as migrated
+    out.push({ key: k, label: labelOf(k), value: yamlText(v), list: Array.isArray(v) });
+  }
+  return out;
+}
+
+export const SENIORITY_OPTIONS: readonly [value: string, label: string][] = [
+  ['', '—'],
+  ['c_suite', 'C-Suite'],
+  ['vp', 'VP'],
+  ['director', 'Director'],
+  ['manager', 'Manager'],
+  ['individual', 'Individual contributor'],
+];
+
+export interface QuickEdit {
+  name: string;
+  job_title: string;
+  organization: string;
+  seniority: string;
+  email: string;
+  phone: string;
+  location: string;
+  /** Free-text YAML fields by their original key; `newKey`/`newValue` add one. */
+  yaml: Record<string, string>;
+  newKey: string;
+  newValue: string;
+}
+export type QuickEditPlan = {
+  entityPatch: Record<string, unknown> | null;
+  personPatch: Record<string, unknown> | null;
+  /** Create the organization when the name matches none (title). */
+  newOrg: string | null;
+  email: { pointId: string | null; value: string } | null;
+  phone: { pointId: string | null; value: string } | null;
+};
+
+const PHONE_OK = /^\+?[\d\s().-]{7,25}$/;
+/** Validate a quick edit and work out the writes. Only fields that changed are written. */
+export function planQuickEdit(m: Model, id: string, q: QuickEdit): { ok: false; errors: Partial<Record<keyof QuickEdit, string>> } | { ok: true; plan: QuickEditPlan } {
+  const e = m.entities.get(id)!;
+  const p = m.personByEntity.get(id);
+  const errors: Partial<Record<keyof QuickEdit, string>> = {};
+  const name = q.name.trim().replace(/\s+/g, ' ');
+  if (!name) errors.name = 'Enter a name.';
+  else if (name.length > 200) errors.name = 'At most 200 characters.';
+  for (const k of ['job_title', 'location', 'organization'] as const) if (q[k].trim().length > 200) errors[k] = 'At most 200 characters.';
+  const email = q.email.trim().toLowerCase();
+  if (email && !EMAIL_OK.test(email)) errors.email = 'That email address does not look right.';
+  const phone = q.phone.trim();
+  if (phone && !PHONE_OK.test(phone)) errors.phone = 'Digits, spaces and + ( ) - only.';
+  if (!SENIORITY_OPTIONS.some(([v]) => v === q.seniority)) errors.seniority = 'Pick a level.';
+  const newKey = q.newKey.trim();
+  if (newKey && !/^[A-Za-z][\w -]{0,49}$/.test(newKey)) errors.newKey = 'Letters, digits, spaces and _ only.';
+  if (newKey && !q.newValue.trim()) errors.newValue = 'Enter a value.';
+  if (q.newValue.trim() && !newKey) errors.newKey = 'Name the field.';
+  if (Object.keys(errors).length) return { ok: false, errors };
+
+  const entityPatch: Record<string, unknown> = {};
+  if (name !== e.title) Object.assign(entityPatch, { title: name, title_key: name.toLowerCase() });
+  const curSen = e.seniority ? normKey(e.seniority) : '';
+  if (q.seniority !== curSen && !(q.seniority === '' && !e.seniority)) entityPatch.seniority = q.seniority;
+  const fm = frontmatterOf(e);
+  let fmChanged = false;
+  const nextFm: Record<string, unknown> = { ...fm };
+  for (const f of editableYamlFields(e)) {
+    const v = (q.yaml[f.key] ?? f.value).trim();
+    if (v === f.value) continue;
+    fmChanged = true;
+    nextFm[f.key] = f.list ? v.split(',').map((x) => x.trim()).filter(Boolean) : v;
+  }
+  if (newKey) {
+    fmChanged = true;
+    nextFm[newKey.replace(/\s+/g, '_')] = q.newValue.trim().slice(0, 1000);
+  }
+  if (fmChanged) entityPatch.frontmatter = nextFm;
+
+  const personPatch: Record<string, unknown> = {};
+  let newOrg: string | null = null;
+  if (p) {
+    if (name !== p.display_name) personPatch.display_name = name;
+    if (q.job_title.trim() !== (p.job_title ?? '')) personPatch.job_title = q.job_title.trim();
+    if (q.location.trim() !== (p.location ?? '')) personPatch.location = q.location.trim();
+    const orgName = q.organization.trim();
+    const curOrg = p.current_org ? m.entities.get(p.current_org)?.title ?? '' : '';
+    if (orgName !== curOrg) {
+      if (!orgName) personPatch.current_org = '';
+      else {
+        const match = findByTitle(m, orgName, ['organization']);
+        if (match) personPatch.current_org = match;
+        else newOrg = orgName;
+      }
+    }
+  }
+  const point = (channels: string[], value: string, norm: (s: string) => string) => {
+    const list = (m.points.get(id) ?? []).filter((c) => channels.includes(c.channel)).sort((a, b) => Number(!!b.is_primary) - Number(!!a.is_primary));
+    const cur = list[0];
+    if (!value) return null; // clearing a detail is done on the card, not here
+    if (cur && [cur.value, cur.value_norm].some((x) => x && norm(x) === norm(value))) return null;
+    return { pointId: cur?.id ?? null, value };
+  };
+  return {
+    ok: true,
+    plan: {
+      entityPatch: Object.keys(entityPatch).length ? entityPatch : null,
+      personPatch: Object.keys(personPatch).length ? personPatch : null,
+      newOrg,
+      email: point(['email'], email, (s) => s.toLowerCase()),
+      phone: point(['phone', 'google_voice'], phone, (s) => toE164(s) ?? s.replace(/[^\d+]/g, '')),
+    },
+  };
+}
+
+/** An entity whose title matches (case and spacing ignored), optionally of given kinds. */
+export function findByTitle(m: Model, title: string, kinds?: string[]): string | null {
+  const key = title.trim().replace(/\s+/g, ' ').toLowerCase();
+  if (!key) return null;
+  for (const e of m.entities.values()) if (e.title.trim().replace(/\s+/g, ' ').toLowerCase() === key && (!kinds || kinds.includes(e.kind))) return e.id;
+  return null;
+}
+
+// ------------------------------------------------------------------ building out the graph (0.7.0)
+export type AddKind = 'person' | 'organization' | 'project' | 'event';
+export const ADD_KINDS: readonly [AddKind, string][] = [
+  ['person', 'Person'],
+  ['organization', 'Company / organization'],
+  ['project', 'Project'],
+  ['event', 'Event'],
+];
+/** Relations offered between the selected node and a new one; the first is the default. */
+export function linkRelations(fromKind: string | null, kind: AddKind): string[] {
+  if (!fromKind) return [];
+  const person = (k: string) => k === 'person';
+  const org = (k: string) => k === 'organization' || k === 'group';
+  const [a, b] = [fromKind, kind as string];
+  if (person(a) && person(b)) return ['knows', 'reports_to', 'related_to'];
+  if ((person(a) && org(b)) || (org(a) && person(b))) return ['works_at', 'worked_at', 'alumnus_of', 'member_of', 'related_to'];
+  if (person(a) || person(b)) return ['involved_in', 'related_to'];
+  if (org(a) && org(b)) return ['related_to', 'subsidiary_of'];
+  return ['related_to', 'involved_in'];
+}
+/**
+ * The edge for "+ Add linked": person-side first (a person works at an organization, is involved
+ * in a project); between two people or two non-people, the selected node is the source.
+ */
+export function linkEdge(fromId: string, fromKind: string, newId: string, kind: AddKind, relation: string): Record<string, unknown> {
+  const newIsSource = kind === 'person' && fromKind !== 'person';
+  return { source: newIsSource ? newId : fromId, target: newIsSource ? fromId : newId, relation, origin: 'frontmatter', field: 'supra-app' };
+}
+/**
+ * "+ Add linked…": reuse an entity with the same name and kind instead of making a duplicate;
+ * otherwise create it (with its person or organization record).
+ */
+export function planLinkedAdd(m: Model, fromId: string | null, name: string, kind: AddKind, relation: string): { ok: false; error: string } | { ok: true; existing: string | null; title: string; edge: ((newId: string) => Record<string, unknown>) | null } {
+  const title = name.trim().replace(/\s+/g, ' ').slice(0, 200);
+  if (!title) return { ok: false, error: 'Enter a name.' };
+  if (!ADD_KINDS.some(([k]) => k === kind)) return { ok: false, error: 'Pick a type.' };
+  const from = fromId ? m.entities.get(fromId) : null;
+  if (fromId && !from) return { ok: false, error: 'That node is no longer in Contacts.' };
+  const kinds = kind === 'organization' ? ['organization', 'group'] : [kind];
+  const existing = findByTitle(m, title, kinds);
+  if (from) {
+    if (!linkRelations(from.kind, kind).includes(relation)) return { ok: false, error: 'Pick how they are connected.' };
+    if (existing === from.id) return { ok: false, error: 'That is the node itself.' };
+    if (existing) {
+      const e = linkEdge(from.id, from.kind, existing, kind, relation);
+      if ((m.out.get(String(e.source)) ?? []).some((x) => x.target === e.target && x.relation === relation)) return { ok: false, error: `${m.entities.get(existing)!.title} is already linked that way.` };
+    }
+  } else if (existing) return { ok: false, error: `${m.entities.get(existing)!.title} is already in Contacts.` };
+  return { ok: true, existing, title, edge: from ? (newId) => linkEdge(from.id, from.kind, newId, kind, relation) : null };
+}
+
+// ------------------------------------------------------------------ bulk cadence (0.7.0)
+/** Patches that set cadence for many people at once; 0 = Off (never in the reach-out queue). */
+export function bulkCadencePatches(m: Model, entityIds: Iterable<string>, days: number): { id: string; patch: Record<string, unknown> }[] {
+  const out: { id: string; patch: Record<string, unknown> }[] = [];
+  for (const eid of entityIds) {
+    const p = m.personByEntity.get(eid);
+    if (!p) continue;
+    const patch: Record<string, unknown> = days > 0 ? { no_reach_out: false, cadence_days: days } : { no_reach_out: true, cadence_days: 0, next_touch: '' };
+    if (days > 0 && p.no_reach_out !== true && (p.cadence_days ?? 0) === days) continue;
+    if (days === 0 && p.no_reach_out === true && !p.cadence_days && !p.next_touch) continue;
+    out.push({ id: p.id, patch });
+  }
+  return out;
+}
+
+// ------------------------------------------------------------------ calendar: add or update (0.7.0)
+/** A name for matching: accents, punctuation and case dropped; "Last, First" read as "First Last". */
+export function personNameKey(s: string): string {
+  let t = s.normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
+  const comma = /^([^,]+),\s*([^,]+)$/.exec(t);
+  if (comma) t = `${comma[2]} ${comma[1]}`;
+  return t.replace(/\([^)]*\)/g, ' ').replace(/[^a-z\s'-]/g, ' ').replace(/['-]/g, '').replace(/\s+/g, ' ').trim();
+}
+/** "ava.torres@x" → "ava torres": a name guess from an address's local part (two or three words only). */
+export function nameFromEmail(email: string): string {
+  const local = email.split('@')[0] ?? '';
+  const parts = local.split(/[._-]+/).filter((x) => /^[a-z]{2,}$/i.test(x));
+  return parts.length >= 2 && parts.length <= 3 ? parts.join(' ').toLowerCase() : '';
+}
+
+/** People who may be this calendar attendee, best first: same name, same first and last name, same surname and initial. */
+export function similarPeople(m: Model, name: string, email: string, limit = 5): { id: string; why: string }[] {
+  const key = personNameKey(name) || nameFromEmail(email);
+  if (!key) return [];
+  const words = key.split(' ');
+  const first = words[0]!, last = words[words.length - 1]!;
+  const scored: { id: string; why: string; score: number }[] = [];
+  for (const [eid, p] of m.personByEntity) {
+    const e = m.entities.get(eid);
+    if (!e || e.is_ghost) continue;
+    const k = personNameKey(p.display_name || e.title);
+    if (!k) continue;
+    const w = k.split(' ');
+    const f = w[0]!, l = w[w.length - 1]!;
+    let score = 0, why = '';
+    if (k === key) [score, why] = [3, 'Same name'];
+    else if (words.length > 1 && f === first && l === last) [score, why] = [3, 'Same first and last name'];
+    else if (words.length > 1 && w.length > 1 && l === last && f[0] === first[0]) [score, why] = [2, 'Same surname and initial'];
+    else if (words.length === 1 && w.length > 1 && f === first && email) {
+      const domain = email.split('@')[1] ?? '';
+      const org = p.current_org ? m.orgByEntity.get(p.current_org) : undefined;
+      if (domain && org?.domain && domain.toLowerCase() === org.domain.toLowerCase()) [score, why] = [2, `Same first name at ${org.name}`];
+    }
+    if (score) scored.push({ id: eid, why, score });
+  }
+  return scored.sort((a, b) => b.score - a.score || m.entities.get(a.id)!.title.localeCompare(m.entities.get(b.id)!.title)).slice(0, limit).map(({ id, why }) => ({ id, why }));
+}
+
+/** `/person/<id>?add_email=…` (calendar: an attendee matched by name). */
+export function parsePersonRoute(route: string): { id: string; addEmail: string } | null {
+  const r = /^\/person\/([A-Za-z0-9_-]{1,40})(?:\?(.*))?$/.exec(route);
+  if (!r) return null;
+  const email = (new URLSearchParams(r[2] ?? '').get('add_email') ?? '').trim().toLowerCase().slice(0, 254);
+  return { id: r[1]!, addEmail: EMAIL_OK.test(email) ? email : '' };
+}
+
+/** The contact point that adds a calendar address to an existing card (primary only if it has no email yet). */
+export function addEmailWrite(m: Model, entityId: string, email: string): Record<string, unknown> | null {
+  const e = email.trim().toLowerCase();
+  if (!EMAIL_OK.test(e)) return null;
+  const pts = m.points.get(entityId) ?? [];
+  if (pts.some((p) => p.channel === 'email' && (p.value_norm || p.value).toLowerCase() === e)) return null;
+  return { entity: entityId, channel: 'email', value: e, value_norm: e, is_primary: !pts.some((p) => p.channel === 'email'), is_valid: true, source: 'calendar' };
 }

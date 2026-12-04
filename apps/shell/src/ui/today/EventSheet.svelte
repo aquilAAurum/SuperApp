@@ -9,7 +9,7 @@
   import type { Shell } from '../../shell.ts';
   import { CATEGORIES, categoryOf, fmtClock, parseWhen, type AgendaItem, type AgendaCategory } from '../../today/agenda.ts';
   import { eventRef } from '../../calendar/device.ts';
-  import { matchAttendees, newContactRoute, type AttendeeRow } from '../../calendar/attendees.ts';
+  import { matchAttendees, newContactRoute, addEmailRoute, type AttendeeRow } from '../../calendar/attendees.ts';
   import { showToast } from '../store.ts';
 
   const { shell, item, onOpenApp }: { shell: Shell; item: AgendaItem; onOpenApp: (appId: string, route: string) => void } = $props();
@@ -95,13 +95,14 @@
         <li>
           <div class="who">
             <span class="name">{r.name}{r.organizer ? ' · organiser' : ''}</span>
-            <span class="muted small">{r.contact ? 'In Contacts' : r.email}{r.status ? ` · ${r.status}` : ''}</span>
+            <span class="muted small">{r.matchedBy === 'name' ? `In Contacts by name${r.email ? ` · ${r.email}` : ''}` : r.contact ? 'In Contacts' : r.email}{r.status ? ` · ${r.status}` : ''}</span>
           </div>
           {#if r.contact}
-            <button type="button" class="small-btn" onclick={() => openContacts(`/person/${r.contact!.id}`)}>Card</button>
+            <!-- Matched by name: the card offers to add this address (Contacts 0.7.0). -->
+            <button type="button" class="small-btn" onclick={() => openContacts(r.matchedBy === 'name' && r.email ? addEmailRoute({ email: r.email, contact: r.contact! }) : `/person/${r.contact!.id}`)}>Card</button>
             <button type="button" class="small-btn" disabled={logged.has(r.contact.id)} onclick={() => logMeeting(r)}>{logged.has(r.contact.id) ? 'Logged' : 'Log meeting'}</button>
           {:else if r.email}
-            <button type="button" class="small-btn" onclick={() => openContacts(newContactRoute(r))}>Add to Contacts</button>
+            <button type="button" class="small-btn" onclick={() => openContacts(newContactRoute(r))}>Add or update</button>
           {/if}
         </li>
       {/each}
