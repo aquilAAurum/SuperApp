@@ -1,7 +1,7 @@
 {
   "id": "contacts",
   "name": "Contacts",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "sdk": ">=1.6 <2.0",
   "entry": "index.html",
   "formFactors": [
@@ -42,7 +42,7 @@
     "listens": []
   },
   "deepLinks": [
-    "/person/:id",
+    "/person/:id?add_email",
     "/new?name&email"
   ],
   "intents": [],

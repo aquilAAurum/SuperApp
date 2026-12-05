@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 // The viewer is vendored from Supra---Contacts src/viewer/ (its source of truth). A change here
 // without the same change there fails this test: update Supra---Contacts first, copy, then re-pin.
 const PINNED = {
-  'graph-viewer.js': '48c09e1480c4069eeda6323db2f1b478c9bcc99a6c70630fb35d270bf6685857',
+  'graph-viewer.js': 'ce380fdf76d5e17e8d5833b5b8c3613e0d7856a5e4c46a024dcd21144624e1d1',
   'graph-viewer.css': '54df83acd9782a75ffd00e5960ff0359956674952c3f02d408062a409e020407',
 };
 

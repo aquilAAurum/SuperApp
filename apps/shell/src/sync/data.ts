@@ -41,6 +41,18 @@ export class DataService {
     private readonly deps: DataDeps,
   ) {}
 
+  /**
+   * Local writes run one at a time: each reads its record and the outbox sequence, then commits.
+   * Run side by side (a subapp updating many records at once), two writes read the same sequence
+   * number and the second overwrote the first's outbox row, so that change never reached the server.
+   */
+  private chain: Promise<unknown> = Promise.resolve();
+  private serial<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.chain.then(fn, fn);
+    this.chain = run.catch(() => undefined);
+    return run;
+  }
+
   private row(appId: string, collection: string, recordId: string, op: OutboxRow['op'], payload: Record<string, unknown>, baseVersion: number | null): Omit<OutboxRow, 'seq'> {
     return {
       opId: this.deps.newOpId(),
@@ -58,54 +70,62 @@ export class DataService {
     };
   }
 
-  async create(appId: string, collection: string, data: Record<string, unknown>, id?: string): Promise<{ record: SyncRecord; pending: true }> {
-    const recordId = id ?? this.deps.newRecordId();
-    const existing = await this.store.getEntry(collection, recordId);
-    if (existing) throw new ShellError('CONFLICT', `Record ${recordId} already exists.`);
-    const payload = clean(data);
-    const entry: MirrorEntry = { collection, record: { ...payload, id: recordId, deleted: false }, confirmedVersion: 0, pending: 1 };
-    await this.store.applyLocalWrite(entry, this.row(appId, collection, recordId, 'create', payload, null));
-    this.deps.onLocalChange(collection, [recordId]);
-    return { record: visible(entry), pending: true };
+  create(appId: string, collection: string, data: Record<string, unknown>, id?: string): Promise<{ record: SyncRecord; pending: true }> {
+    return this.serial(async () => {
+      const recordId = id ?? this.deps.newRecordId();
+      const existing = await this.store.getEntry(collection, recordId);
+      if (existing) throw new ShellError('CONFLICT', `Record ${recordId} already exists.`);
+      const payload = clean(data);
+      const entry: MirrorEntry = { collection, record: { ...payload, id: recordId, deleted: false }, confirmedVersion: 0, pending: 1 };
+      await this.store.applyLocalWrite(entry, this.row(appId, collection, recordId, 'create', payload, null));
+      this.deps.onLocalChange(collection, [recordId]);
+      return { record: visible(entry), pending: true };
+    });
   }
 
-  async update(appId: string, collection: string, id: string, data: Record<string, unknown>, baseVersion?: number): Promise<{ record: SyncRecord; pending: true }> {
-    const e = await this.store.getEntry(collection, id);
-    if (!e || e.record.deleted) throw new ShellError('NOT_FOUND', `Record ${id} not found.`);
-    const current = e.confirmedVersion + e.pending;
-    if (baseVersion !== undefined && baseVersion !== current) throw new ShellError('CONFLICT', `Record ${id} is at version ${current}, not ${baseVersion}.`);
-    const payload = clean(data);
-    // Each confirmed op bumps the server version by exactly one, so the version this op will be
-    // checked against is known at enqueue time even with earlier ops still queued.
-    const entry: MirrorEntry = { ...e, record: { ...e.record, ...payload }, pending: e.pending + 1 };
-    await this.store.applyLocalWrite(entry, this.row(appId, collection, id, 'update', payload, current));
-    this.deps.onLocalChange(collection, [id]);
-    return { record: visible(entry), pending: true };
+  update(appId: string, collection: string, id: string, data: Record<string, unknown>, baseVersion?: number): Promise<{ record: SyncRecord; pending: true }> {
+    return this.serial(async () => {
+      const e = await this.store.getEntry(collection, id);
+      if (!e || e.record.deleted) throw new ShellError('NOT_FOUND', `Record ${id} not found.`);
+      const current = e.confirmedVersion + e.pending;
+      if (baseVersion !== undefined && baseVersion !== current) throw new ShellError('CONFLICT', `Record ${id} is at version ${current}, not ${baseVersion}.`);
+      const payload = clean(data);
+      // Each confirmed op bumps the server version by exactly one, so the version this op will be
+      // checked against is known at enqueue time even with earlier ops still queued.
+      const entry: MirrorEntry = { ...e, record: { ...e.record, ...payload }, pending: e.pending + 1 };
+      await this.store.applyLocalWrite(entry, this.row(appId, collection, id, 'update', payload, current));
+      this.deps.onLocalChange(collection, [id]);
+      return { record: visible(entry), pending: true };
+    });
   }
 
-  async delete(appId: string, collection: string, id: string): Promise<{ pending: true }> {
-    const e = await this.store.getEntry(collection, id);
-    if (!e || e.record.deleted) throw new ShellError('NOT_FOUND', `Record ${id} not found.`);
-    const current = e.confirmedVersion + e.pending;
-    const entry: MirrorEntry = { ...e, record: { ...e.record, deleted: true }, pending: e.pending + 1 };
-    await this.store.applyLocalWrite(entry, this.row(appId, collection, id, 'delete', {}, current));
-    this.deps.onLocalChange(collection, [id]);
-    return { pending: true };
+  delete(appId: string, collection: string, id: string): Promise<{ pending: true }> {
+    return this.serial(async () => {
+      const e = await this.store.getEntry(collection, id);
+      if (!e || e.record.deleted) throw new ShellError('NOT_FOUND', `Record ${id} not found.`);
+      const current = e.confirmedVersion + e.pending;
+      const entry: MirrorEntry = { ...e, record: { ...e.record, deleted: true }, pending: e.pending + 1 };
+      await this.store.applyLocalWrite(entry, this.row(appId, collection, id, 'delete', {}, current));
+      this.deps.onLocalChange(collection, [id]);
+      return { pending: true };
+    });
   }
 
   /**
    * Bring back a soft-deleted record (ADR-005 `restore` op), applying `data`; for a record the shell
    * itself re-creates under the same id (an inbox row reposted after it was cancelled).
    */
-  async restore(appId: string, collection: string, id: string, data: Record<string, unknown>): Promise<{ record: SyncRecord; pending: true }> {
-    const e = await this.store.getEntry(collection, id);
-    if (!e || !e.record.deleted) throw new ShellError('NOT_FOUND', `Record ${id} is not deleted.`);
-    const current = e.confirmedVersion + e.pending;
-    const payload = clean(data);
-    const entry: MirrorEntry = { ...e, record: { ...e.record, ...payload, deleted: false }, pending: e.pending + 1 };
-    await this.store.applyLocalWrite(entry, this.row(appId, collection, id, 'restore', payload, current));
-    this.deps.onLocalChange(collection, [id]);
-    return { record: visible(entry), pending: true };
+  restore(appId: string, collection: string, id: string, data: Record<string, unknown>): Promise<{ record: SyncRecord; pending: true }> {
+    return this.serial(async () => {
+      const e = await this.store.getEntry(collection, id);
+      if (!e || !e.record.deleted) throw new ShellError('NOT_FOUND', `Record ${id} is not deleted.`);
+      const current = e.confirmedVersion + e.pending;
+      const payload = clean(data);
+      const entry: MirrorEntry = { ...e, record: { ...e.record, ...payload, deleted: false }, pending: e.pending + 1 };
+      await this.store.applyLocalWrite(entry, this.row(appId, collection, id, 'restore', payload, current));
+      this.deps.onLocalChange(collection, [id]);
+      return { record: visible(entry), pending: true };
+    });
   }
 
   async get(collection: string, id: string): Promise<SyncRecord | null> {

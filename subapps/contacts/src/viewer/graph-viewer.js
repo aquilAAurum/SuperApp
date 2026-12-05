@@ -2,11 +2,14 @@
 // Rules (Supra subapp CSP): no network, no HTML-string sinks, no dynamic code; all text goes through textContent.
 // Two hosts: the exported HTML (data in <script id="data">, mounted automatically at the end of this
 // file) and the Supra Contacts subapp, which builds the same DOM and calls
-// globalThis.mountSupraGraph(data, { onOpen }) itself. Returns { destroy } so a host can unmount it.
+// globalThis.mountSupraGraph(data, { onOpen, onAdd, onEdit }) itself. Returns { destroy } so a host can unmount it.
 (() => {
   "use strict";
 function mountSupraGraph(DATA, opts = {}) {
   const onOpen = typeof opts.onOpen === "function" ? opts.onOpen : null;
+  // Host hook (Contacts app): add a person or organization linked to the selected node.
+  const onAdd = typeof opts.onAdd === "function" ? opts.onAdd : null;
+  const onEdit = typeof opts.onEdit === "function" ? opts.onEdit : null;
   let stopped = false;
   const $ = (id) => document.getElementById(id);
   const N = DATA.nodes.length, L = DATA.links.length;
@@ -168,7 +171,10 @@ function mountSupraGraph(DATA, opts = {}) {
 
   // ------------------------------------------------------------------ positions (remembered between visits)
   const x = new Float64Array(N), y = new Float64Array(N), vx = new Float64Array(N), vy = new Float64Array(N), fixed = new Uint8Array(N);
-  const r = nodes.map((n) => (n.k === "mention" ? 2 : 2.4 + Math.sqrt(n.d) * 1.5));
+  // Size grows slowly with links (a 200-link hub is ~4x a leaf, not 10x) so hubs don't swallow the view;
+  // on screen it is also clamped (see drawR), and a collision pass keeps a gap around every node.
+  const r = nodes.map((n) => (n.k === "mention" ? 1.8 : Math.min(2.6 + Math.log2(1 + n.d) * 1.7, 13)));
+  const PAD = 3; // world units of space kept around each node
   let alpha = 1;
   function seed(keepSaved) {
     const saved = keepSaved ? store.get("pos", {}) : {};
@@ -241,6 +247,26 @@ function mountSupraGraph(DATA, opts = {}) {
       const f = ((d - 34) / d) * alpha * cross / Math.min(da, db);
       vx[b] -= dx * f * bias; vy[b] -= dy * f * bias; vx[a] += dx * f * (1 - bias); vy[a] += dy * f * (1 - bias);
     }
+    // Collision with padding: a spatial grid finds near neighbours, so this stays fast at 2,000 nodes.
+    {
+      const cell = 2 * 13 + PAD * 2, grid = new Map();
+      for (const i of act) { const key = Math.floor(x[i] / cell) + "," + Math.floor(y[i] / cell); const b = grid.get(key); if (b) b.push(i); else grid.set(key, [i]); }
+      for (const i of act) {
+        const gx = Math.floor(x[i] / cell), gy = Math.floor(y[i] / cell);
+        for (let ix = gx - 1; ix <= gx + 1; ix++) for (let iy = gy - 1; iy <= gy + 1; iy++) {
+          const b = grid.get(ix + "," + iy); if (!b) continue;
+          for (const j of b) {
+            if (j <= i) continue;
+            const dx = x[j] - x[i], dy = y[j] - y[i], min = r[i] + r[j] + PAD, d2 = dx * dx + dy * dy;
+            if (d2 >= min * min) continue;
+            const d = Math.sqrt(d2) || 0.01, push = ((min - d) / d) * 0.5;
+            const px = (d2 ? dx : Math.random() - 0.5) * push, py = (d2 ? dy : Math.random() - 0.5) * push;
+            if (!fixed[i]) { x[i] -= px; y[i] -= py; }
+            if (!fixed[j]) { x[j] += px; y[j] += py; }
+          }
+        }
+      }
+    }
     const islands = st.islands && !local;
     for (const i of act) {
       // islands: each cluster is anchored at its own seed point instead of the global centre
@@ -270,6 +296,28 @@ function mountSupraGraph(DATA, opts = {}) {
     scale = Math.min(W / (maxX - minX + 120), (H - 80) / (maxY - minY + 120), 3);
     ox = W / 2 - ((minX + maxX) / 2) * scale; oy = (H + 40) / 2 - ((minY + maxY) / 2) * scale;
   }
+  // A node's radius on screen stays between 3 and 16 px whatever the zoom.
+  function drawR(i) { return Math.min(Math.max(r[i] * scale, nodes[i].k === "mention" ? 2 : 3), 16) / scale; }
+  // Shaded sphere sprites, one per colour: light from the top left, darker rim, soft shadow.
+  const SPRITE = 64, SPRITE_SCALE = 1.35, sprites = new Map();
+  function sprite(c) {
+    let s = sprites.get(c);
+    if (s) return s;
+    s = document.createElement("canvas"); s.width = s.height = SPRITE;
+    const g = s.getContext("2d"), R = SPRITE / 2 / SPRITE_SCALE, cx = SPRITE / 2;
+    g.shadowColor = "rgba(0,0,0,.45)"; g.shadowBlur = 6; g.shadowOffsetY = 2;
+    const grad = g.createRadialGradient(cx - R * 0.35, cx - R * 0.4, R * 0.1, cx, cx, R);
+    grad.addColorStop(0, "rgba(255,255,255,.9)"); grad.addColorStop(0.18, c); grad.addColorStop(1, shade(c, -0.45));
+    g.fillStyle = grad; g.beginPath(); g.arc(cx, cx, R, 0, Math.PI * 2); g.fill();
+    sprites.set(c, s);
+    return s;
+  }
+  function shade(c, f) {
+    const m = /^#([0-9a-f]{6})$/i.exec(c);
+    if (!m) return c;
+    const n = parseInt(m[1], 16), ch = (v) => Math.round(f < 0 ? v * (1 + f) : v + (255 - v) * f);
+    return `rgb(${ch(n >> 16)},${ch((n >> 8) & 255)},${ch(n & 255)})`;
+  }
   function draw() {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.fillStyle = BG; ctx.fillRect(0, 0, W, H);
@@ -298,14 +346,22 @@ function mountSupraGraph(DATA, opts = {}) {
     ctx.beginPath();
     for (const k of hi) { const a = links[k].s, b = links[k].t; ctx.moveTo(x[a], y[a]); ctx.lineTo(x[b], y[b]); }
     ctx.stroke();
-    // nodes
+    // nodes: shaded spheres (cached sprite per colour) with a soft shadow; radius clamped on screen
     for (const i of act) {
       if (!onScreen(i)) continue;
       ctx.globalAlpha = dimmed(i) ? 0.13 : 1;
-      ctx.fillStyle = color(i);
-      ctx.beginPath(); ctx.arc(x[i], y[i], r[i], 0, Math.PI * 2);
-      if (nodes[i].k === "mention") { ctx.lineWidth = 1 / scale; ctx.strokeStyle = ctx.fillStyle; ctx.stroke(); } else ctx.fill();
-      if (i === selected) { ctx.strokeStyle = TEXT; ctx.lineWidth = 2 / scale; ctx.stroke(); }
+      const rr = drawR(i);
+      if (nodes[i].k === "mention") {
+        ctx.beginPath(); ctx.arc(x[i], y[i], rr, 0, Math.PI * 2);
+        ctx.lineWidth = 1 / scale; ctx.strokeStyle = color(i); ctx.stroke();
+      } else {
+        const s = sprite(color(i)), k = rr * SPRITE_SCALE;
+        ctx.drawImage(s, x[i] - k, y[i] - k, k * 2, k * 2);
+      }
+      if (i === selected) {
+        ctx.beginPath(); ctx.arc(x[i], y[i], rr + 3 / scale, 0, Math.PI * 2);
+        ctx.strokeStyle = TEXT; ctx.lineWidth = 1.6 / scale; ctx.stroke();
+      }
     }
     ctx.globalAlpha = 1;
     // fold badges
@@ -415,13 +471,39 @@ function mountSupraGraph(DATA, opts = {}) {
     const i = selected, n = nodes[i];
     panel.append(el("h2", { textContent: n.t }), el("div", { className: "meta", textContent: [(KIND[n.k] || KIND.note).l.replace(/s$/, ""), n.g ? "no note yet" : null, adj[i].length + " links"].filter(Boolean).join(" · ") }));
     const dl = el("dl");
-    for (const [k, v] of [["Title", n.job], ["Org", n.org], ["Seniority", n.sen], ["Relationship", n.rel], ["Email", n.email], ["Phone", n.phone], ["Reach out", n.due ? n.due + (n.due < today ? " (overdue)" : "") : null]]) if (v) dl.append(el("dt", { textContent: k }), el("dd", { textContent: v }));
+    // n.info (host-provided profile rows, the card's YAML fields) replaces the fixed rows when present.
+    const rows = Array.isArray(n.info) ? n.info.filter((r) => Array.isArray(r) && r.length === 2).slice(0, 40) : [["Title", n.job], ["Org", n.org], ["Seniority", n.sen], ["Relationship", n.rel], ["Email", n.email], ["Phone", n.phone]];
+    for (const [k, v] of [...rows, ["Reach out", n.due ? n.due + (n.due < today ? " (overdue)" : "") : null]]) if (v) dl.append(el("dt", { textContent: String(k) }), el("dd", { textContent: String(v) }));
     if (dl.childNodes.length) panel.append(dl);
 
     const seg = el("div", { className: "seg", role: "group", "aria-label": "Neighbourhood depth" });
     for (const [d, label] of [[0, "All"], [1, "1 hop"], [2, "2 hops"], [3, "3 hops"]]) seg.append(el("button", { type: "button", textContent: label, "aria-pressed": String(focusDepth === d), onclick: () => setFocus(d) }));
     panel.append(el("div", { className: "row" }, seg, el("button", { className: "btn small", type: "button", textContent: "Close", onclick: () => select(-1) })));
-    if (onOpen && !n.g && n.k !== "mention") panel.append(el("div", { className: "row" }, el("button", { className: "btn small", type: "button", textContent: "Open card", onclick: () => onOpen(n.id) })));
+    if ((onOpen && !n.g && n.k !== "mention") || (onAdd && n.k !== "mention")) {
+      panel.append(el("div", { className: "row" },
+        onOpen && !n.g && n.k !== "mention" ? el("button", { className: "btn small", type: "button", textContent: "Open card", onclick: () => onOpen(n.id) }) : null,
+        onEdit && !n.g && n.k === "person" ? el("button", { className: "btn small", type: "button", textContent: "Edit", onclick: () => onEdit(n.id) }) : null,
+        onAdd && n.k !== "mention" ? el("button", { className: "btn small", type: "button", textContent: "+ Add linked\u2026", onclick: () => onAdd(n.id) }) : null));
+    }
+    // Introductions: people two steps away (not already linked), through the most shared connections.
+    if (n.k === "person") {
+      const direct = new Set(adj[i].map((k) => other(k, i)));
+      const via = new Map();
+      for (const v of direct) {
+        if (nodes[v].k === "mention" || nodes[v].g) continue;
+        for (const k of adj[v]) {
+          const p = other(k, v);
+          if (p === i || direct.has(p) || nodes[p].k !== "person" || nodes[p].g) continue;
+          let s = via.get(p); if (!s) via.set(p, (s = new Set())); s.add(v);
+        }
+      }
+      const intro = [...via.entries()].sort((a, b) => b[1].size - a[1].size || nodes[a[0]].t.localeCompare(nodes[b[0]].t)).slice(0, 8);
+      if (intro.length) {
+        const ul = el("ul");
+        for (const [p, vs] of intro) ul.append(el("li", null, el("button", { type: "button", onclick: () => { findPath(i, p); } }, dot(color(p)), nodes[p].t, el("small", { textContent: "via " + [...vs].slice(0, 2).map((v) => nodes[v].t).join(", ") + (vs.size > 2 ? " +" + (vs.size - 2) : "") }))));
+        panel.append(el("h3", { textContent: "Introductions (2 steps away)" }), ul);
+      }
+    }
 
     // path finder
     const pin = el("input", { type: "search", placeholder: "How am I connected to…", "aria-label": "Find path to" });

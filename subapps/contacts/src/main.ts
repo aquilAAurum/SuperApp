@@ -19,6 +19,7 @@ import {
   suggestContext,
   inLens,
   matchPhoneContact,
+  toE164,
   exportCsv,
   exportMarkdown,
   type Lens,
@@ -30,6 +31,9 @@ import {
   launchUrl,
   identityFor,
   parseNewRoute,
+  parsePersonRoute,
+  similarPeople,
+  addEmailWrite,
   entityWithEmail,
   newContactWrites,
   type NewContactPrefill,
@@ -48,6 +52,18 @@ import {
   withDepartment,
   seniorityOf,
   vaultAttributes,
+  frontmatterOf,
+  profileRows,
+  editableYamlFields,
+  planQuickEdit,
+  type QuickEdit,
+  SENIORITY_OPTIONS,
+  ADD_KINDS,
+  type AddKind,
+  linkRelations,
+  planLinkedAdd,
+  RELATION_LABEL,
+  bulkCadencePatches,
   consolidatedLinks,
   subtitle,
   touchWrites,
@@ -75,7 +91,7 @@ function h<K extends keyof HTMLElementTagNameMap>(tag: K, props: Record<string, 
       if (k === 'class') el.className = String(v);
       else if (k === 'text') el.textContent = String(v);
       else if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2), v as EventListener);
-      else if (k in el && !k.startsWith('aria-') && !k.startsWith('data-')) (el as unknown as Record<string, unknown>)[k] = v;
+      else if (k in el && k !== 'list' && !k.startsWith('aria-') && !k.startsWith('data-')) (el as unknown as Record<string, unknown>)[k] = v;
       else el.setAttribute(k, String(v));
     }
   }
@@ -86,7 +102,7 @@ const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as 
 
 // ------------------------------------------------------------------ state
 type CardMode = 'edit' | 'log' | 'departments' | 'contexts' | 'phone';
-type View = { name: 'today' } | { name: 'people' } | { name: 'settings' } | { name: 'new'; prefill: NewContactPrefill } | { name: 'card'; id: string; mode?: CardMode };
+type View = { name: 'today' } | { name: 'people' } | { name: 'settings' } | { name: 'new'; prefill: NewContactPrefill } | { name: 'card'; id: string; mode?: CardMode } | { name: 'link'; from: string | null; back: 'graph' | 'app' };
 /** Touch kind to preselect in the log form (set after launching a call, message or email). */
 let logKind: string | null = null;
 let model: Model | null = null;
@@ -94,6 +110,9 @@ let view: View = { name: 'today' };
 const history: View[] = [];
 let query = '';
 let kindFilter: 'person' | 'organization' | 'other' | 'all' = 'person';
+/** People › Select (0.7.0): entity ids picked for a bulk cadence change; null when not selecting. */
+let selecting: Set<string> | null = null;
+let cadenceFilter = 'any';
 let loadState: LoadState = { phase: 'loading', done: 0, total: 0 };
 let watch: Watch | null = null;
 /** Last records from the mirror: local writes are applied here at once so the card updates instantly. */
@@ -127,10 +146,12 @@ function back(): void {
  * arrives before the vault has loaded waits until it can be resolved.
  */
 let pendingRoute: string | null = null;
+/** Calendar attendee matched by name (0.7.0): the card offers to add this address. */
+let pendingAddEmail: { id: string; email: string } | null = null;
 function entityForRoute(route: string): string | null {
-  const m = /^\/person\/([A-Za-z0-9_-]{1,40})$/.exec(route);
-  if (!m || !model) return null;
-  const id = m[1]!;
+  const r = parsePersonRoute(route);
+  if (!r || !model) return null;
+  const id = r.id;
   if (model.entities.has(id)) return id;
   for (const p of model.personByEntity.values()) if (p.id === id) return p.entity;
   return null;
@@ -149,6 +170,8 @@ function openRoute(route: string): boolean {
   }
   const id = entityForRoute(route);
   if (!id) return false;
+  const addEmail = parsePersonRoute(route)?.addEmail ?? '';
+  pendingAddEmail = addEmail && addEmailWrite(model!, id, addEmail) ? { id, email: addEmail } : null;
   history.length = 0;
   history.push({ name: 'today' });
   view = { name: 'card', id };
@@ -242,6 +265,59 @@ function renderToday(m: Model): Node[] {
   return out;
 }
 
+const CADENCE_FILTERS: [string, string][] = [['any', 'Every cadence'], ['unset', 'No cadence set'], ...CADENCE_PRESETS.map(([d, l]): [string, string] => [String(d), d ? l : 'Off']), ['custom', 'Custom']];
+/** Which cadence filter a person falls under: Off, a preset's days, custom or unset. */
+function cadenceKey(m: Model, eid: string): string {
+  const p = m.personByEntity.get(eid);
+  if (p?.no_reach_out) return '0';
+  const d = p?.cadence_days ?? 0;
+  if (!d) return 'unset';
+  return CADENCE_PRESETS.some(([x]) => x === d) ? String(d) : 'custom';
+}
+function selectRow(m: Model, e: Entity, sub: string, onChange: () => void): HTMLLIElement {
+  const sel = selecting!;
+  const box = h('input', { type: 'checkbox', checked: sel.has(e.id), 'data-entity': e.id });
+  box.addEventListener('change', () => {
+    if (box.checked) sel.add(e.id);
+    else sel.delete(e.id);
+    onChange();
+  });
+  const p = m.personByEntity.get(e.id);
+  const cad = p?.no_reach_out ? 'Off' : p?.cadence_days ? cadenceLabel(p.cadence_days) : 'no cadence';
+  return h('li', null, h('label', { class: 'c-row c-check-row' }, box, h('span', { class: 'c-row-title', text: e.title }), h('span', { class: 'c-row-sub', text: [sub, cad].filter(Boolean).join(' · ') })));
+}
+/** Write one cadence to many people with progress on the button. One write at a time: shells before 2026-12-04 lost writes made side by side. */
+async function bulkCadence(m: Model, ids: string[], days: number, btn: HTMLButtonElement | null): Promise<boolean> {
+  const patches = bulkCadencePatches(m, ids, days);
+  const label = days ? cadenceLabel(days) : 'Off';
+  if (!patches.length) {
+    toast(`Everyone selected is already ${label}.`);
+    return true;
+  }
+  const buttons = [...document.querySelectorAll<HTMLButtonElement>('.c-bulk button, [data-testid="all-off"]')];
+  buttons.forEach((b) => (b.disabled = true));
+  const done: { id: string; patch: Record<string, unknown> }[] = [];
+  let failed = 0;
+  const queue = patches.slice();
+  const worker = async () => {
+    for (let next = queue.shift(); next; next = queue.shift()) {
+      try {
+        await sa.data.update(COLLECTIONS.people, next.id, next.patch);
+        done.push(next);
+      } catch {
+        failed++;
+      }
+      if (btn) btn.textContent = `${done.length + failed} / ${patches.length}…`;
+    }
+  };
+  await worker();
+  applyLocal({ people: done });
+  if (selecting) selecting.clear();
+  toast(failed ? `${done.length} set to ${label}; ${failed} couldn't be saved. Try again for the rest.` : `${done.length} ${done.length === 1 ? 'person' : 'people'} set to ${label}.`, failed ? 'error' : 'ok');
+  render(false);
+  return !failed;
+}
+
 function renderPeople(m: Model, focusSearch: boolean): Node[] {
   const KINDS: Record<typeof kindFilter, string[] | undefined> = { person: ['person'], organization: ['organization'], other: ['role', 'project', 'event', 'group', 'note'], all: undefined };
   const kinds = KINDS[kindFilter];
@@ -256,9 +332,11 @@ function renderPeople(m: Model, focusSearch: boolean): Node[] {
   const fill = () => {
     const t0 = performance.now();
     // No cap: browsing shows everyone (with an A–Z bar); a search shows every match, best first.
-    const hits = search(m, query, { kinds, limit: Number.MAX_SAFE_INTEGER }).filter((x) => inLens(m, x.entity, lens));
+    const hits = search(m, query, { kinds: selecting ? ['person'] : kinds, limit: Number.MAX_SAFE_INTEGER }).filter((x) => inLens(m, x.entity, lens) && (!selecting || cadenceFilter === 'any' || cadenceKey(m, x.entity.id) === cadenceFilter));
+    shownIds = hits.map((x) => x.entity.id);
+    const row = (x: (typeof hits)[number]) => (selecting ? selectRow(m, x.entity, x.subtitle, paintBar) : cardButton(x.entity, x.subtitle));
     if (query.trim()) {
-      results.replaceChildren(h('ul', { class: 'c-list' }, ...hits.map((x) => cardButton(x.entity, x.subtitle))));
+      results.replaceChildren(h('ul', { class: 'c-list' }, ...hits.map(row)));
       letters.replaceChildren();
       letters.hidden = true;
     } else {
@@ -271,7 +349,7 @@ function renderPeople(m: Model, focusSearch: boolean): Node[] {
       results.replaceChildren(
         ...order.flatMap((l) => [
           h('h3', { class: 'c-letter', id: `letter-${l}`, tabindex: '-1', text: l }),
-          h('ul', { class: 'c-list' }, ...groups.get(l)!.map((x) => cardButton(x.entity, x.subtitle))),
+          h('ul', { class: 'c-list' }, ...groups.get(l)!.map(row)),
         ]),
       );
       letters.replaceChildren(
@@ -292,6 +370,22 @@ function renderPeople(m: Model, focusSearch: boolean): Node[] {
     query = input.value;
     fill();
   });
+  let shownIds: string[] = [];
+  const bar = h('div', { class: 'c-bulk', 'data-testid': 'bulk-bar', role: 'region', 'aria-label': 'Change cadence' });
+  const paintBar = () => {
+    if (!selecting) return bar.replaceChildren();
+    const sel = selecting;
+    const n = sel.size;
+    const chips = h('div', { class: 'c-chips', role: 'group', 'aria-label': 'Set cadence for the selected people' },
+      ...CADENCE_PRESETS.map(([days, label]) => h('button', { type: 'button', class: 'c-chip', disabled: !n, onclick: (ev: Event) => void bulkCadence(m, [...sel], days, ev.currentTarget as HTMLButtonElement) }, label)));
+    bar.replaceChildren(
+      h('div', { class: 'c-bulk-top' },
+        h('strong', { text: `${n} selected` }),
+        h('button', { type: 'button', class: 'c-link', onclick: () => { shownIds.forEach((id) => sel.add(id)); fill(); paintBar(); } }, `Select all ${shownIds.length}`),
+        n ? h('button', { type: 'button', class: 'c-link', onclick: () => { sel.clear(); fill(); paintBar(); } }, 'Clear') : null),
+      chips,
+    );
+  };
   const n = (k: typeof kindFilter) => {
     const ks = KINDS[k];
     let c = 0;
@@ -308,12 +402,22 @@ function renderPeople(m: Model, focusSearch: boolean): Node[] {
     h('div', { class: 'c-people-top' },
       h('label', { for: 'search', class: 'c-label c-sr', text: 'Search' }),
       input,
-      h('div', { class: 'c-seg', role: 'group', 'aria-label': 'Show' }, seg('person', 'People'), seg('organization', 'Orgs'), seg('other', 'Projects & more'), seg('all', 'All')),
+      selecting
+        ? h('div', { class: 'c-select-top' },
+            h('label', { for: 'cad-filter', class: 'c-label', text: 'Showing' }),
+            h('select', { id: 'cad-filter', class: 'c-inline-select', 'data-testid': 'cadence-filter', onchange: (ev: Event) => { cadenceFilter = (ev.target as HTMLSelectElement).value; fill(); paintBar(); } },
+              ...CADENCE_FILTERS.map(([v, l]) => h('option', { value: v, text: l, selected: v === cadenceFilter }))),
+            h('button', { type: 'button', class: 'c-link', onclick: () => { selecting = null; render(false); } }, 'Done'))
+        : h('div', { class: 'c-seg', role: 'group', 'aria-label': 'Show' }, seg('person', 'People'), seg('organization', 'Orgs'), seg('other', 'Projects & more'), seg('all', 'All')),
       letters,
     ),
+    selecting ? null : h('div', { class: 'c-actions c-people-actions' },
+      h('button', { type: 'button', 'data-testid': 'people-add', onclick: () => go({ name: 'link', from: null, back: 'app' }) }, '+ Add'),
+      h('button', { type: 'button', 'data-testid': 'people-select', onclick: () => { selecting = new Set(); cadenceFilter = 'any'; render(false); } }, 'Select to change cadence')),
     count,
     results,
-  ];
+    (paintBar(), bar),
+  ].filter((x): x is HTMLElement => !!x);
 }
 
 function dl(rows: [string, string | null | undefined][], testid?: string): HTMLElement | null {
@@ -347,6 +451,7 @@ function renderCard(m: Model, id: string, mode?: CardMode): Node[] {
     );
   }
   if (r) out.push(h('p', { class: 'c-health-line', 'data-testid': 'card-health' }, healthChip(r), r.lastTouch ? ` · last touch ${r.lastTouch}` : ' · never touched'));
+  if (pendingAddEmail?.id === id && !mode) out.push(addEmailNotice(m, id, pendingAddEmail.email));
   if (e.kind === 'person' && !mode) out.push(...contextNotice(m, id));
   if (e.kind === 'person' && mode === 'contexts') out.push(contextsForm(m, id));
   if (e.kind === 'person' && mode === 'phone') out.push(phonePanel(m, e.title, id));
@@ -415,10 +520,19 @@ function renderCard(m: Model, id: string, mode?: CardMode): Node[] {
           : [],
     'card-details',
   );
+  // Profile (0.7.0): the migrated YAML, field by field in its order, with live values.
+  const profile = isPerson ? profileRows(m, id) : [];
+  if (profile.length && !mode) out.push(h('h3', { text: 'Profile' }), dl(profile, 'card-profile')!);
+  const shown = new Set(profile.map(([k]) => k));
+  if (details) for (const dt of [...details.querySelectorAll('dt')]) if (shown.has(dt.textContent ?? '')) {
+      dt.nextElementSibling?.remove();
+      dt.remove();
+    }
   out.push(h('h3', { text: 'Details' }), typeControl(m, id));
-  if (details) out.push(details);
-  const extras = vaultAttributes(e);
+  if (details?.childElementCount) out.push(details);
+  const extras = isPerson && Object.keys(frontmatterOf(e)).length ? [] : vaultAttributes(e);
   if (extras.length) out.push(h('h3', { text: 'More from the vault' }), dl(extras, 'vault-extras')!);
+  if (!mode) out.push(h('div', { class: 'c-actions' }, h('button', { type: 'button', 'data-testid': 'add-linked', onclick: () => go({ name: 'link', from: id, back: 'app' }) }, '+ Add linked\u2026'), h('button', { type: 'button', onclick: () => openGraph(id) }, 'Show in graph')));
 
   out.push(...relationshipSections(m, id, !!p));
   const listed = m.mentions.filter((x) => x.entity === id || x.parent === id);
@@ -454,10 +568,24 @@ function field(id: string, label: string, input: HTMLInputElement | HTMLTextArea
   return h('div', { class: 'c-field' }, h('label', { for: id, class: 'c-label', text: label }), input, error ? h('p', { id: `${id}-err`, class: 'c-error', text: error }) : null);
 }
 
-function editForm(m: Model, id: string, errors: Partial<Record<keyof PersonEdit, string>> = {}, values?: PersonEdit): HTMLElement {
+type EditValues = PersonEdit & QuickEdit;
+type EditErrors = Partial<Record<keyof EditValues, string>>;
+/** Quick edit (0.7.0): who they are (name, title, organization, level, email, phone), their YAML fields, then reach-out details. */
+function editForm(m: Model, id: string, errors: EditErrors = {}, values?: EditValues): HTMLElement {
   const p = m.personByEntity.get(id)!;
-  const v: PersonEdit = values ?? {
+  const e = m.entities.get(id)!;
+  const yamlFields = editableYamlFields(e);
+  const first = (channels: string[]) => (m.points.get(id) ?? []).filter((c) => channels.includes(c.channel)).sort((a, b) => Number(!!b.is_primary) - Number(!!a.is_primary))[0];
+  const v: EditValues = values ?? {
+    name: e.title,
     job_title: p.job_title ?? '',
+    organization: p.current_org ? m.entities.get(p.current_org)?.title ?? '' : '',
+    seniority: e.seniority ? e.seniority.trim().toLowerCase().replace(/[\s-]+/g, '_') : '',
+    email: first(['email'])?.value ?? '',
+    phone: first(['phone', 'google_voice'])?.value ?? '',
+    yaml: Object.fromEntries(yamlFields.map((f) => [f.key, f.value])),
+    newKey: '',
+    newValue: '',
     department: p.department ?? '',
     location: p.location ?? '',
     preferred_channel: p.preferred_channel ?? '',
@@ -465,35 +593,85 @@ function editForm(m: Model, id: string, errors: Partial<Record<keyof PersonEdit,
     next_touch: p.next_touch ?? '',
     how_met: p.how_met ?? '',
   };
-  const inp = (k: keyof PersonEdit, extra: Record<string, unknown> = {}) => h('input', { name: k, value: v[k], autocomplete: 'off', ...extra });
+  const inp = (k: keyof EditValues, extra: Record<string, unknown> = {}) => h('input', { name: k, value: v[k] as string, autocomplete: 'off', ...extra });
+  const orgs = h('datalist', { id: 'f-org-list' }, ...[...m.entities.values()].filter((x) => x.kind === 'organization' && !x.is_ghost).map((x) => x.title).sort((a, b) => a.localeCompare(b)).slice(0, 3000).map((t) => h('option', { value: t })));
+  const known = SENIORITY_OPTIONS.some(([val]) => val === v.seniority);
+  const sen = h('select', { name: 'seniority', id: 'f-sen', class: 'c-inline-select' }, ...SENIORITY_OPTIONS.map(([val, label]) => h('option', { value: val, text: label, selected: val === v.seniority })), known ? null : h('option', { value: v.seniority, text: seniorityOf(e) ?? v.seniority, selected: true }));
+  const yamlInputs = yamlFields.map((f, i) => field(`f-y${i}`, f.list ? `${f.label} (comma-separated)` : f.label, h('input', { name: `yaml:${f.key}`, value: v.yaml[f.key] ?? f.value, maxLength: 1000, autocomplete: 'off' })));
   const form = h(
     'form',
     { class: 'c-form', 'data-testid': 'edit-form', 'aria-label': 'Edit contact' },
+    field('f-name', 'Name', inp('name', { maxLength: 200 }), errors.name),
     field('f-job', 'Job title', inp('job_title', { maxLength: 200 }), errors.job_title),
+    field('f-org', 'Organization', inp('organization', { maxLength: 200, list: 'f-org-list' }), errors.organization),
+    orgs,
+    h('div', { class: 'c-field' }, h('label', { for: 'f-sen', class: 'c-label', text: 'Level' }), sen, errors.seniority ? h('p', { class: 'c-error', text: errors.seniority }) : null),
+    field('f-email', 'Email', inp('email', { type: 'email', maxLength: 254 }), errors.email),
+    field('f-phone', 'Phone', inp('phone', { type: 'tel', maxLength: 25 }), errors.phone),
     field('f-loc', 'Location', inp('location', { maxLength: 200 }), errors.location),
+    ...(yamlInputs.length ? [h('h3', { text: 'Profile fields' }), ...yamlInputs] : []),
+    h('details', { class: 'c-more' }, h('summary', { text: 'Add a field' }), field('f-newkey', 'Field name (e.g. Pet type)', inp('newKey', { maxLength: 50 }), errors.newKey), field('f-newval', 'Value', inp('newValue', { maxLength: 1000 }), errors.newValue)),
+    h('h3', { text: 'Reach out' }),
     field('f-chan', 'Preferred channel', inp('preferred_channel', { maxLength: 50 }), errors.preferred_channel),
     field('f-cad', 'Reach out every (days)', inp('cadence_days', { inputMode: 'numeric' }), errors.cadence_days),
     field('f-next', 'Next touch (YYYY-MM-DD)', inp('next_touch', { inputMode: 'numeric', placeholder: 'YYYY-MM-DD' }), errors.next_touch),
     field('f-met', 'How we met', h('textarea', { name: 'how_met', value: v.how_met, maxLength: 1000, rows: 3 }), errors.how_met),
     h('div', { class: 'c-actions' }, h('button', { type: 'submit', class: 'c-primary' }, 'Save'), h('button', { type: 'button', onclick: () => go({ name: 'card', id }, false) }, 'Cancel')),
   );
+  if ((errors.newKey || errors.newValue) && form.querySelector('details')) form.querySelector('details')!.open = true;
   form.addEventListener('submit', (ev) => {
     ev.preventDefault();
     const fd = new FormData(form);
-    const input = Object.fromEntries((['job_title', 'location', 'preferred_channel', 'cadence_days', 'next_touch', 'how_met'] as const).map((k) => [k, String(fd.get(k) ?? '')])) as unknown as PersonEdit;
-    const res = validatePersonEdit({ ...input, department: p.department ?? '' });
+    const str = (k: string) => String(fd.get(k) ?? '');
+    const input: EditValues = {
+      name: str('name'), job_title: str('job_title'), organization: str('organization'), seniority: str('seniority'), email: str('email'), phone: str('phone'),
+      yaml: Object.fromEntries(yamlFields.map((f) => [f.key, str(`yaml:${f.key}`)])), newKey: str('newKey'), newValue: str('newValue'),
+      department: p.department ?? '', location: str('location'), preferred_channel: str('preferred_channel'), cadence_days: str('cadence_days'), next_touch: str('next_touch'), how_met: str('how_met'),
+    };
+    const res = validatePersonEdit(input);
     if (res.ok) delete res.patch.department; // departments live on the organization now (0.3.0)
-    if (!res.ok) {
-      form.replaceWith(editForm(m, id, res.errors, input));
+    const known2 = SENIORITY_OPTIONS.some(([val]) => val === input.seniority);
+    const q = planQuickEdit(m, id, known2 ? input : { ...input, seniority: '' });
+    if (!res.ok || !q.ok) {
+      form.replaceWith(editForm(m, id, { ...(res.ok ? {} : res.errors), ...(q.ok ? {} : q.errors) }, input));
       return;
     }
-    void write(form, () => sa.data.update(COLLECTIONS.people, p.id, res.patch), 'Saved.').then((ok) => {
-      if (!ok) return;
-      applyLocal({ person: { id: p.id, patch: res.patch } });
-      go({ name: 'card', id }, false);
-    });
+    const plan = q.plan;
+    if (!known2 && plan.entityPatch) delete plan.entityPatch.seniority; // an unlisted legacy level stays as it was
+    const personPatch: Record<string, unknown> = { ...res.patch, ...(plan.personPatch ?? {}) };
+    void write(form, async () => {
+      if (plan.newOrg) {
+        const ent = (await sa.data.create<Record<string, unknown>>(COLLECTIONS.entities, { kind: 'organization', kind_source: 'default', title: plan.newOrg, title_key: plan.newOrg.toLowerCase() })).record;
+        applyLocal({ newEntity: ent });
+        applyLocal({ newOrg: (await sa.data.create<Record<string, unknown>>(COLLECTIONS.organizations, { entity: ent.id, name: plan.newOrg })).record });
+        personPatch.current_org = String(ent.id);
+      }
+      if (typeof personPatch.current_org === 'string' && personPatch.current_org) {
+        const org = personPatch.current_org;
+        if (!(m.out.get(id) ?? []).some((x) => x.target === org && x.relation === 'works_at')) {
+          applyLocal({ newEdge: (await sa.data.create<Record<string, unknown>>(COLLECTIONS.edges, { source: id, target: org, relation: 'works_at', origin: 'frontmatter', field: 'supra-app' })).record });
+        }
+      }
+      if (plan.entityPatch && Object.keys(plan.entityPatch).length) {
+        await sa.data.update(COLLECTIONS.entities, id, plan.entityPatch);
+        applyLocal({ entity: { id, patch: plan.entityPatch } });
+      }
+      await sa.data.update(COLLECTIONS.people, p.id, personPatch);
+      applyLocal({ person: { id: p.id, patch: personPatch } });
+      for (const [channel, change] of [['email', plan.email], ['phone', plan.phone]] as const) {
+        if (!change) continue;
+        const norm = channel === 'email' ? change.value.toLowerCase() : (toE164(change.value) ?? change.value.replace(/[^\d+]/g, ''));
+        if (change.pointId) {
+          const patch = { value: change.value, value_norm: norm, is_valid: true };
+          await sa.data.update(COLLECTIONS.points, change.pointId, patch);
+          applyLocal({ point: { id: change.pointId, patch } });
+        } else {
+          applyLocal({ newPoint: (await sa.data.create<Record<string, unknown>>(COLLECTIONS.points, { entity: id, channel, value: change.value, value_norm: norm, is_primary: true, is_valid: true, source: 'contacts-app' })).record });
+        }
+      }
+    }, 'Saved.').then((ok) => ok && go({ name: 'card', id }, false));
   });
-  queueMicrotask(() => (form.querySelector<HTMLElement>('[aria-invalid="true"]') ?? $('f-job'))?.focus());
+  queueMicrotask(() => (form.querySelector<HTMLElement>('[aria-invalid="true"]') ?? $('f-name'))?.focus());
   return form;
 }
 
@@ -592,8 +770,12 @@ function openGraph(focusId?: string): void {
     h('div', { class: 'stats', id: 'stats' }),
   );
   root.hidden = false;
-  const mount = (globalThis as unknown as { mountSupraGraph: (d: unknown, o: { onOpen: (id: string) => void }) => { destroy(): void; select?: (id: string) => void } }).mountSupraGraph;
-  graph = mount(graphData(m), { onOpen: (eid) => (closeGraph(), go({ name: 'card', id: eid })) });
+  const mount = (globalThis as unknown as { mountSupraGraph: (d: unknown, o: Record<string, (id: string) => void>) => { destroy(): void; select?: (id: string) => void } }).mountSupraGraph;
+  graph = mount(graphData(m), {
+    onOpen: (eid) => (closeGraph(), go({ name: 'card', id: eid })),
+    onEdit: (eid) => (closeGraph(), go({ name: 'card', id: eid, mode: 'edit' })),
+    onAdd: (eid) => (closeGraph(), go({ name: 'link', from: eid, back: 'graph' })),
+  });
   if (focusId) (window as unknown as { __supraGraph?: { select(id: string): void } }).__supraGraph?.select(focusId);
   closeBtn.focus();
   syncBack();
@@ -813,6 +995,9 @@ function applyLocal(change: {
   membership?: { id: string; patch: Record<string, unknown> };
   deleteMembership?: string;
   newImport?: Record<string, unknown>;
+  newEdge?: Record<string, unknown>;
+  point?: { id: string; patch: Record<string, unknown> };
+  people?: { id: string; patch: Record<string, unknown> }[];
 }): void {
   if (!lastRaw) return;
   const raw: Raw = { ...lastRaw };
@@ -833,6 +1018,12 @@ function applyLocal(change: {
   if (change.newOrg) raw.organizations = [...raw.organizations, change.newOrg as unknown as Raw['organizations'][number]];
   if (change.org) raw.organizations = raw.organizations.map((x) => (x.id === change.org!.id ? { ...x, ...change.org!.patch } : x));
   if (change.person) raw.people = raw.people.map((x) => (x.id === change.person!.id ? { ...x, ...change.person!.patch } : x));
+  if (change.people?.length) {
+    const by = new Map(change.people.map((x) => [x.id, x.patch]));
+    raw.people = raw.people.map((x) => (by.has(x.id) ? { ...x, ...by.get(x.id) } : x));
+  }
+  if (change.point) raw.points = raw.points.map((x) => (x.id === change.point!.id ? { ...x, ...change.point!.patch } : x));
+  if (change.newEdge) raw.edges = [...raw.edges, change.newEdge as unknown as Raw['edges'][number]];
   lastRaw = raw;
   model = buildModel(raw, localToday());
 }
@@ -850,6 +1041,7 @@ function syncBack(): void {
 }
 function onAndroidBack(): void {
   if (graph) closeGraph();
+  else if (view.name === 'link') leaveLink(view.back === 'graph' ? view.from : null);
   else if (view.name === 'card' && view.mode) go({ name: 'card', id: view.id }, false);
   else back();
 }
@@ -926,6 +1118,148 @@ async function launch(m: Model, id: string, t: ReachTarget, identity: Identity |
 // which From to set (D10 2026-11-29). 0.4.0's web openers are read as the apps.
 const OPENERS: [Identity['opener'], string][] = [['gmail_app', 'Gmail app'], ['outlook_app', 'Outlook app'], ['mailto', 'Default mail app']];
 const openerLabel = (o: Identity['opener']) => ({ gmail: 'Gmail app', outlook: 'Outlook app', default: 'Default mail app' })[openerApp(o)];
+// ------------------------------------------------------------------ calendar: add or update (0.7.0)
+/** Add a calendar address to an existing card, then open it. */
+async function attachEmail(m: Model, entityId: string, email: string, btn: HTMLButtonElement | null): Promise<void> {
+  const rec = addEmailWrite(m, entityId, email);
+  const title = m.entities.get(entityId)?.title ?? 'the contact';
+  if (!rec) {
+    toast(`${title} already has ${email}.`);
+    pendingAddEmail = null;
+    go({ name: 'card', id: entityId }, view.name === 'card' ? false : true);
+    return;
+  }
+  if (btn) btn.disabled = true;
+  try {
+    applyLocal({ newPoint: (await sa.data.create<Record<string, unknown>>(COLLECTIONS.points, rec)).record });
+    pendingAddEmail = null;
+    toast(`Added ${email} to ${title}.`);
+    go({ name: 'card', id: entityId }, view.name === 'card' ? false : true);
+  } catch (err) {
+    if (btn) btn.disabled = false;
+    toast(`Couldn't add the email (${(err as Error).message}).`, 'error');
+  }
+}
+function addEmailNotice(m: Model, id: string, email: string): HTMLElement {
+  return h('div', { class: 'c-notice', role: 'note', 'data-testid': 'add-email' },
+    h('p', { text: `From your calendar: add ${email} to ${m.entities.get(id)?.title ?? 'this card'}?` }),
+    h('div', { class: 'c-actions' },
+      h('button', { type: 'button', class: 'c-primary', onclick: (ev: Event) => void attachEmail(m, id, email, ev.currentTarget as HTMLButtonElement) }, 'Add email'),
+      h('button', { type: 'button', onclick: () => ((pendingAddEmail = null), render(false)) }, 'Not now')));
+}
+/** "Already in Contacts?": likely matches first, then a search; tapping one adds the address to that card. */
+function updateExisting(m: Model, prefill: NewContactPrefill): Node[] {
+  if (!prefill.email) return [];
+  const list = h('ul', { class: 'c-list c-compact', 'data-testid': 'update-existing' });
+  const row = (eid: string, why: string) => h('li', null, h('button', { type: 'button', class: 'c-row', onclick: (ev: Event) => void attachEmail(m, eid, prefill.email, ev.currentTarget as HTMLButtonElement) },
+    h('span', { class: 'c-row-title', text: `Add to ${m.entities.get(eid)!.title}` }), h('span', { class: 'c-row-sub', text: why })));
+  const fill = (q: string) => {
+    const hits = q.trim()
+      ? search(m, q, { kinds: ['person'], limit: 8 }).map((x) => row(x.entity.id, x.subtitle))
+      : similarPeople(m, prefill.name, prefill.email).map((x) => row(x.id, x.why));
+    list.replaceChildren(...hits);
+  };
+  const input = h('input', { id: 'u-search', type: 'search', placeholder: 'Search people', autocomplete: 'off' });
+  input.addEventListener('input', () => fill(input.value));
+  fill('');
+  return [h('h3', { text: 'Or update someone already in Contacts' }), h('p', { class: 'c-sub', text: `Adds ${prefill.email} to their card.` }), field('u-search', 'Find a person', input), list];
+}
+
+// ------------------------------------------------------------------ building out (0.7.0)
+/** Leave the add-linked form: back to where it was opened, the graph reopening on `focus`. */
+function leaveLink(focus: string | null): void {
+  const from = view.name === 'link' ? view : null;
+  view = history.pop() ?? { name: 'today' };
+  render(false);
+  if (from?.back === 'graph') openGraph(focus ?? undefined);
+}
+
+/**
+ * "+ Add linked…" (graph side panel, card) and "+ Add" (People): a name, a type and how it
+ * connects. A name that is already in Contacts is linked rather than duplicated.
+ */
+function renderLink(m: Model, fromId: string | null, backTo: 'graph' | 'app'): Node[] {
+  const from = fromId ? m.entities.get(fromId) : undefined;
+  let kind: AddKind = from?.kind === 'person' ? 'organization' : 'person';
+  const name = h('input', { name: 'name', maxLength: 200, autocomplete: 'off', list: 'link-names' });
+  const names = h('datalist', { id: 'link-names' });
+  const kindSel = h('select', { name: 'kind', id: 'l-kind', class: 'c-inline-select' }, ...ADD_KINDS.map(([k, l]) => h('option', { value: k, text: l, selected: k === kind })));
+  const relSel = h('select', { name: 'relation', id: 'l-rel', class: 'c-inline-select' });
+  const hint = h('p', { class: 'c-sub', 'data-testid': 'link-hint', 'aria-live': 'polite' });
+  const fillNames = () => {
+    const kinds = kind === 'organization' ? ['organization', 'group'] : [kind];
+    const list = [...m.entities.values()].filter((e) => kinds.includes(e.kind) && !e.is_ghost).map((e) => e.title).sort((a, b) => a.localeCompare(b));
+    names.replaceChildren(...list.slice(0, 3000).map((t) => h('option', { value: t })));
+  };
+  const fillRel = () => {
+    const rels = from ? linkRelations(from.kind, kind) : [];
+    relSel.replaceChildren(...rels.map((r) => h('option', { value: r, text: RELATION_LABEL[r] ?? r.replace(/_/g, ' ') })));
+  };
+  const updateHint = () => {
+    const plan = planLinkedAdd(m, fromId, name.value || 'x', kind, relSel.value);
+    hint.textContent = name.value.trim() && plan.ok && plan.existing ? `${m.entities.get(plan.existing)!.title} is already in Contacts: it will be linked, not added again.` : '';
+  };
+  kindSel.addEventListener('change', () => {
+    kind = kindSel.value as AddKind;
+    fillNames();
+    fillRel();
+    updateHint();
+  });
+  name.addEventListener('input', updateHint);
+  relSel.addEventListener('change', updateHint);
+  fillNames();
+  fillRel();
+  const form = h(
+    'form',
+    { class: 'c-form', 'data-testid': 'link-form', 'aria-label': from ? `Add linked to ${from.title}` : 'Add to Contacts' },
+    field('l-name', 'Name', name),
+    names,
+    h('div', { class: 'c-field' }, h('label', { for: 'l-kind', class: 'c-label', text: 'Type' }), kindSel),
+    from ? h('div', { class: 'c-field' }, h('label', { for: 'l-rel', class: 'c-label', text: `How they connect to ${from.title}` }), relSel) : null,
+    hint,
+    h('div', { class: 'c-actions' }, h('button', { type: 'submit', class: 'c-primary' }, 'Save'), h('button', { type: 'button', onclick: () => leaveLink(fromId) }, 'Cancel')),
+  );
+  form.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    const plan = planLinkedAdd(m, fromId, name.value, kind, relSel.value);
+    if (!plan.ok) return toast(plan.error, 'error');
+    let target = plan.existing ?? '';
+    void write(form, async () => {
+      if (!target) {
+        const ent = (await sa.data.create<Record<string, unknown>>(COLLECTIONS.entities, { kind, kind_source: 'default', title: plan.title, title_key: plan.title.toLowerCase() })).record;
+        target = String(ent.id);
+        applyLocal({ newEntity: ent });
+        if (kind === 'person') applyLocal({ newPerson: (await sa.data.create<Record<string, unknown>>(COLLECTIONS.people, { entity: target, display_name: plan.title })).record });
+        if (kind === 'organization') applyLocal({ newOrg: (await sa.data.create<Record<string, unknown>>(COLLECTIONS.organizations, { entity: target, name: plan.title })).record });
+      }
+      if (plan.edge) {
+        const edge = plan.edge(target);
+        applyLocal({ newEdge: (await sa.data.create<Record<string, unknown>>(COLLECTIONS.edges, edge)).record });
+        if (kind === 'organization' && edge.relation === 'works_at' && from?.kind === 'person') {
+          const p = model!.personByEntity.get(from.id);
+          if (p && !p.current_org) {
+            await sa.data.update(COLLECTIONS.people, p.id, { current_org: target });
+            applyLocal({ person: { id: p.id, patch: { current_org: target } } });
+          }
+        }
+        if (kind === 'person' && edge.relation === 'works_at' && from && from.kind === 'organization') {
+          const p = model!.personByEntity.get(target);
+          if (p && !p.current_org) {
+            await sa.data.update(COLLECTIONS.people, p.id, { current_org: from.id });
+            applyLocal({ person: { id: p.id, patch: { current_org: from.id } } });
+          }
+        }
+      }
+    }, plan.existing ? 'Linked.' : 'Added.').then((ok) => {
+      if (!ok) return;
+      if (backTo === 'graph') leaveLink(target);
+      else go({ name: 'card', id: target }, false);
+    });
+  });
+  queueMicrotask(() => name.focus());
+  return [h('button', { type: 'button', class: 'c-back', onclick: () => leaveLink(fromId) }, '← Back'), heading(from ? `Add linked to ${from.title}` : 'Add to Contacts'), form];
+}
+
 /** New contact, prefilled from a calendar attendee (0.4.3). Saves an entity, a person and the email. */
 function renderNew(prefill: NewContactPrefill): Node[] {
   const name = h('input', { name: 'name', maxLength: 200, autocomplete: 'off', value: prefill.name });
@@ -947,7 +1281,7 @@ function renderNew(prefill: NewContactPrefill): Node[] {
     }, 'Contact added.').then((ok) => ok && go({ name: 'card', id: entityId }, false));
   });
   queueMicrotask(() => name.focus());
-  return [heading('New contact'), form];
+  return [heading(prefill.email ? 'Add or update contact' : 'New contact'), form, ...(model ? updateExisting(model, prefill) : [])];
 }
 
 // ------------------------------------------------------------------ networks and contexts (0.5.0)
@@ -1258,6 +1592,28 @@ function vaultSection(m: Model): Node[] {
   return [...out, h('p', { class: 'c-sub', 'data-testid': 'vault-status', text: 'Not recorded as retired yet. Until it is, a push from the vault would replace edits made here.' }), btn];
 }
 
+/** Settings › Reach-out cadence (0.7.0): everyone Off at once, then People › Select to move people back in. */
+function cadenceSettings(m: Model): Node[] {
+  const people = [...m.personByEntity.keys()];
+  const on = people.filter((eid) => cadenceKey(m, eid) !== '0').length;
+  let armed = false;
+  const btn = h('button', { type: 'button', 'data-testid': 'all-off', disabled: !on }, on ? `Set all ${on} to Off` : 'Everyone is Off');
+  btn.addEventListener('click', () => {
+    if (!armed) {
+      armed = true;
+      btn.textContent = `Tap again: turn off reach-outs for ${on} ${on === 1 ? 'person' : 'people'}`;
+      btn.classList.add('c-danger');
+      return;
+    }
+    void bulkCadence(m, people, 0, btn);
+  });
+  return [
+    h('h3', { text: 'Reach-out cadence' }),
+    h('p', { class: 'c-sub', text: `${on} of ${people.length} people have a reach-out cadence. Turn everyone Off, then use People › Select to change cadence to bring people back a group at a time.` }),
+    h('div', { class: 'c-actions' }, btn, h('button', { type: 'button', onclick: () => { selecting = new Set(); cadenceFilter = 'any'; go({ name: 'people' }); } }, 'Select people…')),
+  ];
+}
+
 function renderSettings(m: Model): Node[] {
   const out: Node[] = [heading('Settings'), h('h3', { text: 'Sending accounts' }),
     h('p', { class: 'c-sub', text: 'Choose which account an email comes from on each card. Addresses stay in your Supra data, never in the app or the repo.' })];
@@ -1293,6 +1649,7 @@ function renderSettings(m: Model): Node[] {
   });
   out.push(h('h3', { text: 'Add an account' }), form);
   out.push(...contextsSettings(m), ...suggestionsSection(m));
+  out.push(...cadenceSettings(m));
   out.push(h('h3', { text: 'Import from your phone' }), h('p', { class: 'c-sub', text: 'Search your phone\u2019s address book, then add a contact or the details Contacts doesn\u2019t have yet.' }), phonePanel(m, '', null));
   out.push(...exportSection(m), ...vaultSection(m));
   return out;
@@ -1303,7 +1660,7 @@ function render(moveFocus: boolean): void {
   const main = $('main');
   const tabs = document.querySelectorAll<HTMLButtonElement>('#tabs button[data-view]');
   tabs.forEach((t) => (t.dataset.view === view.name ? t.setAttribute('aria-current', 'page') : t.removeAttribute('aria-current')));
-  const nodes = view.name === 'today' ? renderToday(model) : view.name === 'people' ? renderPeople(model, moveFocus) : view.name === 'settings' ? renderSettings(model) : view.name === 'new' ? renderNew(view.prefill) : renderCard(model, view.id, view.mode);
+  const nodes = view.name === 'today' ? renderToday(model) : view.name === 'people' ? renderPeople(model, moveFocus) : view.name === 'settings' ? renderSettings(model) : view.name === 'new' ? renderNew(view.prefill) : view.name === 'link' ? renderLink(model, view.from, view.back) : renderCard(model, view.id, view.mode);
   main.replaceChildren(...nodes);
   main.dataset.view = view.name;
   syncBack();
@@ -1343,7 +1700,7 @@ async function main(): Promise<void> {
     $('main').dataset.entities = String(model.entities.size);
     if (first) void sa.sys.log('info', 'contacts.loaded', { entities: model.entities.size, people: model.personByEntity.size, ms: Math.round(performance.now() - t0) });
     // Don't yank the screen away from someone typing in a form; data refreshes on the next render.
-    const editing = view.name === 'card' && view.mode;
+    const editing = (view.name === 'card' && view.mode) || view.name === 'link' || view.name === 'new' || !!selecting?.size;
     if (pendingRoute && !editing && !graph && openRoute(pendingRoute)) pendingRoute = null;
     else if (!editing && !graph) render(first);
     first = false;
