@@ -32,7 +32,7 @@
     "@superapp/contracts": "workspace:*",
     "fflate": "^0.8.3",
     "pocketbase": "^0.29.0",
-    "svelte": "^5.59.2"
+    "svelte": "^5.60.0"
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.14.0",
