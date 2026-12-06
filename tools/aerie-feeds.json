@@ -26,6 +26,10 @@
     { "id": "schools", "source": "Milford Public Schools", "url": "https://www.milfordpublicschools.com/", "kind": "page", "category": "Schools", "origin": "agent-proposed" },
     { "id": "police", "source": "Milford Police Department - News", "url": "https://www.milfordpolice.org/news", "kind": "page", "category": "Town alerts", "origin": "agent-proposed" },
     { "id": "patch", "source": "Patch - Milford, MA", "url": "https://patch.com/massachusetts/milford-ma", "kind": "page", "category": "News", "origin": "agent-proposed" },
-    { "id": "chamber", "source": "Tri-County Regional Chamber - Events", "url": "https://www.tricountychamberma.org/events", "kind": "page", "category": "Events", "origin": "agent-proposed" }
+    { "id": "chamber", "source": "Tri-County Regional Chamber - Events", "url": "https://www.tricountychamberma.org/events", "kind": "page", "category": "Events", "origin": "agent-proposed" },
+    { "id": "library-rss-index", "source": "Milford Town Library - RSS index page", "url": "https://www.milfordtownlibrary.org/rss.aspx", "kind": "page", "category": "Discovery", "origin": "agent-proposed" },
+    { "id": "library-calendar", "source": "Milford Town Library - Calendar", "url": "https://www.milfordtownlibrary.org/RSSFeed.aspx?ModID=58&CID=All-calendar.xml", "kind": "feed", "category": "Events", "origin": "agent-proposed" },
+    { "id": "library-alerts", "source": "Milford Town Library - Alert Center", "url": "https://www.milfordtownlibrary.org/RSSFeed.aspx?ModID=63&CID=All-0", "kind": "feed", "category": "Library", "origin": "agent-proposed" },
+    { "id": "gnews-mfp", "source": "Google News - site:milfordfreepress.com", "url": "https://news.google.com/rss/search?q=site:milfordfreepress.com&hl=en-US&gl=US&ceid=US:en", "kind": "feed", "category": "News (aggregator)", "origin": "agent-proposed" }
   ]
 }

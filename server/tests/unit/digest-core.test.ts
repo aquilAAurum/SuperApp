@@ -268,3 +268,28 @@ describe('digest fetch: size cap and DTD guard (T-79 / F-2, F-3)', () => {
     expect(lib.resolveFeed({ kind: 'feed', input: 'https://10.0.0.1/rss' }, () => RSS)).toEqual({ url: null, error: 'Only public https addresses' });
   });
 });
+
+describe('digest parser on real Milford samples (SA-2026-014 R0, saved 2026-12-06)', () => {
+  const sample = (name: string) => readFileSync(new URL(`../fixtures/aerie/${name}.xml`, import.meta.url), 'utf8');
+  it('reads every saved town and library feed: no DTD, items with public https links and dates', () => {
+    const want: Record<string, number> = { 'town-alerts': 1, 'town-news': 1, 'town-calendar': 6, 'town-agendas': 12, 'library-news': 2 };
+    for (const [name, count] of Object.entries(want)) {
+      const xml = sample(name);
+      expect(lib.declaresDtd(xml), name).toBe(false);
+      const items = lib.parseFeed(xml);
+      expect(items, name).toHaveLength(count);
+      for (const it of items) {
+        expect(lib.safeUrl(it.link), `${name} ${it.link}`).toBe(it.link);
+        expect(it.at, name).toBeGreaterThan(Date.parse('2026-11-01T00:00:00Z'));
+        expect(it.title, name).not.toMatch(/[<>]/);
+      }
+    }
+  });
+
+  it('the Alert Center and News Flash carry the same story with the same link (cross-feed dedupe input, PRD section 7.5)', () => {
+    const a = lib.parseFeed(sample('town-alerts'))[0]!;
+    const n = lib.parseFeed(sample('town-news'))[0]!;
+    expect(a.link).toBe(n.link);
+    expect(a.title).not.toBe(n.title);
+  });
+});

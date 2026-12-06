@@ -5,11 +5,16 @@
 # table to -Out (default .\aerie-feeds-report.md) and to the console; -Clip also copies it to the
 # clipboard so it can be pasted into chat. -SaveDir keeps each response body as a test fixture.
 #
-# For each feed: HTTP status, content type, final host after redirects, size, format (RSS 2.0 / RSS 1.0 /
+# For each feed: HTTP status, redirect hops and the final host, content type, size, format (RSS 2.0 / RSS 1.0 /
 # Atom / HTML / other), item count, newest item date, share of items with a link, a date and a
 # description, enclosures or images, namespaced extension elements, Google News redirect links and
 # <source> tags, and whether the server answers a conditional GET (ETag / Last-Modified -> 304).
 # XML with a DOCTYPE or ENTITY is reported and not parsed (the ingestion refuses DTDs).
+# Redirects (Q-8, T-55): followed by hand, at most 5 hops. Every hop must use https on port 443 and a
+# public host name (the digest's rules in server/pb_hooks/lib/digest-core.js), and every address the
+# name resolves to must be outside loopback, private (RFC 1918), tailnet (100.64.0.0/10,
+# fd7a:115c:a1e0::/48), link-local, cloud metadata and IPv6 unique-local ranges. A refused hop is
+# never requested and fails the feed.
 # Requests carry a generic User-Agent and no cookies; nothing identifies the owner.
 param(
   [string]$List = (Join-Path $PSScriptRoot 'aerie-feeds.json'),
@@ -25,6 +30,9 @@ Set-StrictMode -Version 2
 $UA = 'Supra-aerie-check/1.0 (self-hosted)'
 $Accept = 'application/rss+xml, application/atom+xml, application/xml;q=0.9, text/xml;q=0.9, text/html;q=0.5, */*;q=0.1'
 $MaxBytes = 2 * 1024 * 1024
+$MaxHops = 5
+$PrivateSuffix = '(^|\.)(localhost|localdomain|local|internal|intranet|corp|lan|home|arpa|ts\.net)$'
+$RebindSuffix = '(^|\.)(nip\.io|sslip\.io|xip\.io|traefik\.me|localtest\.me|lvh\.me|vcap\.me|local\.gd|lacolhost\.com)$'
 $KnownPrefixes = @('dc', 'content', 'media', 'atom', 'itunes', 'slash', 'wfw', 'sy', 'yt', 'georss')
 $CoreTags = @('title', 'link', 'description', 'pubdate', 'guid', 'category', 'author', 'comments', 'enclosure', 'source', 'id', 'updated', 'published', 'summary', 'content', 'contributor', 'rights')
 $RxOpt = [Text.RegularExpressions.RegexOptions]'IgnoreCase, Singleline'
@@ -144,6 +152,7 @@ function Get-FeedInfo([string]$Body, [string]$ContentType) {
 
 function Get-Verdict([string]$Kind, $Row) {
   if ($Row.error) { return @('FAIL', $Row.error) }
+  if ($Row.refused) { return @('FAIL', $Row.refused) }
   if ($Row.status -lt 200 -or $Row.status -ge 300) { return @('FAIL', "HTTP $($Row.status)") }
   if ($Row.overCap) { return @('FAIL', "over $($MaxBytes / 1048576) MB") }
   $i = $Row.info
@@ -166,15 +175,98 @@ function Get-Charset([string]$ContentType, [byte[]]$Bytes) {
   return 'utf-8'
 }
 
-# One GET with a byte cap. Returns status, headers of interest, final URL and the decoded body.
+# Why an address must never be fetched, or '' for a public one (mirrors deniedAddress in digest-core.js).
+function Get-DeniedReason([Net.IPAddress]$Ip) {
+  if ($Ip.AddressFamily -eq [Net.Sockets.AddressFamily]::InterNetworkV6) {
+    $b = $Ip.GetAddressBytes()
+    $mapped = $true
+    for ($k = 0; $k -lt 10; $k++) { if ($b[$k] -ne 0) { $mapped = $false } }
+    if ($mapped -and $b[10] -eq 255 -and $b[11] -eq 255) { return Get-DeniedReason (New-Object Net.IPAddress (, [byte[]]$b[12..15])) }
+    if ([Net.IPAddress]::IPv6Loopback.Equals($Ip)) { return 'loopback' }
+    if ([Net.IPAddress]::IPv6Any.Equals($Ip)) { return 'unspecified' }
+    if ($b[0] -eq 0xfd -and $b[1] -eq 0x7a -and $b[2] -eq 0x11 -and $b[3] -eq 0x5c -and $b[4] -eq 0xa1 -and $b[5] -eq 0xe0) { return 'tailnet (fd7a:115c:a1e0::/48)' }
+    if (($b[0] -band 0xfe) -eq 0xfc) { return 'unique local (fc00::/7)' }
+    if ($b[0] -eq 0xfe -and (($b[1] -band 0xc0) -eq 0x80 -or ($b[1] -band 0xc0) -eq 0xc0)) { return 'link-local' }
+    if ($b[0] -eq 0xff) { return 'multicast' }
+    if ($b[0] -eq 0x20 -and $b[1] -eq 0x02) { return Get-DeniedReason (New-Object Net.IPAddress (, [byte[]]$b[2..5])) }
+    if ($b[0] -eq 0x00 -and $b[1] -eq 0x64 -and $b[2] -eq 0xff -and $b[3] -eq 0x9b) { return Get-DeniedReason (New-Object Net.IPAddress (, [byte[]]$b[12..15])) }
+    return ''
+  }
+  $o = $Ip.GetAddressBytes()
+  if ($o[0] -eq 0) { return 'this network' }
+  if ($o[0] -eq 127) { return 'loopback' }
+  if ($o[0] -eq 10 -or ($o[0] -eq 172 -and $o[1] -ge 16 -and $o[1] -le 31) -or ($o[0] -eq 192 -and $o[1] -eq 168)) { return 'private network' }
+  if ($o[0] -eq 100 -and $o[1] -ge 64 -and $o[1] -le 127) { return 'tailnet or carrier NAT (100.64.0.0/10)' }
+  if ($o[0] -eq 169 -and $o[1] -eq 254) { if ($o[2] -eq 169 -and $o[3] -eq 254) { return 'cloud metadata' } else { return 'link-local' } }
+  if ($o[0] -eq 192 -and $o[1] -eq 0 -and ($o[2] -eq 0 -or $o[2] -eq 2)) { return 'reserved' }
+  if ($o[0] -eq 198 -and ($o[1] -eq 18 -or $o[1] -eq 19)) { return 'reserved' }
+  if (($o[0] -eq 198 -and $o[1] -eq 51 -and $o[2] -eq 100) -or ($o[0] -eq 203 -and $o[1] -eq 0 -and $o[2] -eq 113)) { return 'reserved' }
+  if ($o[0] -ge 224) { return 'multicast or reserved' }
+  return ''
+}
+
+# Why a hop must not be requested, or '' (mirrors checkUrl in digest-core.js, plus a DNS check).
+function Get-HopProblem([string]$Url) {
+  if ($Url -notmatch '^https://') { return 'not https' }
+  if ($Url -match '^https://(?:[^/?#]*@)?\[') { return 'IP address' }
+  $m = [regex]::Match($Url, '^https://([^/?#:@\s\\]+)(?::(\d+))?(?:[/?#][^\s\\]*)?$', 'IgnoreCase')
+  if (-not $m.Success) { return 'malformed address' }
+  $h = $m.Groups[1].Value.ToLowerInvariant()
+  if ($m.Groups[2].Success -and $m.Groups[2].Value -ne '443') { return 'port other than 443' }
+  if ($h -match '[^a-z0-9.-]') { return 'non-ASCII or invalid host' }
+  if ($h -match '^[0-9a-fx.]+$' -and $h -match '[0-9]' -and $h -notmatch '[g-wyz]') { return 'IP address' }
+  $labels = $h.Split('.')
+  if ($labels.Count -lt 2 -or ($labels -contains '')) { return 'not a public host name' }
+  if ($labels[-1] -notmatch '^([a-z]{2,63}|xn--[a-z0-9-]{1,59})$') { return 'not a public host name' }
+  if ($h -match $PrivateSuffix) { return 'private host name' }
+  if ($h -match $RebindSuffix) { return 'wildcard DNS name' }
+  $addrs = @()
+  try { $addrs = @([Net.Dns]::GetHostAddresses($h)) } catch { return 'name does not resolve' }
+  if (-not $addrs.Count) { return 'name does not resolve' }
+  foreach ($a in $addrs) { $d = Get-DeniedReason $a; if ($d) { return "resolves to a $d address" } }
+  return ''
+}
+
+# A redirect's Location resolved against the URL that answered; '' when it cannot be resolved safely.
+function Resolve-Location([string]$Location, [string]$Base) {
+  $l = "$Location".Trim()
+  if (-not $l -or $l -match '[\s\\]' -or $l -match '[\x00-\x1f\x7f]') { return '' }
+  try { return (New-Object Uri((New-Object Uri($Base)), $l)).AbsoluteUri } catch { return '' }
+}
+
+# One GET with redirects followed by hand (Q-8) and a byte cap. Returns status, hops, final URL,
+# headers of interest and the decoded body; 'refused' names a hop the policy refused (never requested).
 function Invoke-Get([string]$Url, [hashtable]$Extra = @{}) {
-  $o = [ordered]@{ status = 0; contentType = ''; etag = ''; lastModified = ''; finalUrl = $Url; bytes = 0; overCap = $false; body = ''; raw = $null }
+  $hops = New-Object System.Collections.Generic.List[object]
+  $cur = $Url
+  while ($true) {
+    $why = Get-HopProblem $cur
+    if ($why) {
+      $prefix = if ($hops.Count) { 'redirect refused' } else { 'blocked url' }
+      return [ordered]@{ status = 0; hops = $hops; refused = "${prefix}: $why"; contentType = ''; etag = ''; lastModified = ''; finalUrl = $cur; bytes = 0; overCap = $false; body = ''; raw = $null }
+    }
+    $o = Invoke-OneGet $cur $Extra
+    if (@(301, 302, 303, 307, 308) -contains $o.status) {
+      $next = Resolve-Location $o.location $cur
+      if (-not $next) { $o.refused = 'redirect refused: missing or malformed Location'; $o.hops = $hops; return $o }
+      if ($hops.Count -ge $MaxHops) { $o.refused = "redirect refused: more than $MaxHops redirects"; $o.hops = $hops; return $o }
+      $hops.Add([ordered]@{ status = $o.status; host = (Get-HostOf $cur) })
+      $cur = $next
+      continue
+    }
+    $o.hops = $hops
+    return $o
+  }
+}
+
+# One request, no automatic redirects, with a byte cap.
+function Invoke-OneGet([string]$Url, [hashtable]$Extra = @{}) {
+  $o = [ordered]@{ status = 0; hops = $null; refused = ''; location = ''; contentType = ''; etag = ''; lastModified = ''; finalUrl = $Url; bytes = 0; overCap = $false; body = ''; raw = $null }
   $req = [Net.HttpWebRequest]::Create($Url)
   $req.Method = 'GET'
   $req.UserAgent = $UA
   $req.Accept = $Accept
-  $req.AllowAutoRedirect = $true
-  $req.MaximumAutomaticRedirections = 5
+  $req.AllowAutoRedirect = $false
   $req.Timeout = $TimeoutSeconds * 1000
   $req.ReadWriteTimeout = $TimeoutSeconds * 1000
   $req.AutomaticDecompression = [Net.DecompressionMethods]'GZip, Deflate'
@@ -191,7 +283,7 @@ function Invoke-Get([string]$Url, [hashtable]$Extra = @{}) {
     $o.contentType = [string]$resp.ContentType
     $o.etag = [string]$resp.Headers['ETag']
     $o.lastModified = [string]$resp.Headers['Last-Modified']
-    $o.finalUrl = $resp.ResponseUri.AbsoluteUri
+    $o.location = [string]$resp.Headers['Location']
     $stream = $resp.GetResponseStream()
     $ms = New-Object IO.MemoryStream
     $buf = New-Object byte[] 65536
@@ -221,7 +313,7 @@ function Get-ShortError($Err) {
 function Get-HostOf([string]$Url) { try { return (New-Object Uri($Url)).Authority } catch { return '' } }
 
 function Test-Feed($Feed) {
-  $row = [ordered]@{ feed = $Feed; status = 0; contentType = ''; finalHost = ''; bytes = 0; info = (New-Info); conditional = ''; validators = ''; error = ''; overCap = $false; resolved = '' }
+  $row = [ordered]@{ feed = $Feed; status = 0; contentType = ''; finalHost = ''; hops = @(); refused = ''; bytes = 0; info = (New-Info); conditional = ''; validators = ''; error = ''; overCap = $false; resolved = '' }
   try {
     $url = $Feed.url
     if ($Feed.kind -eq 'youtube') {
@@ -229,7 +321,7 @@ function Test-Feed($Feed) {
       $id = $null
       if ($page.status -eq 200) { $id = Get-YouTubeChannelId $page.body }
       if (-not $id) {
-        $row.status = $page.status; $row.contentType = $page.contentType
+        $row.status = $page.status; $row.contentType = $page.contentType; $row.hops = @($page.hops); $row.refused = $page.refused; $row.finalHost = Get-HostOf $page.finalUrl
         if ($page.status -eq 200) { $row.error = 'channel id not found on the page' }
         return $row
       }
@@ -237,7 +329,8 @@ function Test-Feed($Feed) {
       $row.resolved = $url
     }
     $r = Invoke-Get $url
-    $row.status = $r.status; $row.contentType = $r.contentType; $row.bytes = $r.bytes; $row.overCap = $r.overCap; $row.finalHost = Get-HostOf $r.finalUrl
+    $row.status = $r.status; $row.contentType = $r.contentType; $row.bytes = $r.bytes; $row.overCap = $r.overCap; $row.finalHost = Get-HostOf $r.finalUrl; $row.hops = @($r.hops); $row.refused = $r.refused
+    if ($r.refused) { return $row }
     $row.info = Get-FeedInfo $r.body $r.contentType
     if ($Feed.kind -eq 'page') { $row.info.feedLinks = @(Find-FeedLinks $r.body $r.finalUrl) }
     if ($SaveDir -and $r.raw) {
@@ -286,7 +379,8 @@ foreach ($row in $rows) {
   $isFeed = $i.format -match '^(RSS|Atom)'
   $notes = New-Object System.Collections.Generic.List[string]
   if ($v[1]) { $notes.Add($v[1]) }
-  if ($row.finalHost -and $row.finalHost -ne (Get-HostOf $row.feed.url)) { $notes.Add("redirected to $($row.finalHost)") }
+  $hops = @($row.hops)
+  if ($hops.Count) { $notes.Add('via ' + (($hops | ForEach-Object { "$($_.host) ($($_.status))" }) -join ' > ')) }
   if ($row.resolved) { $notes.Add("feed $($row.resolved -replace '^https://www\.youtube\.com/feeds/videos\.xml\?channel_id=', 'channel_id=')") }
   if ($i.googleNewsLinks) { $notes.Add("$($i.googleNewsLinks) Google News redirect link(s), $($i.sourceTags) <source> tag(s)") }
   if ($i.extensions.Count) { $notes.Add("ext: $($i.extensions -join ', ')") }
@@ -298,6 +392,8 @@ foreach ($row in $rows) {
     $row.feed.origin,
     $v[0],
     $(if ($row.status) { $row.status } else { '-' }),
+    $hops.Count,
+    $(if ($row.finalHost) { $row.finalHost } else { '-' }),
     ($row.contentType -split ';')[0],
     $i.format,
     $(if ($isFeed) { $i.items } else { '-' }),
@@ -315,10 +411,10 @@ $psName = "PowerShell $($PSVersionTable.PSVersion.Major).$($PSVersionTable.PSVer
 $lines = @(
   "### Aerie feed check ($psName, $((Get-Date).ToUniversalTime().ToString('yyyy-MM-dd HH:mm')) UTC)",
   '',
-  "PASS $($counts.PASS) / CHECK $($counts.CHECK) / FAIL $($counts.FAIL) of $($rows.Count). User-Agent `"$UA`". Links/dates/descriptions are the share of items that have each.",
+  "PASS $($counts.PASS) / CHECK $($counts.CHECK) / FAIL $($counts.FAIL) of $($rows.Count). User-Agent `"$UA`". Links/dates/descriptions are the share of items that have each. Redirects followed by hand (at most $MaxHops), every hop checked with the digest's policy including resolved addresses.",
   '',
-  '| # | Feed | Origin | Result | HTTP | Content type | Format | Items | Newest (UTC) | Link / date / desc | Media items | ETag / LM / 304 | Size | Notes |',
-  '| --: | :-- | :-- | :-- | --: | :-- | :-- | --: | :-- | :-- | --: | :-- | --: | :-- |'
+  '| # | Feed | Origin | Result | HTTP | Hops | Final host | Content type | Format | Items | Newest (UTC) | Link / date / desc | Media items | ETag / LM / 304 | Size | Notes |',
+  '| --: | :-- | :-- | :-- | --: | --: | :-- | :-- | :-- | --: | :-- | :-- | --: | :-- | --: | :-- |'
 ) + $body
 $md = ($lines -join "`r`n") + "`r`n"
 $outPath = if ([IO.Path]::IsPathRooted($Out)) { $Out } else { Join-Path (Get-Location) $Out }
