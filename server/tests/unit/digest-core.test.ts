@@ -232,6 +232,45 @@ describe('digest fetch: redirects re-checked hop by hop (Q-8, T-55)', () => {
   });
 });
 
+describe('digest URL policy: hosts are anchored, never substring-matched (CodeQL, PR #67)', () => {
+  it('checkUrl refuses userinfo tricks and reports the same host a WHATWG parser connects to', () => {
+    const tricks = [
+      'https://evil.com/?x=milfordma.gov',
+      'https://milfordma.gov.evil.com/',
+      'https://evilmilfordma.gov/',
+      'https://milfordma.gov@evil.com/',
+      'https://www.milfordma.gov:443@evil.com/',
+      'https://evil.com\\@milfordma.gov/',
+      'https://evil.com%2F@milfordma.gov/',
+      'https://www.milfordma.gov#@evil.com',
+      'https://www.milfordma.gov?@evil.com',
+      'https://www.milfordma.gov\t.evil.com/',
+    ];
+    for (const t of tricks) {
+      const c = lib.checkUrl(t);
+      if (c.ok) expect(c.host, t).toBe(new URL(t).hostname);
+    }
+    for (const t of ['https://milfordma.gov@evil.com/', 'https://www.milfordma.gov:443@evil.com/', 'https://evil.com\\@milfordma.gov/', 'https://evil.com%2F@milfordma.gov/']) expect(lib.checkUrl(t).ok, t).toBe(false);
+  });
+
+  it('resolveFeed guesses /feed/ and /rss on the checked host, not on a prefix of the raw string', () => {
+    const asked: string[] = [];
+    const r = lib.resolveFeed({ kind: 'feed', input: 'https://www.milfordfreepress.com?utm=1' }, (u) => {
+      asked.push(u);
+      if (u === 'https://www.milfordfreepress.com/feed/') return '<rss version="2.0"><channel></channel></rss>';
+      return '<html><body>no feed</body></html>';
+    });
+    expect(r).toEqual({ url: 'https://www.milfordfreepress.com/feed/' });
+    expect(asked).toEqual(['https://www.milfordfreepress.com?utm=1', 'https://www.milfordfreepress.com/feed/']);
+  });
+
+  it('discoverFeed resolves a root-relative feed against the page origin, not the query', () => {
+    const page = '<html><head><link rel="alternate" type="application/rss+xml" href="/feed/"></head></html>';
+    expect(lib.discoverFeed(page, 'https://www.milfordfreepress.com?utm=1')).toBe('https://www.milfordfreepress.com/feed/');
+    expect(lib.discoverFeed(page, 'https://www.milfordfreepress.com#top')).toBe('https://www.milfordfreepress.com/feed/');
+  });
+});
+
 describe('digest fetch: size cap and DTD guard (T-79 / F-2, F-3)', () => {
   it('refuses a declared Content-Length over 1 MB and a body over 1 MB before turning it into text', () => {
     const big = 'x'.repeat(1024 * 1024 + 1);

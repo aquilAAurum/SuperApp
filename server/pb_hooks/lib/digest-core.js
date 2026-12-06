@@ -280,7 +280,8 @@ function tag(block, name) {
 
 function absolute(href, base) {
   if (/^https?:\/\//i.test(href)) return href;
-  var m = /^(https:\/\/[^/]+)(\/[^?#]*)?/i.exec(base);
+  // The origin stops at the first "/", "?" or "#": "https://a.example?x" has origin "https://a.example".
+  var m = /^(https:\/\/[^/?#]+)(\/[^?#]*)?/i.exec(base);
   if (!m) return "";
   if (href.charAt(0) === "/") return href.charAt(1) === "/" ? "https:" + href : m[1] + href;
   var dir = (m[2] || "/").replace(/[^/]*$/, "");
@@ -432,7 +433,7 @@ function resolveFeed(src, fetchFn) {
   }
   var found = discoverFeed(body, u);
   if (found) return { url: found };
-  var root = /^(https:\/\/[^/]+)/.exec(u)[1];
+  var root = "https://" + checkUrl(u).host; // the checked host, never a prefix of the raw string
   var guesses = [root + "/feed/", root + "/rss"];
   for (var i = 0; i < guesses.length; i++) {
     try {

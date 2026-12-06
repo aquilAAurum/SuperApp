@@ -19,12 +19,16 @@
 // a proxy that resolves names itself (NODE_USE_ENV_PROXY with HTTPS_PROXY) local DNS may not answer;
 // the address check is then skipped and the report header says so.
 //
+// Catalogue entries are checked before anything is fetched (loadCatalogue: id [a-z0-9-], known kind, URL
+// passes checkUrlStrict). --save names each file from the catalogue id only, inside the save directory,
+// capped at MAX_SAVE_BYTES. Hosts are always compared after parsing (hostIs), never by substring.
+//
 // Privacy: requests carry a generic User-Agent and no cookies, like the Weather and EatWell hooks.
 // Node's fetch ignores HTTPS_PROXY before Node 24 (set NODE_USE_ENV_PROXY=1 there if you need one).
 import { lookup } from 'node:dns/promises';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { join } from 'node:path';
+import { dirname, resolve as resolvePath, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 export const UA = 'Supra-aerie-check/1.0 (self-hosted)';
@@ -52,16 +56,120 @@ export async function lookupAll(host) {
  * address check is skipped only behind a resolving proxy).
  */
 export async function hopProblem(url, resolve = lookupAll, viaProxy = VIA_PROXY) {
+  return (await vetHop(url, resolve, viaProxy)).why;
+}
+
+/**
+ * The digest's checkUrl, then the same URL parsed the way fetch will parse it (WHATWG `new URL`): the
+ * host fetch connects to must be exactly the host checkUrl checked, with no user info and port 443.
+ * A parser differential (backslashes, userinfo, encoded or odd hosts) is refused, never guessed at.
+ * { ok, url, host } or { ok: false, reason }. Synchronous; no DNS.
+ */
+export function checkUrlStrict(url) {
   const c = policy.checkUrl(url);
-  if (!c.ok) return c.reason;
+  if (!c.ok) return { ok: false, reason: c.reason };
+  let u;
+  try {
+    u = new URL(c.url);
+  } catch {
+    return { ok: false, reason: 'malformed address' };
+  }
+  if (u.protocol !== 'https:' || u.username || u.password || u.port !== '' || u.hostname !== c.host) return { ok: false, reason: 'address parses differently' };
+  return { ok: true, url: c.url, host: u.hostname };
+}
+
+/** checkUrlStrict plus the address check; `url` is the vetted URL to request (only when `why` is ''). */
+async function vetHop(url, resolve, viaProxy) {
+  const c = checkUrlStrict(url);
+  if (!c.ok) return { why: c.reason, url: '' };
   const addrs = await resolve(c.host);
-  if (addrs === null) return viaProxy ? '' : 'name does not resolve';
-  if (!addrs.length) return 'name does not resolve';
+  if (addrs === null) return viaProxy ? { why: '', url: c.url } : { why: 'name does not resolve', url: '' };
+  if (!addrs.length) return { why: 'name does not resolve', url: '' };
   for (const a of addrs) {
     const d = policy.deniedAddress(a);
-    if (d) return `resolves to a ${d} address`;
+    if (d) return { why: `resolves to a ${d} address`, url: '' };
   }
-  return '';
+  return { why: '', url: c.url };
+}
+
+/**
+ * Is `url`'s host exactly `domain` or (with `subdomains`) a subdomain of it on a dot boundary? Parsed
+ * with `new URL`, http(s) only, never with user info: "evil.com/?x=domain", "domain.evil.com",
+ * "evildomain" and "domain@evil.com" are all false.
+ */
+export function hostIs(url, domain, { subdomains = false } = {}) {
+  let u;
+  try {
+    u = new URL(String(url || '').trim());
+  } catch {
+    return false;
+  }
+  if ((u.protocol !== 'https:' && u.protocol !== 'http:') || u.username || u.password) return false;
+  const h = u.hostname.toLowerCase();
+  const d = String(domain).toLowerCase();
+  return h === d || (subdomains && h.endsWith(`.${d}`));
+}
+
+/** A Google News redirect link (news.google.com/articles/... or /rss/articles/...), by parsed host and path. */
+export function isGoogleNewsLink(link) {
+  if (!hostIs(link, 'news.google.com')) return false;
+  return /^\/(?:rss\/)?articles\//.test(new URL(String(link).trim()).pathname);
+}
+
+/** Catalogue ids are file names for --save: lower-case letters, digits and hyphens only. */
+export const ID_RE = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
+const KINDS = new Set(['feed', 'page', 'youtube']);
+
+/**
+ * Reads tools/aerie-feeds.json text and checks every entry before anything is fetched: a safe id, a
+ * known kind, and a URL that passes checkUrlStrict (the digest's policy). Throws listing every bad entry.
+ */
+export function loadCatalogue(text) {
+  const list = JSON.parse(text).feeds;
+  if (!Array.isArray(list)) throw new Error('catalogue: "feeds" is not a list');
+  const bad = [];
+  const seen = new Set();
+  const feeds = list.map((f, n) => {
+    const where = `entry ${n + 1}`;
+    if (!f || typeof f !== 'object') {
+      bad.push(`${where}: not an object`);
+      return null;
+    }
+    if (typeof f.id !== 'string' || !ID_RE.test(f.id)) bad.push(`${where}: id must match [a-z0-9-]`);
+    else if (seen.has(f.id)) bad.push(`${where}: duplicate id ${f.id}`);
+    else seen.add(f.id);
+    if (!KINDS.has(f.kind)) bad.push(`${where}: unknown kind`);
+    const c = checkUrlStrict(f.url);
+    if (!c.ok) bad.push(`${where}: url refused (${c.reason})`);
+    return { ...f, url: c.ok ? c.url : '' };
+  });
+  if (bad.length) throw new Error(`catalogue refused:\n  ${bad.join('\n  ')}`);
+  return feeds;
+}
+
+/** Largest sample --save writes, in bytes (the fetch cap; enforced again here). */
+export const MAX_SAVE_BYTES = MAX_BYTES;
+
+/**
+ * Writes one response body under `saveDir` for use as a test fixture. The file name comes only from
+ * the catalogue id (reduced to [a-z0-9-]) and a fixed extension, never from network data; the
+ * resolved path must stay directly inside `saveDir`; at most MAX_SAVE_BYTES are written. Returns the path.
+ */
+export function saveSample(saveDir, id, html, body) {
+  const safe = String(id || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 64);
+  if (!safe) throw new Error('save refused: empty feed id');
+  const dir = resolvePath(saveDir);
+  const file = resolvePath(dir, `${safe}.${html ? 'html' : 'xml'}`);
+  if (dirname(file) !== dir || !file.startsWith(dir + sep)) throw new Error('save refused: path escapes the save directory');
+  const bytes = Buffer.from(String(body), 'utf8').subarray(0, MAX_SAVE_BYTES);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(file, bytes);
+  return file;
 }
 
 const RE_FLAGS = 'gi';
@@ -161,7 +269,7 @@ export function inspect(body, contentType = '') {
       link = tag(b, 'link') || (/<guid[^>]*isPermaLink=["']true["']/i.test(b) ? tag(b, 'guid') : '');
     }
     if (/^https?:\/\//i.test(link)) r.withLink++;
-    if (/news\.google\.com\/(rss\/)?articles\//i.test(link)) r.googleNewsLinks++;
+    if (isGoogleNewsLink(link)) r.googleNewsLinks++;
     if (/<source\b[^>]*url=/i.test(b)) r.sourceTags++;
     const when = atom ? tag(b, 'published') || tag(b, 'updated') : tag(b, 'pubDate') || tag(b, 'dc:date');
     if (when) {
@@ -210,9 +318,10 @@ export async function get(url, { timeoutMs = 20000, headers = {}, resolve = look
   let cur = url;
   for (;;) {
     const out = { status: 0, hops, finalUrl: cur, refused: '', contentType: '', etag: '', lastModified: '', bytes: 0, overCap: false, body: '' };
-    const why = await hopProblem(cur, resolve, viaProxy);
-    if (why) return { ...out, refused: `${hops.length ? 'redirect refused' : 'blocked url'}: ${why}` };
-    const res = await fetchImpl(cur, { redirect: 'manual', signal: AbortSignal.timeout(timeoutMs), headers: { 'User-Agent': UA, Accept: ACCEPT, ...headers } });
+    const v = await vetHop(cur, resolve, viaProxy);
+    if (v.why || !v.url) return { ...out, refused: `${hops.length ? 'redirect refused' : 'blocked url'}: ${v.why || 'not vetted'}` };
+    // Only the URL the policy vetted is requested (catalogue entries, YouTube feeds and every redirect hop alike).
+    const res = await fetchImpl(v.url, { redirect: 'manual', signal: AbortSignal.timeout(timeoutMs), headers: { 'User-Agent': UA, Accept: ACCEPT, ...headers } });
     if (REDIRECTS.has(res.status)) {
       const next = policy.resolveLocation(res.headers.get('location') || '', cur);
       if (res.body) await res.body.cancel().catch(() => {});
@@ -262,10 +371,7 @@ export async function checkFeed(feed, { timeoutMs = 20000, saveDir = '', ...net 
     if (r.refused) return row;
     row.info = inspect(r.body, r.contentType);
     if (feed.kind === 'page') row.info.feedLinks = discoverFeeds(r.body, r.finalUrl);
-    if (saveDir && r.body) {
-      mkdirSync(saveDir, { recursive: true });
-      writeFileSync(join(saveDir, `${feed.id}.${row.info.format === 'HTML' ? 'html' : 'xml'}`), r.body);
-    }
+    if (saveDir && r.body) saveSample(saveDir, feed.id, row.info.format === 'HTML', r.body);
     if (r.status === 200 && (r.etag || r.lastModified)) {
       const h = {};
       if (r.etag) h['If-None-Match'] = r.etag;
@@ -374,7 +480,7 @@ async function main() {
     console.log('usage: node tools/validate-aerie-feeds.mjs [--only id,id] [--out file.md] [--save dir] [--list feeds.json] [--timeout seconds]');
     return;
   }
-  const feeds = JSON.parse(readFileSync(a.list, 'utf8')).feeds.filter((f) => !a.only.length || a.only.includes(f.id));
+  const feeds = loadCatalogue(readFileSync(a.list, 'utf8')).filter((f) => !a.only.length || a.only.includes(f.id));
   const rows = [];
   for (const f of feeds) {
     process.stderr.write(`checking ${f.id} ...\n`);

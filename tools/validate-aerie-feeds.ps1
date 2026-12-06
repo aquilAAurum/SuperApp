@@ -130,7 +130,7 @@ function Get-FeedInfo([string]$Body, [string]$ContentType) {
       if (-not $link -and $b -match '<guid[^>]*isPermaLink=["'']true["'']') { $link = Get-Tag $b 'guid' }
     }
     if ($link -match '^https?://') { $r.withLink++ }
-    if ($link -match 'news\.google\.com/(rss/)?articles/') { $r.googleNewsLinks++ }
+    if (Test-GoogleNewsLink $link) { $r.googleNewsLinks++ }
     if ($b -match '<source\b[^>]*url=') { $r.sourceTags++ }
     $when = if ($atom) { Get-Tag $b 'published' } else { Get-Tag $b 'pubDate' }
     if (-not $when) { $when = if ($atom) { Get-Tag $b 'updated' } else { Get-Tag $b 'dc:date' } }
@@ -205,6 +205,22 @@ function Get-DeniedReason([Net.IPAddress]$Ip) {
   return ''
 }
 
+# Is the URL's parsed host exactly $Domain (or, with -Subdomains, below it on a dot boundary)? Never a
+# substring match: 'evil.com/?x=domain', 'domain.evil.com', 'evildomain' and 'domain@evil.com' are false.
+function Test-HostIs([string]$Url, [string]$Domain, [switch]$Subdomains) {
+  $u = $null
+  if (-not [Uri]::TryCreate("$Url".Trim(), [UriKind]::Absolute, [ref]$u)) { return $false }
+  if (($u.Scheme -ne 'https' -and $u.Scheme -ne 'http') -or $u.UserInfo) { return $false }
+  $h = $u.Host.ToLowerInvariant(); $d = $Domain.ToLowerInvariant()
+  return ($h -eq $d) -or ($Subdomains -and $h.EndsWith(".$d"))
+}
+
+# A Google News redirect link (news.google.com/articles/... or /rss/articles/...), by parsed host and path.
+function Test-GoogleNewsLink([string]$Link) {
+  if (-not (Test-HostIs $Link 'news.google.com')) { return $false }
+  return ([Uri]"$Link".Trim()).AbsolutePath -match '^/(rss/)?articles/'
+}
+
 # Why a hop must not be requested, or '' (mirrors checkUrl in digest-core.js, plus a DNS check).
 function Get-HopProblem([string]$Url) {
   if ($Url -notmatch '^https://') { return 'not https' }
@@ -220,6 +236,10 @@ function Get-HopProblem([string]$Url) {
   if ($labels[-1] -notmatch '^([a-z]{2,63}|xn--[a-z0-9-]{1,59})$') { return 'not a public host name' }
   if ($h -match $PrivateSuffix) { return 'private host name' }
   if ($h -match $RebindSuffix) { return 'wildcard DNS name' }
+  # The host .NET will connect to must be exactly the host checked above (no parser differential).
+  $u = $null
+  if (-not [Uri]::TryCreate($Url, [UriKind]::Absolute, [ref]$u)) { return 'malformed address' }
+  if ($u.Scheme -ne 'https' -or $u.UserInfo -or $u.Port -ne 443 -or $u.Host.ToLowerInvariant() -ne $h) { return 'address parses differently' }
   $addrs = @()
   try { $addrs = @([Net.Dns]::GetHostAddresses($h)) } catch { return 'name does not resolve' }
   if (-not $addrs.Count) { return 'name does not resolve' }
@@ -312,6 +332,24 @@ function Get-ShortError($Err) {
 
 function Get-HostOf([string]$Url) { try { return (New-Object Uri($Url)).Authority } catch { return '' } }
 
+# Writes one response body under $Dir. The file name comes only from the catalogue id reduced to
+# [a-z0-9-] and a fixed extension, never from network data; the full path must stay directly inside
+# $Dir; at most $MaxBytes are written.
+function Save-Sample([string]$Dir, [string]$Id, [bool]$Html, [byte[]]$Bytes) {
+  $safe = (("$Id".ToLowerInvariant() -replace '[^a-z0-9-]+', '-') -replace '-+', '-').Trim('-')
+  if ($safe.Length -gt 64) { $safe = $safe.Substring(0, 64) }
+  if (-not $safe) { throw 'save refused: empty feed id' }
+  $full = [IO.Path]::GetFullPath($Dir).TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar)
+  $ext = if ($Html) { 'html' } else { 'xml' }
+  $file = [IO.Path]::GetFullPath((Join-Path $full "$safe.$ext"))
+  if ([IO.Path]::GetDirectoryName($file) -ne $full) { throw 'save refused: path escapes the save directory' }
+  $n = [Math]::Min($Bytes.Length, $MaxBytes)
+  New-Item -ItemType Directory -Force -Path $full | Out-Null
+  $fs = [IO.File]::Create($file)
+  try { $fs.Write($Bytes, 0, $n) } finally { $fs.Close() }
+  return $file
+}
+
 function Test-Feed($Feed) {
   $row = [ordered]@{ feed = $Feed; status = 0; contentType = ''; finalHost = ''; hops = @(); refused = ''; bytes = 0; info = (New-Info); conditional = ''; validators = ''; error = ''; overCap = $false; resolved = '' }
   try {
@@ -333,11 +371,7 @@ function Test-Feed($Feed) {
     if ($r.refused) { return $row }
     $row.info = Get-FeedInfo $r.body $r.contentType
     if ($Feed.kind -eq 'page') { $row.info.feedLinks = @(Find-FeedLinks $r.body $r.finalUrl) }
-    if ($SaveDir -and $r.raw) {
-      New-Item -ItemType Directory -Force -Path $SaveDir | Out-Null
-      $ext = if ($row.info.format -eq 'HTML') { 'html' } else { 'xml' }
-      [IO.File]::WriteAllBytes((Join-Path $SaveDir "$($Feed.id).$ext"), $r.raw)
-    }
+    if ($SaveDir -and $r.raw) { Save-Sample $SaveDir $Feed.id ($row.info.format -eq 'HTML') $r.raw | Out-Null }
     $row.validators = "$(if ($r.etag) { 'ETag' } else { '-' }) / $(if ($r.lastModified) { 'LM' } else { '-' })"
     if ($r.status -eq 200 -and ($r.etag -or $r.lastModified)) {
       $h = @{}
@@ -361,6 +395,16 @@ function Format-Pct([int]$n, [int]$d) { if ($d) { return "$([Math]::Round(100 * 
 
 # ---- main ------------------------------------------------------------------------------------------
 $catalogue = Get-Content -Raw -Encoding UTF8 -Path $List | ConvertFrom-Json
+# Every entry is checked before anything is fetched: a [a-z0-9-] id, a known kind, a URL the policy allows.
+$bad = @()
+$ids = @{}
+foreach ($f in @($catalogue.feeds)) {
+  if ("$($f.id)" -cnotmatch '^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$') { $bad += "id '$($f.id)' must match [a-z0-9-]" }
+  elseif ($ids.ContainsKey("$($f.id)")) { $bad += "duplicate id $($f.id)" } else { $ids["$($f.id)"] = $true }
+  if (@('feed', 'page', 'youtube') -cnotcontains "$($f.kind)") { $bad += "$($f.id): unknown kind" }
+  if ("$($f.url)" -notmatch '^https://') { $bad += "$($f.id): url refused (not https)" }
+}
+if ($bad.Count) { throw ("catalogue refused:`n  " + ($bad -join "`n  ")) }
 $feeds = @($catalogue.feeds | Where-Object { $Only.Count -eq 0 -or $Only -contains $_.id })
 $rows = @()
 foreach ($f in $feeds) {

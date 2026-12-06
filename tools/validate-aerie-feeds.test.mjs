@@ -1,6 +1,8 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { checkFeed, discoverFeeds, get, hopProblem, inspect, MAX_HOPS, toMarkdown, UA, verdict, youtubeChannelId } from './validate-aerie-feeds.mjs';
+import { checkFeed, checkUrlStrict, discoverFeeds, get, hopProblem, hostIs, inspect, isGoogleNewsLink, loadCatalogue, MAX_HOPS, MAX_SAVE_BYTES, saveSample, toMarkdown, UA, verdict, youtubeChannelId } from './validate-aerie-feeds.mjs';
 
 // SA-2026-014 R0: the feed validator's checks run on saved samples, never on live sites (hermetic).
 const RSS = `<?xml version="1.0" encoding="utf-8"?>
@@ -196,5 +198,127 @@ describe('aerie feed validator: real Milford samples (R0, 2026-12-06)', () => {
     expect(cal.items).toBe(6);
     expect(cal.extensions).toEqual(['calendarEvent:EventDates', 'calendarEvent:EventTimes', 'calendarEvent:Location']);
     for (const name of ['town-alerts', 'town-news', 'town-calendar', 'town-agendas', 'library-news']) expect(verdict('feed', { status: 200, info: inspect(sample(name), 'text/xml') }), name).toEqual(['PASS', '']);
+  });
+});
+
+// CodeQL js/regex/missing-regexp-anchor (PR #67): hosts are compared after parsing, never by substring.
+describe('aerie feed validator: host matching is parsed and exact (CodeQL, PR #67)', () => {
+  const tricks = [
+    'https://evil.com/?x=milfordma.gov',
+    'https://evil.com/milfordma.gov/',
+    'https://evil.com/#milfordma.gov',
+    'https://milfordma.gov.evil.com/',
+    'https://evilmilfordma.gov/',
+    'https://milfordma.gov@evil.com/',
+    'https://www.milfordma.gov:x@evil.com/',
+    'https://evil.com\\@milfordma.gov/',
+    'https://evil.com%2F@milfordma.gov/',
+    'javascript://milfordma.gov/%0aalert(1)',
+    'not a url milfordma.gov',
+  ];
+
+  it('hostIs matches the exact host or a dot-boundary subdomain only', () => {
+    expect(hostIs('https://milfordma.gov/x', 'milfordma.gov')).toBe(true);
+    expect(hostIs('https://MILFORDMA.GOV/x', 'milfordma.gov')).toBe(true);
+    expect(hostIs('https://www.milfordma.gov/x', 'milfordma.gov')).toBe(false);
+    expect(hostIs('https://www.milfordma.gov/x', 'milfordma.gov', { subdomains: true })).toBe(true);
+    for (const t of tricks) {
+      expect(hostIs(t, 'milfordma.gov'), t).toBe(false);
+      expect(hostIs(t, 'milfordma.gov', { subdomains: true }), t).toBe(false);
+    }
+  });
+
+  it('counts only real news.google.com article links as Google News redirects', () => {
+    expect(isGoogleNewsLink('https://news.google.com/rss/articles/CBMiabc?oc=5')).toBe(true);
+    expect(isGoogleNewsLink('https://news.google.com/articles/CBMiabc')).toBe(true);
+    const fakes = [
+      'https://evil.com/?x=news.google.com/articles/abc',
+      'https://evil.com/news.google.com/rss/articles/abc',
+      'https://news.google.com.evil.com/rss/articles/abc',
+      'https://evilnews.google.com/rss/articles/abc',
+      'https://notnews.google.com/articles/abc',
+      'https://news.google.com@evil.com/rss/articles/abc',
+      'https://news.google.com/search?q=/articles/',
+      'https://news.google.com/topics/articles/abc',
+    ];
+    for (const f of fakes) expect(isGoogleNewsLink(f), f).toBe(false);
+    const xml = `<?xml version="1.0"?><rss version="2.0"><channel><title>T</title>${fakes.map((l) => `<item><title>x</title><link>${l.replace(/&/g, '&amp;')}</link></item>`).join('')}</channel></rss>`;
+    expect(inspect(xml).googleNewsLinks).toBe(0);
+  });
+
+  it('checkUrlStrict refuses userinfo and parser tricks, and the host it reports is the host fetch would use', () => {
+    for (const t of tricks) {
+      const c = checkUrlStrict(t);
+      if (c.ok) expect(c.host, t).toBe(new URL(t).hostname);
+    }
+    for (const t of ['https://milfordma.gov@evil.com/', 'https://www.milfordma.gov:x@evil.com/', 'https://evil.com\\@milfordma.gov/', 'https://evil.com%2F@milfordma.gov/', 'https://user:pw@www.milfordma.gov/']) expect(checkUrlStrict(t).ok, t).toBe(false);
+    expect(checkUrlStrict('https://milfordma.gov.evil.com/')).toEqual({ ok: true, url: 'https://milfordma.gov.evil.com/', host: 'milfordma.gov.evil.com' });
+    expect(checkUrlStrict('https://www.milfordma.gov#@evil.com').host).toBe('www.milfordma.gov');
+    expect(checkUrlStrict('https://www.milfordma.gov?@evil.com').host).toBe('www.milfordma.gov');
+  });
+});
+
+// CodeQL js/file-access-to-http (PR #67): every catalogue URL passes the digest's policy before any request.
+describe('aerie feed validator: catalogue URLs are vetted before fetching (CodeQL, PR #67)', () => {
+  it('the shipped catalogue loads, and every entry passes checkUrlStrict', () => {
+    const feeds = loadCatalogue(readFileSync(new URL('./aerie-feeds.json', import.meta.url), 'utf8'));
+    expect(feeds.length).toBeGreaterThan(0);
+    for (const f of feeds) expect(checkUrlStrict(f.url).ok, f.id).toBe(true);
+  });
+
+  it('refuses a catalogue with an unsafe URL or id, naming every bad entry', () => {
+    const cat = (feeds) => JSON.stringify({ feeds });
+    const ok = { id: 'town-news', kind: 'feed', url: 'https://www.milfordma.gov/rss' };
+    expect(() => loadCatalogue(cat([ok, { ...ok, id: 'a', url: 'https://127.0.0.1/' }]))).toThrow(/entry 2: url refused \(IP address\)/);
+    expect(() => loadCatalogue(cat([{ ...ok, url: 'https://www.milfordma.gov@evil.com/' }]))).toThrow(/url refused/);
+    expect(() => loadCatalogue(cat([{ ...ok, url: 'http://www.milfordma.gov/' }]))).toThrow(/not https/);
+    expect(() => loadCatalogue(cat([{ ...ok, id: '../../etc/x' }]))).toThrow(/id must match/);
+    expect(() => loadCatalogue(cat([ok, ok]))).toThrow(/duplicate id/);
+    expect(() => loadCatalogue(cat([{ ...ok, kind: 'ftp' }]))).toThrow(/unknown kind/);
+  });
+
+  it('never sends a request for a refused first URL', async () => {
+    const net = fakeNet({});
+    for (const u of ['https://www.milfordma.gov@127.0.0.1/', 'https://evil.com\\@www.milfordma.gov/', 'http://www.milfordma.gov/']) {
+      const row = await checkFeed({ id: 'x', origin: 'nick', kind: 'feed', url: u }, net);
+      expect(row.refused, u).toMatch(/^blocked url: /);
+    }
+    expect(net.seen).toEqual([]);
+  });
+});
+
+// CodeQL js/http-to-file-access (PR #67): --save names files from the catalogue id only, inside the save dir, capped.
+describe('aerie feed validator: --save (CodeQL, PR #67)', () => {
+  it('names the file from the sanitised id, stays inside the directory and caps the size', () => {
+    const root = mkdtempSync(join(tmpdir(), 'aerie-save-'));
+    const dir = join(root, 'samples');
+    try {
+      expect(saveSample(dir, 'town-news', false, '<rss/>')).toBe(join(dir, 'town-news.xml'));
+      expect(saveSample(dir, 'Mdn', true, '<html>')).toBe(join(dir, 'mdn.html'));
+      expect(saveSample(dir, '../../escape', false, 'x')).toBe(join(dir, 'escape.xml'));
+      expect(saveSample(dir, '/etc/passwd', false, 'x')).toBe(join(dir, 'etc-passwd.xml'));
+      expect(saveSample(dir, 'a\\..\\b\0c', false, 'x')).toBe(join(dir, 'a-b-c.xml'));
+      expect(() => saveSample(dir, '../..', false, 'x')).toThrow('save refused: empty feed id');
+      expect(() => saveSample(dir, '', false, 'x')).toThrow('save refused: empty feed id');
+      saveSample(dir, 'big', false, 'a'.repeat(MAX_SAVE_BYTES + 1000));
+      expect(statSync(join(dir, 'big.xml')).size).toBe(MAX_SAVE_BYTES);
+      expect(readdirSync(root)).toEqual(['samples']);
+      expect(readdirSync(dir).every((n) => /^[a-z0-9-]+\.(xml|html)$/.test(n))).toBe(true);
+      expect(existsSync(join(root, 'escape.xml'))).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('checkFeed saves under the catalogue id, whatever the response says', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'aerie-save-'));
+    try {
+      const net = fakeNet({ 'https://www.example.com/feed': { status: 200, headers: { 'Content-Type': 'application/rss+xml', 'Content-Disposition': 'attachment; filename="../../evil.sh"' }, body: FEED_XML } });
+      await checkFeed({ id: 'example-feed', origin: 'nick', kind: 'feed', url: 'https://www.example.com/feed' }, { ...net, saveDir: root });
+      expect(readdirSync(root)).toEqual(['example-feed.xml']);
+      expect(readFileSync(join(root, 'example-feed.xml'), 'utf8')).toBe(FEED_XML);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
