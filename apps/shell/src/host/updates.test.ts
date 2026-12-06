@@ -107,6 +107,13 @@ describe('SubappUpdater', () => {
     expect(await make().installed()).toEqual([]);
   });
 
+  it('names an SDK too new for this shell instead of calling the manifest invalid', async () => {
+    const { server, make } = setup();
+    server.publish('future', '1.0.0', bundle('future', '1.0.0', 'x', manifest('future', '1.0.0', { sdk: '>=9.0 <10.0', deepLinks: ['/x?some_new_thing'] })));
+    const res = await make().check();
+    expect(res.map((r) => [r.appId, r.outcome, r.reason])).toEqual([['future', 'rejected', expect.stringMatching(/^needs a newer Supra \(the app wants SDK >=9\.0 <10\.0, this Supra has \d+\.\d+\); install the latest Supra APK$/)]]);
+  });
+
   it('rolls back after two crashes within 60 s of the first run, never re-offers that version, keeps a later fix', async () => {
     const { server, make, tick } = setup({ contacts: '0.1.0' });
     server.publish('contacts', '0.1.1');
