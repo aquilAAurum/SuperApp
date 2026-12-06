@@ -451,12 +451,30 @@ describe('news digest (ADR-014, Refresh R2 S3)', () => {
   it('a refresh records a failing source and publishes "No new local news"; a second refresh within a minute is refused', async () => {
     const src = await api('/api/collections/digest_sources/records', { token: user, body: { owner: userId, name: 'Nowhere', kind: 'feed', input: 'https://feeds.invalid/rss', status: 'pending' } });
     expect(src.status).toBe(200);
+    // Q-8 / T-55 (2026-12-06): addresses that point at the mini PC, the LAN or the tailnet are refused
+    // by the real hooks before any request, whether typed as the input or stored as the feed address.
+    const hostileInputs = ['https://2130706433/rss', 'https://127.0.0.1.nip.io/rss', 'https://minipc.tail1234.ts.net/rss'];
+    const hostile: string[] = [];
+    for (const input of hostileInputs) {
+      const h = await api('/api/collections/digest_sources/records', { token: user, body: { owner: userId, name: 'Hostile', kind: 'feed', input, status: 'pending' } });
+      expect(h.status).toBe(200);
+      hostile.push(h.body.id);
+    }
+    const stored = await api('/api/collections/digest_sources/records', { token: user, body: { owner: userId, name: 'Stored', kind: 'feed', input: 'https://feeds.example.com/rss', feed_url: 'https://127.0.0.1/api/health', status: 'pending' } });
+    expect(stored.status).toBe(200);
     const r = await api('/api/sa/digest/refresh', { method: 'POST', token: user });
     expect(r.status).toBe(200);
-    expect(r.body).toEqual({ sources: 1, working: 0 });
+    expect(r.body).toEqual({ sources: 5, working: 0 });
     const after = await api(`/api/collections/digest_sources/records/${src.body.id}`, { token: user });
     expect(after.body).toMatchObject({ status: 'failing', items: 0 });
     expect(after.body.last_error).not.toBe('');
+    for (const id of hostile) {
+      const h = await api(`/api/collections/digest_sources/records/${id}`, { token: user });
+      expect(h.body).toMatchObject({ status: 'no_feed', items: 0, last_error: 'Only public https addresses' });
+    }
+    const st = await api(`/api/collections/digest_sources/records/${stored.body.id}`, { token: user });
+    expect(st.body).toMatchObject({ status: 'failing', items: 0 });
+    expect(st.body.last_error).toContain('blocked url: IP address');
     const g = await api(`/api/collections/core_glances/records?filter=${encodeURIComponent('app_id="news"')}`, { token: user });
     expect(g.body.items).toEqual([expect.objectContaining({ key: 'news_none', title: 'Local news', detail: 'No new local news', deleted: false })]);
     expect((await api('/api/sa/digest/refresh', { method: 'POST', token: user })).status).toBe(429);

@@ -14,19 +14,235 @@ var STARTERS = [
   { name: "Local Raydio", kind: "youtube", input: "https://www.youtube.com/@LocalRaydio" },
 ];
 
+var MAX_HOPS = 5;
+var REDIRECTS = { 301: true, 302: true, 303: true, 307: true, 308: true };
+
+/** Names that only make sense inside a home network or tailnet (ADR-014 #4, T-55). */
+var PRIVATE_SUFFIX = /(^|\.)(localhost|localdomain|local|internal|intranet|corp|lan|home|arpa|ts\.net)$/;
+
+/** Public wildcard DNS services whose names resolve to any address written in them, loopback included (T-55, 2026-12-06). */
+var REBIND_SUFFIX = /(^|\.)(nip\.io|sslip\.io|xip\.io|traefik\.me|localtest\.me|lvh\.me|vcap\.me|local\.gd|lacolhost\.com)$/;
+
 /**
- * ADR-014 #4 / T-55: only public https hosts. No IP literals, localhost, single-label names, or
- * tailnet / private suffixes, so a typed URL cannot steer the mini PC at itself or the tailnet.
+ * An IPv4 address in any form a resolver accepts (dotted with 1 to 4 parts, each decimal, octal with a
+ * leading 0, or hex with 0x) as a 32-bit number, else null. "2130706433", "0x7f000001", "0177.0.0.1" and
+ * "127.1" are all 127.0.0.1.
  */
-function safeUrl(u) {
-  var m = /^https:\/\/([^/?#:@\s]+)(?::(\d+))?(?:[/?#][^\s]*)?$/i.exec(String(u || "").trim());
-  if (!m) return null;
+function ipv4Value(host) {
+  var parts = String(host || "").split(".");
+  if (parts.length < 1 || parts.length > 4) return null;
+  var nums = [];
+  for (var i = 0; i < parts.length; i++) {
+    var p = parts[i];
+    var n;
+    if (/^0x[0-9a-f]*$/i.test(p)) n = p.length > 2 ? parseInt(p.slice(2), 16) : 0;
+    else if (/^0[0-7]+$/.test(p)) n = parseInt(p, 8);
+    else if (/^(0|[1-9]\d*)$/.test(p)) n = parseInt(p, 10);
+    else return null;
+    nums.push(n);
+  }
+  var last = nums.pop();
+  for (var j = 0; j < nums.length; j++) if (nums[j] > 255) return null;
+  if (last >= Math.pow(256, 4 - nums.length)) return null;
+  var v = 0;
+  for (var k = 0; k < nums.length; k++) v = v * 256 + nums[k];
+  return v * Math.pow(256, 4 - nums.length) + last;
+}
+
+/** An IPv6 literal (brackets and zone allowed, IPv4 tail allowed) as eight 16-bit numbers, else null. */
+function ipv6Parts(host) {
+  var h = String(host || "").replace(/^\[|\]$/g, "").replace(/%.*$/, "").toLowerCase();
+  if (h.indexOf(":") < 0 || !/^[0-9a-f:.]+$/.test(h)) return null;
+  var tail = [];
+  var m = /^(.*:)(\d+\.\d+\.\d+\.\d+)$/.exec(h);
+  if (m) {
+    var v4 = m[2].split(".").map(Number);
+    for (var t = 0; t < 4; t++) if (v4[t] > 255) return null;
+    tail = [v4[0] * 256 + v4[1], v4[2] * 256 + v4[3]];
+    h = m[1].slice(-2) === "::" ? m[1] : m[1].slice(0, -1);
+  }
+  var halves = h.split("::");
+  if (halves.length > 2) return null;
+  var read = function (x) {
+    return x === "" ? [] : x.split(":");
+  };
+  var a = read(halves[0]);
+  var b = halves.length === 2 ? read(halves[1]) : [];
+  var want = 8 - tail.length;
+  if (halves.length === 1 && a.length !== want) return null;
+  if (halves.length === 2 && a.length + b.length >= want) return null;
+  var groups = a.slice();
+  if (halves.length === 2) for (var z = a.length + b.length; z < want; z++) groups.push("0");
+  groups = groups.concat(b);
+  var out = [];
+  for (var i = 0; i < groups.length; i++) {
+    if (!/^[0-9a-f]{1,4}$/.test(groups[i])) return null;
+    out.push(parseInt(groups[i], 16));
+  }
+  return out.concat(tail);
+}
+
+function v4Denied(v) {
+  var o = [Math.floor(v / 16777216) % 256, Math.floor(v / 65536) % 256, Math.floor(v / 256) % 256, v % 256];
+  if (o[0] === 0) return "this network";
+  if (o[0] === 127) return "loopback";
+  if (o[0] === 10 || (o[0] === 172 && o[1] >= 16 && o[1] <= 31) || (o[0] === 192 && o[1] === 168)) return "private network";
+  if (o[0] === 100 && o[1] >= 64 && o[1] <= 127) return "tailnet or carrier NAT (100.64.0.0/10)";
+  if (o[0] === 169 && o[1] === 254) return o[2] === 169 && o[3] === 254 ? "cloud metadata" : "link-local";
+  if (o[0] === 192 && o[1] === 0 && (o[2] === 0 || o[2] === 2)) return "reserved";
+  if (o[0] === 198 && (o[1] === 18 || o[1] === 19)) return "reserved";
+  if ((o[0] === 198 && o[1] === 51 && o[2] === 100) || (o[0] === 203 && o[1] === 0 && o[2] === 113)) return "reserved";
+  if (o[0] >= 224) return "multicast or reserved";
+  return null;
+}
+
+/**
+ * Why an address must never be fetched (loopback, private, tailnet, link-local, metadata, ULA,
+ * reserved), or null for a public address. Accepts IPv4 in any resolver form and IPv6, including
+ * IPv4-mapped, NAT64 and 6to4 forms that carry an IPv4 address inside.
+ */
+function deniedAddress(addr) {
+  var a = String(addr || "").trim();
+  var v4 = ipv4Value(a);
+  if (v4 !== null) return v4Denied(v4);
+  var g = ipv6Parts(a);
+  if (!g) return "not an address";
+  var embedded = function (hi, lo) {
+    return g[hi] * 65536 + g[lo];
+  };
+  var zeroTo = function (n) {
+    for (var i = 0; i < n; i++) if (g[i] !== 0) return false;
+    return true;
+  };
+  if (zeroTo(8)) return "unspecified";
+  if (zeroTo(7) && g[7] === 1) return "loopback";
+  if (zeroTo(5) && g[5] === 0xffff) return v4Denied(embedded(6, 7)) || null; // ::ffff:a.b.c.d
+  if (zeroTo(6)) return v4Denied(embedded(6, 7)) || "reserved"; // ::a.b.c.d (deprecated)
+  if (g[0] === 0x64 && g[1] === 0xff9b && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0) return v4Denied(embedded(6, 7)); // NAT64
+  if (g[0] === 0x2002) return v4Denied(embedded(1, 2)); // 6to4
+  if ((g[0] & 0xfe00) === 0xfc00) return g[0] === 0xfd7a && g[1] === 0x115c && g[2] === 0xa1e0 ? "tailnet (fd7a:115c:a1e0::/48)" : "unique local (fc00::/7)";
+  if ((g[0] & 0xffc0) === 0xfe80 || (g[0] & 0xffc0) === 0xfec0) return "link-local";
+  if ((g[0] & 0xff00) === 0xff00) return "multicast";
+  if (g[0] === 0x2001 && g[1] === 0x0db8) return "reserved";
+  return null;
+}
+
+/**
+ * ADR-014 #4 / T-55: may the server fetch this URL? Only public https hosts on port 443: no
+ * credentials, no IP literal in any form (dotted, decimal, hex, octal, IPv6), no localhost,
+ * single-label, non-ASCII or numeric-TLD names, no tailnet or private suffixes and no wildcard DNS
+ * services that answer with private addresses. { ok, url, host } or { ok: false, reason }.
+ * Applied to typed URLs, discovered feeds, guesses, every redirect hop and every stored link.
+ */
+function checkUrl(u) {
+  var s = String(u || "").trim();
+  var m = /^https:\/\/([^/?#:@\s\\]+)(?::(\d+))?(?:[/?#][^\s\\]*)?$/i.exec(s);
+  if (!/^https:\/\//i.test(s)) return { ok: false, reason: "not https" };
+  if (/^https:\/\/(?:[^/?#]*@)?\[/i.test(s)) return { ok: false, reason: "IP address" };
+  if (!m) return { ok: false, reason: "malformed address" };
   var host = m[1].toLowerCase();
-  if (m[2] && m[2] !== "443") return null;
-  if (host.indexOf(".") < 0) return null;
-  if (/^[\d.]+$/.test(host) || host.indexOf("[") >= 0) return null;
-  if (/(^|\.)(localhost|local|internal|lan|home|arpa|ts\.net)$/.test(host)) return null;
-  return String(u).trim();
+  if (m[2] && m[2] !== "443") return { ok: false, reason: "port other than 443" };
+  if (host.charAt(0) === "[" || host.indexOf("[") >= 0) return { ok: false, reason: "IP address" };
+  if (/[^a-z0-9.-]/.test(host)) return { ok: false, reason: "non-ASCII or invalid host" };
+  if (ipv4Value(host) !== null) return { ok: false, reason: "IP address" };
+  var labels = host.split(".");
+  if (labels.length < 2 || labels.some(function (l) { return l === ""; })) return { ok: false, reason: "not a public host name" };
+  if (!/^([a-z]{2,63}|xn--[a-z0-9-]{1,59})$/.test(labels[labels.length - 1])) return { ok: false, reason: "not a public host name" };
+  if (PRIVATE_SUFFIX.test(host)) return { ok: false, reason: "private host name" };
+  if (REBIND_SUFFIX.test(host)) return { ok: false, reason: "wildcard DNS name" };
+  return { ok: true, url: s, host: host };
+}
+
+/** The URL when checkUrl allows it, else null (the historical T-55 helper). */
+function safeUrl(u) {
+  var c = checkUrl(u);
+  return c.ok ? c.url : null;
+}
+
+/** A redirect's Location resolved against the URL that answered; "" when it cannot be resolved safely. */
+function resolveLocation(loc, base) {
+  var l = String(loc || "").trim();
+  if (!l || /[\s\\]/.test(l)) return "";
+  for (var c = 0; c < l.length; c++) if (l.charCodeAt(c) < 32 || l.charCodeAt(c) === 127) return "";
+  if (/^[a-z][a-z0-9+.-]*:/i.test(l)) return l;
+  var m = /^(https:\/\/[^/?#]+)([^?#]*)(\?[^#]*)?/i.exec(base);
+  if (!m) return "";
+  if (l.slice(0, 2) === "//") return "https:" + l;
+  if (l.charAt(0) === "/") return m[1] + l;
+  if (l.charAt(0) === "?") return m[1] + (m[2] || "/") + l;
+  if (l.charAt(0) === "#") return m[1] + (m[2] || "/") + (m[3] || "");
+  return m[1] + (m[2] || "/").replace(/[^/]*$/, "") + l;
+}
+
+/** A response header, case-insensitively; PocketBase gives arrays of values. */
+function header(headers, name) {
+  if (!headers) return "";
+  var want = name.toLowerCase();
+  for (var k in headers) {
+    if (Object.prototype.hasOwnProperty.call(headers, k) && k.toLowerCase() === want) {
+      var v = headers[k];
+      return String(Array.isArray(v) ? v[0] : v === undefined || v === null ? "" : v);
+    }
+  }
+  return "";
+}
+
+/**
+ * Q-8 / T-55: fetch with redirects followed by hand. `send(url)` makes one request that does not
+ * follow redirects and returns { statusCode, headers, body }. Every hop (the first URL included) must
+ * pass checkUrl; with `opts.resolve(host)` (where the runtime can resolve names) every address the
+ * name resolves to must pass deniedAddress too. At most `opts.maxHops` redirects (default 5).
+ * Returns { res, hops: [{ status, host }], finalUrl }; throws "redirect refused: <reason>" or
+ * "blocked url: <reason>" before anything is sent to a refused hop.
+ */
+function fetchChecked(send, url, opts) {
+  var o = opts || {};
+  var maxHops = o.maxHops === undefined ? MAX_HOPS : o.maxHops;
+  var hops = [];
+  var cur = url;
+  for (;;) {
+    var why = hops.length ? "redirect refused: " : "blocked url: ";
+    var c = checkUrl(cur);
+    if (!c.ok) throw new Error(why + c.reason);
+    if (o.resolve) {
+      var addrs = o.resolve(c.host) || [];
+      if (!addrs.length) throw new Error(why + "name does not resolve");
+      for (var i = 0; i < addrs.length; i++) {
+        var d = deniedAddress(addrs[i]);
+        if (d) throw new Error(why + "resolves to a " + d + " address");
+      }
+    }
+    var res = send(c.url);
+    var status = Number(res && res.statusCode);
+    if (!REDIRECTS[status]) return { res: res, hops: hops, finalUrl: c.url };
+    var next = resolveLocation(header(res.headers, "Location"), c.url);
+    if (!next) throw new Error("redirect refused: missing or malformed Location");
+    if (hops.length >= maxHops) throw new Error("redirect refused: more than " + maxHops + " redirects");
+    hops.push({ status: status, host: c.host });
+    cur = next;
+  }
+}
+
+/** T-79 / F-2: the 1 MB cap, from the declared Content-Length first, then the bytes received. */
+function sizeError(headers, length) {
+  var declared = Number(header(headers, "Content-Length"));
+  if ((declared && declared > MAX_BYTES) || length > MAX_BYTES) return "response over 1 MB";
+  return null;
+}
+
+/**
+ * T-79 / F-3: a feed that declares a DTD or entities is refused, never expanded (no XXE, no billion
+ * laughs). Markup inside CDATA sections is content, so an article quoting "<!DOCTYPE html>" passes.
+ */
+function declaresDtd(xml) {
+  var s = String(xml || "").replace(/<!\[CDATA\[[\s\S]*?\]\]>/g, "");
+  return /<!DOCTYPE|<!ENTITY/i.test(s);
+}
+
+/** A body treated as a feed: refused when it declares a DTD. */
+function feedBody(text) {
+  if (declaresDtd(text)) throw new Error("DTD not allowed");
+  return text;
 }
 
 /**
@@ -64,7 +280,8 @@ function tag(block, name) {
 
 function absolute(href, base) {
   if (/^https?:\/\//i.test(href)) return href;
-  var m = /^(https:\/\/[^/]+)(\/[^?#]*)?/i.exec(base);
+  // The origin stops at the first "/", "?" or "#": "https://a.example?x" has origin "https://a.example".
+  var m = /^(https:\/\/[^/?#]+)(\/[^?#]*)?/i.exec(base);
   if (!m) return "";
   if (href.charAt(0) === "/") return href.charAt(1) === "/" ? "https:" + href : m[1] + href;
   var dir = (m[2] || "/").replace(/[^/]*$/, "");
@@ -162,35 +379,69 @@ function digestGlances(headlines, date) {
 
 // ---- PocketBase adapter (JSVM only) ----------------------------------------------------------
 
+var HEADERS = { "User-Agent": "Supra-digest/1.0", Accept: "application/rss+xml, application/atom+xml, application/xml, text/xml, text/html;q=0.8" };
+
+/**
+ * A text fetcher over one-request `send`: hop-checked redirects, 2xx only, the 1 MB cap before the
+ * bytes are turned into text. `toText` turns the body into a string (PocketBase's `toString`).
+ */
+function makeFetchText(send, toText, opts) {
+  return function (url) {
+    var r = fetchChecked(send, url, opts);
+    var res = r.res;
+    if (res.statusCode < 200 || res.statusCode >= 300) throw new Error("HTTP " + res.statusCode);
+    var tooBig = sizeError(res.headers, res.body ? res.body.length : 0);
+    if (tooBig) throw new Error(tooBig);
+    return toText(res.body);
+  };
+}
+
+/**
+ * PocketBase 0.34.2 `$http.send` follows up to 10 redirects inside Go's http.DefaultClient and has no
+ * option to stop it, does not report the final URL, cannot resolve names, and reads the whole body
+ * before it returns (checked against the v0.34.2 source and by a local probe, 2026-12-06). So inside
+ * PocketBase the hop checks in fetchChecked see only the first URL; redirects that the Go client
+ * follows are not re-checked (T-55 residual, documented). The 1 MB cap applies after the download,
+ * which the 10 s timeout bounds. fetchChecked is the same policy the validator applies with real
+ * hop-by-hop control, and the adapter picks it up unchanged if PocketBase ever exposes manual redirects.
+ */
+function pbSend(url) {
+  return $http.send({ url: url, method: "GET", timeout: 10, headers: HEADERS });
+}
+
 function fetchText(url) {
-  if (!safeUrl(url)) throw new Error("blocked url");
-  var res = $http.send({ url: url, method: "GET", timeout: 10, headers: { "User-Agent": "Supra-digest/1.0", Accept: "application/rss+xml, application/atom+xml, application/xml, text/xml, text/html;q=0.8" } });
-  if (res.statusCode < 200 || res.statusCode >= 300) throw new Error("HTTP " + res.statusCode);
-  if (res.body && res.body.length > MAX_BYTES) throw new Error("response over 1 MB");
-  return toString(res.body);
+  return makeFetchText(pbSend, toString)(url);
 }
 
 /** Resolves a source's feed URL once (homepage discovery, /feed/ and /rss, or YouTube's channel id). */
-function resolveFeed(src) {
+function resolveFeed(src, fetchFn) {
+  var get = fetchFn || fetchText;
   if (src.kind === "youtube") {
     var page = youtubePage(src.input);
     if (!page) return { url: null, error: "Not a YouTube channel, /user/ link or @handle" };
     var direct = /channel\/(UC[0-9A-Za-z_-]{22})/.exec(page);
     if (direct) return { url: youtubeFeed(direct[1]) };
-    var id = youtubeChannelId(fetchText(page));
+    var id = youtubeChannelId(get(page));
     return id ? { url: youtubeFeed(id) } : { url: null, error: "Channel id not found on the page" };
   }
   var u = safeUrl(src.input);
   if (!u) return { url: null, error: "Only public https addresses" };
-  var body = fetchText(u);
-  if (parseFeed(body).length || /<(rss|feed)[\s>]/i.test(body)) return { url: u };
+  var body = get(u);
+  if (/<(rss|feed)[\s>]/i.test(body) || parseFeed(body).length) {
+    feedBody(body);
+    return { url: u };
+  }
   var found = discoverFeed(body, u);
   if (found) return { url: found };
-  var root = /^(https:\/\/[^/]+)/.exec(u)[1];
+  var root = "https://" + checkUrl(u).host; // the checked host, never a prefix of the raw string
   var guesses = [root + "/feed/", root + "/rss"];
   for (var i = 0; i < guesses.length; i++) {
     try {
-      if (/<(rss|feed)[\s>]/i.test(fetchText(guesses[i]))) return { url: guesses[i] };
+      var g = get(guesses[i]);
+      if (/<(rss|feed)[\s>]/i.test(g)) {
+        feedBody(g);
+        return { url: guesses[i] };
+      }
     } catch (_) {
       // try the next guess
     }
@@ -228,7 +479,7 @@ function refreshOwner(app, hash, owner) {
         url = r.url;
         s.set("feed_url", url);
       }
-      items = parseFeed(fetchText(url));
+      items = parseFeed(feedBody(fetchText(url)));
       s.set("status", "working");
       s.set("last_error", "");
       working++;
@@ -257,7 +508,17 @@ function refreshOwner(app, hash, owner) {
 module.exports = {
   STARTERS: STARTERS,
   MAX_AGE_MS: MAX_AGE_MS,
+  MAX_BYTES: MAX_BYTES,
+  MAX_HOPS: MAX_HOPS,
   safeUrl: safeUrl,
+  checkUrl: checkUrl,
+  deniedAddress: deniedAddress,
+  resolveLocation: resolveLocation,
+  fetchChecked: fetchChecked,
+  makeFetchText: makeFetchText,
+  sizeError: sizeError,
+  declaresDtd: declaresDtd,
+  feedBody: feedBody,
   parseFeed: parseFeed,
   discoverFeed: discoverFeed,
   youtubeChannelId: youtubeChannelId,
