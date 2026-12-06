@@ -2,10 +2,10 @@
 
 - **Feature ID:** SA-2026-014
 - **Doc ID:** D02 (PRD)   · **Producer:** Qz   · **Consumers:** Nick (decisions §15), Anansi (D03, Appendix B), Mara (D04 rows, Appendix C), Russ (D09 mapping, §9), Jules (R0 spike), Janus
-- **Version:** 0.1   · **Status:** Proposal   · **Date:** 2026-12-06
+- **Version:** 0.2   · **Status:** Approved (Nick, 2026-12-06: every §15 recommendation accepted)   · **Date:** 2026-12-06
 - **Owner(s):** Qz (content), Nick (approval)   · **T-Shirt Size:** R0 S (no app code), R1 M (server slice plus subapp slice), R2 M
 - **Requested by:** Nick, brief of 2026-12-06 (relayed to the agent): write a PRD for "The Aerie" that uses RSS feeds for news instead of Milford Scout's AI approach; use Scout as a reference without inheriting its decisions; prepare and validate the feeds, adding any credible ones the agent knows.
-- **Scope confirmation:** the brief names the deliverables (this PRD, the feed catalogue, two validator scripts) and asks for the platform and the name to come back as questions. Nick gave the agent autonomy on 2026-12-06 to hand work to personas for check-offs, so no separate scope check was run (Qz §2), recorded here. **Only R0 is in scope.** Nothing in R1 or later is planned until Nick answers §15; this PRD does not change the approved Phase 2 plan.
+- **Scope confirmation:** the brief names the deliverables (this PRD, the feed catalogue, two validator scripts) and asks for the platform and the name to come back as questions. Nick gave the agent autonomy on 2026-12-06 to hand work to personas for check-offs, so no separate scope check was run (Qz §2), recorded here. **Only R0 is in scope.** On 2026-12-06 Nick approved every §15 recommendation (Q-1..Q-9, recorded in §15). That fixes the platform (a), the name and the R0 work, including the digest redirect fix as Track S (Q-8). R1 is decided at the P2-5 close (Q-3); this PRD does not change the approved Phase 2 plan.
 - **How this was written:** one agent, acting in turn as Qz (this PRD), Anansi (Appendix B, a minimal D03), Mara (Appendix C, proposed threat rows), Russ (§9 test mapping) and Janus (log entry). The same agent checked every statement about Supra against the repository at `origin/main` `ba5b241` and read the Scout code in `/home/user/milford-scout`. No other session or persona has reviewed it. Board review (Priya's §D delta and the MRB) is deferred to the Phase 2 milestone review ([ADR-022](../adr/ADR-022_Sprint_Review_Workflow.md) #a).
 - **Depends on:** [ADR-014](../adr/ADR-014_Digest_Sources.md) (digest sources and fetcher), [ADR-015](../adr/ADR-015_Notification_Policy.md) (channels, quiet hours, budget), [ADR-017](../adr/ADR-017_Packaged_Food_Lookup.md) (server proxy pattern), [ADR-003](../adr/ADR-003_Subapp_Isolation_Srcdoc_CSP.md) (sandbox, `connect-src 'none'`), [ADR-005](../adr/ADR-005_Restore_Op_And_14_Day_Purge.md) (purge), [ADR-009](../adr/ADR-009_Subapp_Updates_By_Pull.md) (publishing), [ADR-011](../adr/ADR-011_Today_Home_Agenda_Contract.md) / [ADR-012](../adr/ADR-012_Today_v2_Refresh.md) (glances and agenda), THREAT_MODEL T-44, T-48, T-55, T-60, T-75.
 
@@ -20,11 +20,11 @@ Two earlier attempts each cover part of it:
 - **Milford Scout** (Google AI Studio app, §3) asks Gemini with Google Search to "find news and events in Milford" and stores the JSON it returns. The results can't be reproduced, items can be invented or misdated, and the API key and a second backend (Firebase) live outside Supra.
 - **Supra's news digest** ([ADR-014](../adr/ADR-014_Digest_Sources.md)) already fetches owner-listed RSS feeds on the mini PC, but it keeps only the **two newest headlines** as Today glances. It stores no items, uses no conditional requests, and has no town, meeting or alert feeds.
 
-### 1.2 Solution (proposal)
+### 1.2 Solution
 
 **The Aerie** reads a curated set of public RSS and Atom feeds for Milford on the mini PC, keeps a short, deduplicated, text-only record of each item, and shows it in a Supra subapp. It has sections for Town, News and Meetings in R1, and Events in R2. Each item links out to its source. Town Alert Center items can push a notification. It reuses and extends the digest's fetcher instead of adding a second one, so Today's two headlines and The Aerie come from the same pipeline. AI chat and AI summaries are out of scope (Nick); Shop & Eat is Later (§5).
 
-The platform (subapp, public web app, or both) is **Nick's decision (Q-1)**; this PRD recommends the subapp and is written so the stored items don't depend on that choice.
+**Platform (Q-1, decided 2026-12-06): (a), a Supra subapp with server-side RSS ingestion.** A public web app is not planned; the stored items don't depend on the platform, so (c) stays possible later if R1's KPIs justify it.
 
 ### 1.3 KPIs
 
@@ -54,7 +54,7 @@ Verified against `origin/main` `ba5b241` on 2026-12-06.
 | Contacts "Milford" professional context (`Email from Milford (Outlook)`) | `subapps/contacts/src/model.ts` | **Not used** in R1 or R2. No Contacts data ever reaches a feed query or the server pipeline | The owner has a professional Milford context, so The Aerie stays read-only (it never posts or comments) and its requests never identify him. Matching meeting agendas to Milford-context people is a Later idea, phone-only, and needs Nick and Priya (T-87) |
 | EatWell packaged foods: server proxy, fixed host, normalised and bounded data, cache with retention, app-named UA, no content in logs | [ADR-017](../adr/ADR-017_Packaged_Food_Lookup.md), `lib/food-core.js` | Same pattern: the catalogue is the host allowlist, items are normalised to plain text with caps, and retention is explicit | None |
 | Sandbox: subapps have no network, read data from the encrypted mirror, open links through `launcher.open` (`https:` allowlist, T-44) | ADR-003, `apps/shell/src/launcher/external.ts` | The subapp reads `aerie_*` from the mirror (works offline) and opens items through `launcher.open` | **F-7 `launcher.open` caps `target` at 128 characters** (`packages/contracts/src/methods.ts`, `str(128)`). Many article URLs, and every Google News redirect link, are longer. Today's shell-side news links aren't affected. See RAID I-3 and AE-12 |
-| Notifications: ntfy push from the server, channels, quiet hours 22:00–07:00, nudge budget (one per app per 3 h) | ADR-015, `lib/notify-core.js` | Town alerts push through `pushToOwner` (channel per Q-4) | Only Weather is exempt from the nudge budget; an exemption for town alerts would need an ADR-015 amendment |
+| Notifications: ntfy push from the server, channels, quiet hours 22:00–07:00, nudge budget (one per app per 3 h) | ADR-015, `lib/notify-core.js` | Town alerts push through `pushToOwner` on the `nudges` channel with the quiet-hours hold (Q-4) | Only Weather is exempt from the nudge budget; an exemption for town alerts would need an ADR-015 amendment |
 | Server-derived synced collections (hooks-only writes, owner-only reads, mirrored to the phone) | `weather_alerts`, `weather_snapshots` (T-60) | `aerie_items` and `aerie_feeds` follow the same pattern | Jules confirms in R0 that server-derived rows reach the mirror the way Weather's do |
 | Deep links | SA-2026-005 (API 1.6) | `superapp://aerie/item/:id` (path only, so API 1.5 shells accept it); alert pushes and Today tiles use it (T-75: own app only) | None |
 
@@ -68,7 +68,7 @@ Scout is reference only (Nick). Read on 2026-12-06 from `/home/user/milford-scou
 | Source research in `resources.ts` (police news, Patch, chamber events, library calendar, schools, MyFM, restaurants) | **Keep as input** | Seeds the agent-proposed rows of the catalogue (§6). The restaurant list is a possible seed for Shop & Eat (Later, Q-6) |
 | Item shapes (`NewsItem`: title, summary, source, date, url; `Event`: date, location, category) | **Keep, trimmed** | Map onto `aerie_items` (§8.2). Dropped: `interestedCount`, `price`, `rating`, `isOpen`, images |
 | URL dedupe (`processedUrls`) | **Keep, extended** | Becomes a canonical-URL key plus a title key for aggregator items (§7.5) |
-| Name and identity ("Milford Aerie", the Hawks) | **Open** | Q-2 |
+| Name and identity ("Milford Aerie", the Hawks) | **Decided** (Q-2) | "The Aerie", launcher label "Aerie", id `aerie`, subtitle "Milford, MA". "Scout" retires with the AI approach |
 | Gemini curation (`curateContent`: search grounding, JSON from the model, random ids) | **Drop** | Not reproducible or attributable; items can be invented or misdated; costs a key and a cloud function. RSS is deterministic and every item has a source |
 | AI chat (`chatWithScout`) | **Drop** (out of scope, Nick) | Also: the function has no `request.auth` check, so any client can spend the key. If AI returns later, it goes through M6's server-held Claude route, never a key in a client project |
 | Firebase Auth, Firestore, Functions; Google sign-in | **Drop** | A second backend and login contradict SA-C5 (server is truth), SA-C6 (tailnet only) and the brand promise "one door". Supra has PocketBase and one login |
@@ -79,7 +79,7 @@ Scout is reference only (Nick). Read on 2026-12-06 from `/home/user/milford-scou
 | `Hawk_Persona.md` (Firebase Studio directives) | **Drop** | Core v4 personas govern this repo (Qz, Jules). Hawk is not adopted |
 | Secrets | Note for Nick | `README.md` puts `GEMINI_API_KEY` in `.env.local`. That file is gitignored and not in the checkout, which is correct. `src/firebase.ts` carries the Firebase web config, and its API key is repeated in a code comment. Firebase web keys are identifiers, not secrets, but if Scout stays deployed, restrict that key in the Google Cloud console. Nothing from Scout is copied into Supra |
 
-## 4. Platform decision (Q-1, Nick decides)
+## 4. Platform decision (Q-1, decided: option (a))
 
 | Option | What it is | Cost | Delays | For | Against |
 | :-- | :-- | :-- | :-- | :-- | :-- |
@@ -89,16 +89,16 @@ Scout is reference only (Nick). Read on 2026-12-06 from `/home/user/milford-scou
 | (d) Digest only (smallest) | Add Town News Flash and Alert Center to the digest starter list; no subapp | ≈ half a day (Track S) | Nothing | Town notices appear in Today's two headlines | No meetings, no alerts push, no history; two headlines get crowded |
 | (e) Defer or don't build | Keep the digest as it is | 0 | Nothing | Phase 2 stays as planned | Scout's approach is dropped with no replacement |
 
-**Qz recommendation:** (a), as the first stage of (c) only if R1's KPIs justify a public version, with no work on (b) planned now. Start with **R0 only** (§5), which needs no app code. Schedule R1 when Nick chooses the "Next" work after P2-5 (§12), not before P2-1's D10 passes: in-flight work finishes first (Qz §2).
+**Decision (Nick, 2026-12-06, Q-1):** (a), as the first stage of (c) only if R1's KPIs justify a public version, with no work on (b) planned. Qz recommended this. Start with **R0 only** (§5), which needs no app code. Schedule R1 when Nick chooses the "Next" work after P2-5 (§12), not before P2-1's D10 passes: in-flight work finishes first (Qz §2).
 
 ## 5. Scope and release slicing
 
 | Release | Contents | Ships as | Exit |
 | :-- | :-- | :-- | :-- |
-| **R0 Feed spike** (in scope now) | This PRD; the catalogue as data (`tools/aerie-feeds.json`); validators `tools/validate-aerie-feeds.ps1` (mini PC) and `tools/validate-aerie-feeds.mjs` (CI or Linux) with unit tests on saved samples; Nick runs the PowerShell validator once and pastes the table; the agent records pass or fail per feed in §6 and saves the bodies (`-SaveDir`) as test fixtures. Jules spike questions: does `$http.send` expose or stop redirects (T-80); do server-derived rows reach the mirror as Weather's do; how big are the CivicPlus calendar and agenda feeds | Docs and tools; no deploy, no app surface (Track S) | Every R1 feed is PASS or FAIL with evidence; Q-1 and Q-2 answered |
+| **R0 Feed spike** (in scope now) | This PRD; the catalogue as data (`tools/aerie-feeds.json`); validators `tools/validate-aerie-feeds.ps1` (mini PC) and `tools/validate-aerie-feeds.mjs` (CI or Linux) with unit tests on saved samples; Nick runs the PowerShell validator once and pastes the table; the agent records pass or fail per feed in §6 and saves the bodies (`-SaveDir`) as test fixtures. Jules spike questions: does `$http.send` expose or stop redirects (T-80); do server-derived rows reach the mirror as Weather's do; how big are the CivicPlus calendar and agenda feeds | Docs and tools, plus the **Q-8 digest redirect fix (Track S, T-55)**: one server deploy, no app surface | **Nick's validator run on the mini PC, pasted into chat**, after which the agent updates §6 (every R1 feed PASS, CHECK or FAIL with evidence). Q-1 and Q-2 are answered (2026-12-06) |
 | **R1 Town, News, Meetings (read-only)** | **S1 server:** `lib/feed-core.js` shared by the digest and The Aerie (conditional GET, per-source interval and window, backoff, DTD refusal, size and item caps, dedupe, retention); `aerie_items`, `aerie_feeds`, `aerie_settings`; Aerie starter sources (R1 rows of §6); town alert push (Q-4); `aerie/alert` Today glance while an alert is active. **S2 subapp** `aerie` 0.1.0: Town, News and Meetings lists, item sheet with link-out, sources and health, settings (sections, hidden sources, push choice), offline reading | Server deploy plus subapp publish (ADR-009); no APK | AE-01..AE-18 green; D10 rows on the Pixel; K1..K8 measured for 7 days |
 | **R2 Events and follow** | Events section (Town calendar, library events), meeting dates parsed (CivicPlus calendar fields as R0 shows them); **follow a board** (Select Board, Finance Committee, School Committee …) to put its meetings on Today as FYI agenda items; saved and read state; owner-added feeds (after T-80 is closed); Jobs and Bids; schools and police news if their feeds pass | Server, subapp, possibly an APK for the `launcher.open` long-link fix if not shipped earlier | AE-20..AE-24 |
-| **Later** | Shop & Eat and a business directory (Q-6); public web app (Q-1 b/c); on-phone matching of meeting text to Milford-context contacts (T-87, Nick and Priya); AI summaries only through M6's server route (Q-7); TV layout | — | Each needs its own decision |
+| **Later** | Shop & Eat and a business directory (Q-6: deferred, not in R1 or R2); public web app (Q-1 (c), only on R1 evidence); on-phone matching of meeting text to Milford-context contacts (T-87, Nick and Priya); AI summaries only through M6's server route (Q-7); TV layout | — | Each needs its own decision |
 
 **Out of scope:** AI chat or summaries (Nick); scraping pages that have no feed; storing full article text or images; posting, commenting or any write to outside sites; device location; accounts on outside services; a second backend.
 
@@ -131,7 +131,7 @@ Origin: **Nick** = supplied by Nick on 2026-12-06; **ADR-014** = the digest star
 | 19 | `library-agendas` | Milford Town Library, Agenda Center | `https://www.milfordtownlibrary.org/RSSFeed.aspx?ModID=65&CID=All-0` | RSS (CivicPlus) | Meetings | Monthly · 120 min | R1 | **agent-proposed, unverified** (pattern from Nick's hub page #5) | pending (curl 000, proxy 403) | As #14 |
 | 20 | `library-events` | Milford Town Library events calendar (Assabet Interactive) | `https://milfordtownlibrary.assabetinteractive.com/calendar/` | HTML page (looks for a feed) | Events | Weekly · 120 min | R2 | **agent-proposed, unverified** (from Scout `resources.ts`) | pending (curl 000, proxy 403) | Link out. If no feed is advertised, it stays out (no scraping) |
 | 21 | `mfp-all` | Milford Free Press, all posts | `https://www.milfordfreepress.com/feed/` | RSS (WordPress) | News | Daily | Fallback only | **agent-proposed, unverified** | pending (curl 000, proxy 403) | As #6; used only if the category feeds fail |
-| 22 | `gnews-mdn` | Google News `site:milforddailynews.com` | `https://news.google.com/rss/search?q=site:milforddailynews.com&hl=en-US&gl=US&ceid=US:en` | RSS (aggregator) | News | Daily · 60 min, 07–22 | R1 if #10 fails (Q-5) | **agent-proposed, unverified** | pending (curl 000, proxy 403) | As #9 |
+| 22 | `gnews-mdn` | Google News `site:milforddailynews.com` | `https://news.google.com/rss/search?q=site:milforddailynews.com&hl=en-US&gl=US&ceid=US:en` | RSS (aggregator) | News | Daily · 60 min, 07–22 | R1 (Q-5: both Google News queries, ranked below native feeds) | **agent-proposed, unverified** | pending (curl 000, proxy 403) | As #9 |
 | 23 | `schools` | Milford Public Schools | `https://www.milfordpublicschools.com/` | HTML page (looks for a feed) | Schools | Weekly · 120 min | R2 | **agent-proposed, unverified** (from Scout) | pending (curl 000, proxy 403) | Public notices; link out; out if no feed |
 | 24 | `police` | Milford Police Department, News | `https://www.milfordpolice.org/news` | HTML page (looks for a feed) | Town alerts | Weekly · 60 min | R2 | **agent-proposed, unverified** (from Scout) | pending (curl 000, proxy 403) | Link out; never pushes (only #2 pushes) |
 | 25 | `patch` | Patch, Milford MA | `https://patch.com/massachusetts/milford-ma` | HTML page (looks for a feed) | News | Daily | R2 | **agent-proposed, unverified** (from Scout) | pending (curl 000, proxy 403) | Copyrighted; headline and link only |
@@ -197,7 +197,7 @@ Caps: 200 live items per source and 3,000 in all; the oldest go first. Removal i
 
 ### 7.8 Alerts to ntfy
 
-A new Alert Center item (first seen, published within the last 6 h) is pushed once with `notify-core` `pushToOwner`: app prefix "The Aerie", title "Town alert", body = the alert title (≤ 80 characters, nothing more on the lock screen), click `superapp://aerie/item/<id>`. Channel per **Q-4** (recommended `nudges`). In quiet hours (default 22:00–07:00, `aerie_settings`) the push is held until they end, then sent as one push ("2 town alerts"). At most 3 alert pushes a day. An item id is never pushed twice. Only the Town Alert Center host may push; no other source can trigger a notification (T-84). The nudge budget (ADR-015 #4) applies unless Nick amends ADR-015.
+A new Alert Center item (first seen, published within the last 6 h) is pushed once with `notify-core` `pushToOwner`: app prefix "The Aerie", title "Town alert", body = the alert title (≤ 80 characters, nothing more on the lock screen), click `superapp://aerie/item/<id>`. Channel: **`nudges`** (Q-4, decided). In quiet hours (default 22:00–07:00, `aerie_settings`) the push is held until they end, then sent as one push ("2 town alerts"). At most 3 alert pushes a day. An item id is never pushed twice. Only the Town Alert Center host may push; no other source can trigger a notification (T-84). The nudge budget (ADR-015 #4) applies; no ADR-015 amendment is needed (Q-4). Revisit after 30 days of real alerts.
 
 ### 7.9 Calendar items, Today and the agenda
 
@@ -250,7 +250,7 @@ One row per source with `use` containing `aerie`: `name`, `section`, `trust`, `s
 
 ### 8.4 `aerie_settings` (new; synced, owner writes through ops)
 
-`sections` (json: on or off per section), `hidden_sources` (json array of ids, ≤ 50), `alert_push` (select `off`, `nudge`, `alert`; default `nudge` if Q-4 is answered as recommended), `quiet_start`, `quiet_end` (`HH:MM`, default 22:00 and 07:00), `followed_bodies` (json array ≤ 20, R2), `town` (text, `Milford, MA`). R2 adds `aerie_state` (saved and read flags per item).
+`sections` (json: on or off per section), `hidden_sources` (json array of ids, ≤ 50), `alert_push` (select `off`, `nudge`; default `nudge`, Q-4. An `alert` value would need an ADR-015 amendment and is not offered), `quiet_start`, `quiet_end` (`HH:MM`, default 22:00 and 07:00), `followed_bodies` (json array ≤ 20, R2), `town` (text, `Milford, MA`). R2 adds `aerie_state` (saved and read flags per item).
 
 ### 8.5 Glances and agenda
 
@@ -294,14 +294,14 @@ Public feed items (titles, short excerpts, links, dates) from the catalogue sour
 | AE-12 | Item sheet and link-out | The sheet shows title, source, date, excerpt and "Open at <host>"; tapping calls `launcher.open` with the stored `https` link; Google News items say "Open via Google News"; links over 128 characters use the long-link path on shells that support it and "Share link" on others | E2E (launcher spy); unit link-length branch |
 | AE-13 | Offline | With the server unreachable, The Aerie opens from the mirror within K6, shows "Offline · updated …", and every list and sheet is readable | E2E offline; **D10** airplane mode |
 | AE-14 | Empty and failing states | An empty section shows "Nothing new in Town this week"; a failing source shows in Sources with its status word | E2E |
-| AE-15 | Settings | Hide a section or source; choose the alert push (Off, Quiet nudge, Urgent alert if Q-4 allows it); stored in `aerie_settings` through ops; kept after a restart | E2E (reload); integration (ops write) |
+| AE-15 | Settings | Hide a section or source; choose the alert push (Off or Quiet nudge; Q-4 offers no Urgent alert); stored in `aerie_settings` through ops; kept after a restart | E2E (reload); integration (ops write) |
 | AE-16 | Input model | Focus order per Appendix B; arrow keys move through it; Back closes the sheet and then the app; visible focus everywhere; axe-clean | E2E keyboard and axe |
 | AE-17 | Compatibility | The manifest passes the validator; `sdk` `>=1.5 <2.0`; only existing methods (`data.*`, `launcher.open`, `nav.share`, `app.*`, `sys.capabilities`); deep links `/item/:id` and `/section/:name` | Unit manifest test (like `tools/uat-manifest.test.mjs`); Step 0 |
 | AE-18 | Today alert glance | While an alert ≤ 24 h old is active, Today shows the `aerie` glance; tapping it opens the item; it is gone after 24 h | Unit glance; E2E `today.spec.ts` |
 
 ### 9.4 R2 (outline; criteria finalised in the R2 revision)
 
-AE-20 follow a board → FYI agenda items on Today and removal on unfollow; AE-21 Events section with dates from the calendar feeds; AE-22 owner-added feeds with the T-80 controls (redirects re-checked hop by hop, private addresses refused after DNS resolution); AE-23 saved and read state; AE-24 Jobs, Bids and school feeds.
+AE-20 follow a board (opt-in per board, default none, Q-9) → FYI agenda items on Today and removal on unfollow; AE-21 Events section with dates from the calendar feeds; AE-22 owner-added feeds with the T-80 controls (redirects re-checked hop by hop, private addresses refused after DNS resolution; blocked until PocketBase's `$http.send` can stop redirects, see T-80 and §14 R-4); AE-23 saved and read state; AE-24 Jobs, Bids and school feeds.
 
 ## 10. Lo-fi wireframe
 
@@ -313,7 +313,7 @@ The Aerie (Town)                  Item sheet                       Sources and s
 │ ┌───────────────────────┐ │     │ ban from 10 pm            │    │ [x] Town [x] News [x] Mtg │
 │ │ TOWN ALERT            │ │     │ Town of Milford · Alert   │    │ Town alerts push          │
 │ │ Snow emergency parking│ │     │ Today 2:14 pm             │    │ ( ) Off (o) Quiet nudge   │
-│ │ ban from 10 pm      › │ │     │ No parking on any street  │    │ ( ) Urgent alert          │
+│ │ ban from 10 pm      › │ │     │ No parking on any street  │    │                           │
 │ └───────────────────────┘ │     │ from 10 pm until …        │    │ Sources                   │
 │ Today                     │     │ [Open at milfordma.gov]   │    │ Town News Flash  working  │
 │  Water main flushing   ›  │     │ Also in: Google News      │    │ Milford Daily News failing│
@@ -328,13 +328,13 @@ The Aerie (Town)                  Item sheet                       Sources and s
 
 DOM order is the focus order; every control is a native button, checkbox or radio with a visible `--color-focus` ring; no hover-only UI; no auto-rotation. Opening a view moves focus to its heading; Back (button, Android Back through `app.handleBack`) closes the topmost surface and returns focus to the control that opened it (SA-U4). Full contract: Appendix B.
 
-## 12. Milestone fit (proposal; the approved plan is unchanged)
+## 12. Milestone fit (decided Q-3; the approved plan is unchanged)
 
 Phase 2 is approved through P2-5 ([Phase 2 Plan](../sprints/phase-2/Phase_2_Plan.md) §2); the "Next" slot is Nick's choice after P2-5 (Q-3 of that plan). The Aerie does not enter P2-1..P2-5.
 
-- **R0 now**, as Track S (docs and tools only, no app surface, no deploy). It needs ten minutes of Nick's time on the mini PC and doesn't touch any sprint's scope.
-- **R1** joins the candidates for "Next" (M6 integrations, Stride, Week lanes and transitions E-1, Weather UV and air quality E-2, the Later list). Prerequisites: P2-1 D10 PASS (the P2-2 "no publish" mitigation still applies to new subapps), Q-1 and Q-2 answered, ADR-023 accepted, threat rows T-78..T-86 accepted.
-- **Option (d)** (two town feeds in the digest) is the only part that could land sooner, as a Track S change in any sprint, if Nick wants town notices on Today before R1.
+- **R0 now** (Q-3), as Track S: docs and tools, plus the Q-8 digest redirect fix (one server deploy, no app surface). It needs ten minutes of Nick's time on the mini PC and doesn't touch any sprint's scope. **R0's exit is Nick's validator run on the mini PC, pasted into chat**; the agent then records it in §6.
+- **R1** is decided at the **P2-5 close** (Q-3) among the candidates for "Next" (M6 integrations, Stride, Week lanes and transitions E-1, Weather UV and air quality E-2, the Later list). Prerequisites: P2-1 D10 PASS (the P2-2 "no publish" mitigation still applies to new subapps), ADR-023 accepted, threat rows T-78..T-86 accepted. Q-1 and Q-2 were answered on 2026-12-06.
+- **Option (d)** (two town feeds in the digest) was not chosen; town notices reach Today with R1's alert glance.
 
 ## 13. Non-functional requirements
 
@@ -354,9 +354,9 @@ Phase 2 is approved through P2-5 ([Phase 2 Plan](../sprints/phase-2/Phase_2_Plan
 | :-- | :-- | :-- | :-- | :-- | :-- |
 | R-1 | Risk | Gannett (`mdn`) blocks or meters its feed | Qz | Google News `site:` query (#22) as the fallback; decided from Nick's R0 run | Open |
 | R-2 | Risk | CivicPlus module ids differ from the pattern (#14, #16, #17) or the Town changes platform | Jules | `rss.aspx` index (#15) confirms the ids in R0; a failing source is visible in Sources | Open |
-| R-3 | Risk | Google News changes its link format or terms; noise from other Milfords | Qz | Never resolve its links; native-first dedupe; K4; Q-5 lets Nick drop it | Open |
-| R-4 | Risk | Redirect-based SSRF: a feed's redirect steers the mini PC at the LAN or tailnet (also live today in the digest, F-4) | Mara, Jules | R1 uses only catalogue hosts; R0 spike on `$http.send` redirect control; owner-added feeds wait for T-80's controls; a Track S fix to the digest is proposed (Q-8) | Open |
-| R-5 | Risk | Alert fatigue, or a false town alert pushed at night | Qz | Only the Alert Center pushes; once per item; 3 a day; quiet-hours hold; `nudges` by default (Q-4) | Open |
+| R-3 | Risk | Google News changes its link format or terms; noise from other Milfords | Qz | Never resolve its links; native-first dedupe; K4; Q-5 (decided: both queries, labelled "via Google News") lets Nick drop #9 later | Open |
+| R-4 | Risk | Redirect-based SSRF: a feed's redirect steers the mini PC at the LAN or tailnet (also live today in the digest, F-4) | Mara, Jules | R1 uses only catalogue hosts; owner-added feeds wait for T-80's controls; Q-8 decided: Track S fix to the digest with R0 (T-55) | Open |
+| R-5 | Risk | Alert fatigue, or a false town alert pushed at night | Qz | Only the Alert Center pushes; once per item; 3 a day; quiet-hours hold; `nudges` (Q-4, decided) | Open |
 | R-6 | Risk | Mirror growth on the phone | Jules | 200 per source, 3,000 in all, retention purge | Open |
 | R-7 | Risk | Today gets crowded | Anansi | R1 adds one alert glance only while an alert is active; meetings on Today are opt-in per board (R2) | Open |
 | A-1 | Assumption | CivicPlus, WordPress and YouTube feeds are public, need no account and allow polling at these intervals | Qz | Checked by Nick's R0 run (status, 304 support, newest dates) | Open |
@@ -367,22 +367,24 @@ Phase 2 is approved through P2-5 ([Phase 2 Plan](../sprints/phase-2/Phase_2_Plan
 | I-3 | Issue | `launcher.open` caps `target` at 128 characters (F-7); many article links, and all Google News links, are longer | Jules | Contract change (raise the cap to 2048 for `https:` targets, an API minor version) with the next APK; until then the "Share link" fallback (§7.10) | Open |
 | I-4 | Issue | Milford TV and Local Raydio channel ids are unknown (F-5) | Nick | The validator resolves them from the channel pages | Open |
 | D-1 | Dependency | P2-1 D10 PASS before any new subapp is published (P2-2 mitigation) | Nick, Russ | R1 cannot publish earlier | Open |
-| D-2 | Dependency | ADR-023 (Aerie ingestion, amends ADR-014; number provisional, Arthur assigns) | Arthur | Drafted when Q-1 is answered | Open |
-| D-3 | Dependency | ADR-015 amendment only if Q-4 picks the `alerts` channel or a budget exemption | Arthur | — | Open |
+| D-2 | Dependency | ADR-023 (Aerie ingestion, amends ADR-014; number provisional, Arthur assigns) | Arthur | Not needed for R0 (docs, tools and a fix inside ADR-014's existing rules). Drafted at R1 planning, before R1 S1 | Open (R1) |
+| D-3 | Dependency | ADR-015 amendment only if Q-4 picks the `alerts` channel or a budget exemption | Arthur | Q-4 decided `nudges`: no amendment | Closed |
 
-## 15. Open questions for Nick
+## 15. Questions for Nick (decided 2026-12-06)
 
-| # | Question | Options (including defer) | Qz recommendation | Cost of a yes |
-| :-- | :-- | :-- | :-- | :-- |
-| Q-1 | Which platform for The Aerie? | (a) Supra subapp with server RSS ingestion; (b) standalone public web app like Scout; (c) both, staged; (d) digest only (two town feeds in Today's headlines); (e) defer or don't build | **(a)**, keeping (c) open only if R1's KPIs justify a public version. Start with R0 now | R1 ≈ one sprint (server slice plus subapp slice), one server deploy, no APK, $0 a month, threat rows T-78..T-86, ADR-023. It takes one "Next" slot after P2-5 |
-| Q-2 | What is it called? | "The Aerie" (launcher label "Aerie", id `aerie`); "Milford Aerie"; "Milford Scout"; a plain name such as "Town"; decide later | **"The Aerie"**, launcher label "Aerie", id `aerie`, with "Milford, MA" as its subtitle. That keeps the hawk's nest (the Milford Hawks) without tying the code to one town, and retires "Scout" with the AI approach | None now. A later rename changes the manifest name only; the id stays |
-| Q-3 | When does it fit? | R0 now and R1 as a candidate for "Next" after P2-5; R1 now (displacing P2-3..P2-5); defer everything | **R0 now; decide R1 at the P2-5 close** with the other "Next" candidates | R0: ten minutes of Nick's time on the mini PC and about half a day of agent work |
-| Q-4 | How should town alerts notify? | Off; `nudges` (held in quiet hours, counts toward the nudge budget); `alerts` (interrupts quiet hours, needs a per-app grant and an ADR-015 amendment); defer pushes to R2 | **`nudges` with the quiet-hours hold**; revisit after 30 days of real alerts | One push path in `notify-core`; with `alerts`, an ADR-015 amendment and a consent grant |
-| Q-5 | Use Google News? | Both queries (#9 and #22); only `site:` queries for outlets with no native feed; none | **Both in R1**, ranked below native feeds, deduped and labelled "via Google News"; drop #9 if K4 or the noise from other Milfords is poor | Google sees clicks on Google-only items (T-82 residual); personal use only |
-| Q-6 | Shop & Eat and businesses? | Later, as a curated list (link-out, no ratings, no scraping); drop; later from a public data source | **Defer.** Not in R1 or R2. Scout's restaurant list can seed it later; its ratings and opening hours are unsourced and dropped | Ongoing curation by Nick when built |
-| Q-7 | AI chat or summaries? | Out of scope; Later only through M6's server-held Claude route (never a key in a client project); never | **Out of scope now.** Record "Later, through M6 only" | None now |
-| Q-8 | Close the redirect gap in the existing digest (F-4, live today)? | Track S fix now (re-check each redirect hop and refuse private addresses, or turn redirects off if `$http.send` allows); with R1 S1; accept the residual | **With the R0 spike, as Track S** if `$http.send` supports it; otherwise with R1 S1 | Small server change and a deploy; T-55 amended |
-| Q-9 | Put followed boards' meetings on Today? | Opt-in per board as FYI agenda items (R2); never; all meetings | **Opt-in per board, R2**, default none | One server projection; Today unchanged |
+Nick approved every Qz recommendation on 2026-12-06. The last column records the decision.
+
+| # | Question | Options (including defer) | Qz recommendation | Cost of a yes | Decision (Nick, 2026-12-06) |
+| :-- | :-- | :-- | :-- | :-- | :-- |
+| Q-1 | Which platform for The Aerie? | (a) Supra subapp with server RSS ingestion; (b) standalone public web app like Scout; (c) both, staged; (d) digest only (two town feeds in Today's headlines); (e) defer or don't build | **(a)**, keeping (c) open only if R1's KPIs justify a public version. Start with R0 now | R1 ≈ one sprint (server slice plus subapp slice), one server deploy, no APK, $0 a month, threat rows T-78..T-86, ADR-023. It takes one "Next" slot after P2-5 | **(a)** Supra subapp with server RSS ingestion |
+| Q-2 | What is it called? | "The Aerie" (launcher label "Aerie", id `aerie`); "Milford Aerie"; "Milford Scout"; a plain name such as "Town"; decide later | **"The Aerie"**, launcher label "Aerie", id `aerie`, with "Milford, MA" as its subtitle. That keeps the hawk's nest (the Milford Hawks) without tying the code to one town, and retires "Scout" with the AI approach | None now. A later rename changes the manifest name only; the id stays | **"The Aerie"**, launcher label "Aerie", id `aerie` |
+| Q-3 | When does it fit? | R0 now and R1 as a candidate for "Next" after P2-5; R1 now (displacing P2-3..P2-5); defer everything | **R0 now; decide R1 at the P2-5 close** with the other "Next" candidates | R0: ten minutes of Nick's time on the mini PC and about half a day of agent work | **R0 now; decide R1 at the P2-5 close** |
+| Q-4 | How should town alerts notify? | Off; `nudges` (held in quiet hours, counts toward the nudge budget); `alerts` (interrupts quiet hours, needs a per-app grant and an ADR-015 amendment); defer pushes to R2 | **`nudges` with the quiet-hours hold**; revisit after 30 days of real alerts | One push path in `notify-core`; with `alerts`, an ADR-015 amendment and a consent grant | **`nudges`** with the quiet-hours hold |
+| Q-5 | Use Google News? | Both queries (#9 and #22); only `site:` queries for outlets with no native feed; none | **Both in R1**, ranked below native feeds, deduped and labelled "via Google News"; drop #9 if K4 or the noise from other Milfords is poor | Google sees clicks on Google-only items (T-82 residual); personal use only | **Both** Google News queries (#9, #22), ranked below native feeds, labelled "via Google News" |
+| Q-6 | Shop & Eat and businesses? | Later, as a curated list (link-out, no ratings, no scraping); drop; later from a public data source | **Defer.** Not in R1 or R2. Scout's restaurant list can seed it later; its ratings and opening hours are unsourced and dropped | Ongoing curation by Nick when built | **Deferred** (not in R1 or R2) |
+| Q-7 | AI chat or summaries? | Out of scope; Later only through M6's server-held Claude route (never a key in a client project); never | **Out of scope now.** Record "Later, through M6 only" | None now | **Out of scope**; later only through M6 |
+| Q-8 | Close the redirect gap in the existing digest (F-4, live today)? | Track S fix now (re-check each redirect hop and refuse private addresses, or turn redirects off if `$http.send` allows); with R1 S1; accept the residual | **With the R0 spike, as Track S** if `$http.send` supports it; otherwise with R1 S1 | Small server change and a deploy; T-55 amended | **Fix now as Track S with R0** (T-55) |
+| Q-9 | Put followed boards' meetings on Today? | Opt-in per board as FYI agenda items (R2); never; all meetings | **Opt-in per board, R2**, default none | One server projection; Today unchanged | **Opt-in per board, R2**, default none |
 
 ## 16. R0 run: what Nick does
 
@@ -399,9 +401,9 @@ It writes `aerie-feeds-report.md` in the current folder, prints the table, and c
 
 | Persona | Output | Status |
 | :-- | :-- | :-- |
-| Qz | This PRD (D02) | Draft by the agent as Qz; waits for Nick (§15) |
+| Qz | This PRD (D02) | Draft by the agent as Qz; **approved by Nick 2026-12-06** (§15) |
 | Anansi | Minimal D03 (Appendix B) | Draft by the agent as Anansi; Jane's token audit not done |
-| Mara | Threat rows T-78..T-87 (Appendix C) | Draft by the agent as Mara; not yet added to `THREAT_MODEL.md` (added at `2.5` if Q-1 is answered (a)); independent review not done |
+| Mara | Threat rows T-78..T-87 (Appendix C) | Draft by the agent as Mara; not yet added to `THREAT_MODEL.md`: Q-1 is (a), so they go in at R1's `2.5`; T-55 amended now for the Q-8 fix; independent review not done |
 | Russ | Test mapping (§9) | Draft by the agent as Russ; D09 written at R1 planning |
 | Jules | R0 tooling (validators, catalogue data, unit tests) | Built by the agent as Jules; Node tests run locally (see the change log); the PowerShell script was **not run** (no PowerShell in the build environment) |
 | Janus | Log entry | [Phase 2 Janus log](../sprints/phase-2/janus-log.md) |
@@ -419,7 +421,7 @@ Home (section tabs plus list), Item sheet, Sources and settings. The subapp sets
 | :-- | :-- | :-- |
 | Home | 1. Section buttons **Town**, **News**, **Meetings** (one row, `aria-pressed` on the active one) → 2. Active alert banner (one button, only when an alert is active) → 3. Items in list order, each a single button (title, then source and time as its text) → 4. **Sources and settings** | Left and Right move along the section row; Up and Down move through the single column in DOM order; Enter or OK activates; Back with nothing open closes the app (shell, SA-U4) |
 | Item sheet | Heading (`tabindex="-1"`, focused on open) → **Open at <host>** (or **Share link**) → **Also in** links (R2) → **Back** | Back closes the sheet and returns focus to the item that opened it |
-| Sources and settings | Heading → section checkboxes (Town, News, Meetings) → alert push radios (Off, Quiet nudge, Urgent alert; the last is disabled with a reason unless Q-4 allows it) → per source: a row with name and status as text, and a **Hide** checkbox → **Done** | Back or Done returns to Home with focus on **Sources and settings**; choices save on change (toast "Saved.") |
+| Sources and settings | Heading → section checkboxes (Town, News, Meetings) → alert push radios (Off, Quiet nudge; Q-4 decided `nudges`, so there is no Urgent alert option) → per source: a row with name and status as text, and a **Hide** checkbox → **Done** | Back or Done returns to Home with focus on **Sources and settings**; choices save on change (toast "Saved.") |
 
 Targets are at least 48 px tall; focus uses the `--color-focus` ring and is never hidden; there are no hover-only states and no auto-advancing content.
 
@@ -440,7 +442,7 @@ From `apps/shell/src/styles/tokens.css` (token set v1.0.0): `--color-bg`, `--col
 
 ## Appendix C. Proposed threat rows (Doc ID D04 rows), drafted by the agent as Mara
 
-Numbers continue `THREAT_MODEL.md` (last row T-77). Rows go into `THREAT_MODEL.md` at `2.5_THREAT_MODEL` once Q-1 is answered (a). Every High row needs its control and test before the slice that introduces the surface.
+Numbers continue `THREAT_MODEL.md` (last row T-77). Q-1 was answered (a) on 2026-12-06, so the rows go into `THREAT_MODEL.md` at R1's `2.5_THREAT_MODEL`. Every High row needs its control and test before the slice that introduces the surface.
 
 | ID | Category | Threat | Likelihood | Impact | Severity | Control (HB-ID) | Verifying test |
 | :-- | :-- | :-- | :-- | :-- | :-- | :-- | :-- |
@@ -464,10 +466,11 @@ Numbers continue `THREAT_MODEL.md` (last row T-77). Rows go into `THREAT_MODEL.m
 | Lo-Fi Wireframe | §10 | ☑ |
 | Input Model notes (focus order for the Profile's primary input model) | §11; Appendix B.2 | ☑ |
 | NFRs | §13 | ☑ |
-| Scope confirmation recorded in the header | Header | ☑ (Nick's brief, 2026-12-06; R0 only; R1+ waits for §15) |
+| Scope confirmation recorded in the header | Header | ☑ (Nick's brief, 2026-12-06; §15 approved 2026-12-06; R0 only; R1 decided at the P2-5 close) |
 
 ## Change log
 
 | Version | Date | Change |
 | :-- | :-- | :-- |
+| 0.2 | 2026-12-06 | **Approved** by Nick: every §15 recommendation accepted (Q-1 (a), Q-2 "The Aerie"/`aerie`, Q-3 R0 now and R1 decided at the P2-5 close, Q-4 `nudges`, Q-5 both Google News queries, Q-6 deferred, Q-7 out of scope, Q-8 Track S fix with R0, Q-9 opt-in in R2). Body made consistent: §1.2, §3, §4, §5 (R0 exit is Nick's validator run pasted into chat), §7.8 and §8.4 (`nudges` only), §9 AE-15, §12, §14 (D-2 ADR-023 at R1 planning, D-3 closed), §15 decision column, Appendices A to C, wireframe |
 | 0.1 | 2026-12-06 | First draft (Proposal) from Nick's brief: platform options, scope and slicing, the 26-row feed catalogue (all `pending`: build-environment curl attempts returned 000, proxy `CONNECT` 403), ingestion design, data contract, AE criteria with Russ's mapping, minimal D03, threat rows T-78..T-87, RAID, milestone fit, questions Q-1..Q-9. R0 tools added: `tools/aerie-feeds.json`, `tools/validate-aerie-feeds.ps1`, `tools/validate-aerie-feeds.mjs` with `tools/validate-aerie-feeds.test.mjs` (10 tests passing locally; no CI run yet, CORE-01) |
