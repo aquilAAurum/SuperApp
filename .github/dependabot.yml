@@ -8,6 +8,13 @@ updates:
     groups:
       capacitor:
         patterns: ['@capacitor/*']
+    ignore:
+      # TS 6 fails svelte-check until the Svelte tooling supports it (see PR #63).
+      - dependency-name: typescript
+        versions: ['>= 6.0.0']
+      # @capacitor/cli@9 requires Node >= 24; the repo is on Node 22 (see PR #61).
+      - dependency-name: '@capacitor/*'
+        versions: ['>= 9.0.0']
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: weekly }
