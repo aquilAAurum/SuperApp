@@ -36,8 +36,6 @@ const writes = (server: MockServer) => ({
 
 test.describe('Links between apps (SA-2026-005 S1)', () => {
   test.beforeEach(async ({ page, server }) => {
-    // Pinned like today/quickadd/resolve: after 21:00 with no timed items the Today timeline renders empty (hidden).
-    await page.clock.setFixedTime(new Date(2026, 10, 28, 10, 2));
     seed(server);
     await signIn(page);
   });
@@ -91,6 +89,9 @@ test.describe('Links between apps (SA-2026-005 S1)', () => {
   });
 
   test('superapp://shell/ opens Today; superapp://weather (undeclared root) opens Weather', async ({ page }) => {
+    // Pinned only here (a frozen Date.now() would trip the 2 s T-70 loop guard in other tests). After 21:00
+    // with no timed items the Today timeline renders empty (hidden), so the hour must not depend on the runner.
+    await page.clock.setFixedTime(new Date(2026, 10, 28, 10, 2));
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
     await androidLink(page, 'superapp://shell/');
     await expect(page.getByTestId('timeline')).toBeVisible();
