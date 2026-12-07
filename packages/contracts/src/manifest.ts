@@ -94,6 +94,22 @@ export function sdkSatisfies(sdkVersion: string, range: string): boolean {
   return semver.valid(sdkVersion) !== null && semver.satisfies(sdkVersion, range, { includePrerelease: false });
 }
 
+export type SdkCompatibility = 'ok' | 'too-new' | 'too-old' | 'invalid';
+
+/**
+ * Why (or whether) a manifest `sdk` range fits this shell's SDK version.
+ * 'too-new': the shell is below the range (the app needs a newer Supra); 'too-old': the shell is above it
+ * (the app targets an older Supra); 'invalid': a malformed version or range. A well-formed range with a gap
+ * that excludes the shell version (neither below nor above) is reported as 'too-old'.
+ */
+export function sdkCompatibility(sdkVersion: string, range: string): SdkCompatibility {
+  if (semver.valid(sdkVersion) === null || semver.validRange(range) === null) return 'invalid';
+  const opts = { includePrerelease: false };
+  if (semver.satisfies(sdkVersion, range, opts)) return 'ok';
+  if (semver.ltr(sdkVersion, range, opts)) return 'too-new';
+  return 'too-old';
+}
+
 /** All scopes a manifest may ever hold: required + optional + bus scopes derived from events. */
 export function declaredScopes(manifest: Manifest): Set<string> {
   const scopes = new Set([...manifest.scopes.required, ...manifest.scopes.optional]);

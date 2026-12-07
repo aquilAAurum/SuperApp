@@ -15,7 +15,7 @@ import { unzipSync } from 'fflate';
 
 import type { KvBackend, KvWrite } from '../sync/kv.ts';
 import type { Logger } from '../core/logger.ts';
-import { API_VERSION, compareVersions, isVersion, sdkSatisfies, validateManifest, type Manifest } from '@superapp/contracts';
+import { API_VERSION, compareVersions, isVersion, sdkCompatibility, validateManifest, type Manifest } from '@superapp/contracts';
 
 export interface SubappRecord {
   id: string;
@@ -122,7 +122,12 @@ export async function verifyBundle(rec: SubappRecord, zip: Uint8Array): Promise<
   // A bundle built for a newer SDK can use manifest features this shell can't read: say that, not
   // "invalid manifest" (2026-12-06: Contacts 0.7.0 on a pre-1.6 shell).
   const sdk = (json as { sdk?: unknown } | null)?.sdk;
-  if (typeof sdk === 'string' && !sdkSatisfies(`${API_VERSION}.0`, sdk)) throw new Error(`needs a newer Supra (the app wants SDK ${sdk}, this Supra has ${API_VERSION}); install the latest Supra APK`);
+  if (typeof sdk === 'string') {
+    // 'invalid' falls through to validateManifest, which reports "sdk must be a semver range".
+    const compat = sdkCompatibility(`${API_VERSION}.0`, sdk);
+    if (compat === 'too-new') throw new Error(`needs a newer Supra (the app wants SDK ${sdk}, this Supra has ${API_VERSION}); install the latest Supra APK`);
+    if (compat === 'too-old') throw new Error(`app targets an older Supra (the app wants SDK ${sdk}, this Supra has ${API_VERSION})`);
+  }
   const v = validateManifest(json);
   if (!v.ok) throw new Error(`invalid manifest: ${v.errors.slice(0, 3).join('; ')}`);
   if (v.manifest.id !== rec.appId || v.manifest.version !== rec.version) throw new Error(`bundle is ${v.manifest.id}@${v.manifest.version}, record says ${rec.appId}@${rec.version}`);

@@ -9,6 +9,7 @@ import {
   parseRequest,
   parseDeepLinkPattern,
   parseTopic,
+  sdkCompatibility,
   sdkSatisfies,
   validateManifest,
   type MethodName,
@@ -77,6 +78,15 @@ describe('manifest', () => {
     expect(sdkSatisfies('1.0.0', '>=1.0 <2.0')).toBe(true);
     expect(sdkSatisfies('2.0.0', '>=1.0 <2.0')).toBe(false);
     expect(sdkSatisfies('nope', '>=1.0')).toBe(false);
+  });
+
+  it('classifies sdk range compatibility', () => {
+    expect(sdkCompatibility('1.6.0', '>=1.0 <2.0')).toBe('ok');
+    expect(sdkCompatibility('1.6.0', '>=9.0 <10.0')).toBe('too-new');
+    expect(sdkCompatibility('1.6.0', '>=0.1 <1.0')).toBe('too-old');
+    expect(sdkCompatibility('1.6.0', '<1.0 || >=2.0')).toBe('too-old'); // gap
+    expect(sdkCompatibility('1.6.0', 'bad')).toBe('invalid');
+    expect(sdkCompatibility('nope', '>=1.0')).toBe('invalid');
   });
 });
 
