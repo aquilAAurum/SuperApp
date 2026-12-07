@@ -36,6 +36,8 @@ const writes = (server: MockServer) => ({
 
 test.describe('Links between apps (SA-2026-005 S1)', () => {
   test.beforeEach(async ({ page, server }) => {
+    // Pinned like today/quickadd/resolve: after 21:00 with no timed items the Today timeline renders empty (hidden).
+    await page.clock.setFixedTime(new Date(2026, 10, 28, 10, 2));
     seed(server);
     await signIn(page);
   });
