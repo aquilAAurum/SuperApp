@@ -16,10 +16,10 @@ test.describe('News digest (Refresh R2 S3)', () => {
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
     const d = page.getByTestId('settings-digest');
     await d.getByTestId('digest-starters').click();
-    await expect(d.getByTestId('digest-sources').getByRole('listitem')).toHaveCount(4);
+    await expect(d.getByTestId('digest-sources').getByRole('listitem')).toHaveCount(5);
     await expect(d.getByTestId('digest-sources')).toContainText('Not checked yet');
     await d.getByTestId('digest-refresh').click();
-    await expect(page.getByText('Checked 4 sources: 3 working.')).toBeVisible();
+    await expect(page.getByText('Checked 5 sources: 4 working.')).toBeVisible();
     await expect(d.getByTestId('digest-sources').getByRole('listitem').first()).toContainText('Failing');
     await expect(d.getByTestId('digest-sources').getByRole('listitem').first()).toContainText('HTTP 403');
     await expect(d.getByTestId('digest-sources').getByRole('listitem').nth(2)).toContainText('YouTube · Working · 10 items');
