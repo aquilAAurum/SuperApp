@@ -58,3 +58,48 @@ describe('1766500000_aerie.js', () => {
     expect(block('aerie_items')).toContain('pattern: "^$|^https://"'); // https links only
   });
 });
+
+// SA-2026-016, ADR-024: Recipe Book data, the durable bus and the read-only core_recipes (RB-6, RB-8, T-100..T-102).
+describe('1766700000_recipes_and_bus.js', () => {
+  const src = readFileSync(join(dir, '1766700000_recipes_and_bus.js'), 'utf8');
+  const block = (name: string) => {
+    const start = src.indexOf(`"${name}",`);
+    expect(start, name).toBeGreaterThan(-1);
+    return src.slice(start, src.indexOf('app.save(', start) > start ? src.indexOf('app.save(', start) : undefined);
+  };
+  const fieldNames = (b: string) => [...b.matchAll(/\{\s*name:\s*"([^"]+)",\s*type:/g)].map((m) => m[1]);
+
+  it('creates every collection of ADR-024 as an owner-only synced collection with null write rules', () => {
+    for (const name of ['core_events', 'core_dietary_profile', 'recipes_recipes', 'recipes_events', 'recipes_event_items', 'recipes_event_guests', 'core_recipes']) {
+      expect(src, name).toContain(`"${name}",`);
+    }
+    expect(src).toContain('const OWNER = "@request.auth.id != \'\' && owner = @request.auth.id"');
+    expect(src).toContain('listRule: OWNER');
+    expect(src).toContain('viewRule: OWNER');
+    expect(src).toMatch(/createRule: null,\s*updateRule: null,\s*deleteRule: null/);
+    expect(src).not.toMatch(/createRule: OWNER|updateRule: OWNER|deleteRule: OWNER/);
+    for (const marker of ['version', 'deleted', 'owner', 'origin_device', 'updated']) expect(src).toContain(`name: "${marker}"`);
+  });
+
+  it('gives core_events the bus fields, a 16 KB payload cap and a transfer-id unique index', () => {
+    const b = block('core_events');
+    expect(fieldNames(b)).toEqual(expect.arrayContaining(['topic', 'source_app', 'target_app', 'transfer_id', 'payload_json', 'acked_at', 'created_at', 'expires_at']));
+    expect(b).toContain('maxSize: 16384');
+    expect(b).toContain('CREATE UNIQUE INDEX idx_core_events_owner_transfer ON core_events (owner, source_app, topic, transfer_id)');
+  });
+
+  it('carries the shared dietary profile, recipe, event and projected core_recipes fields', () => {
+    expect(fieldNames(block('core_dietary_profile'))).toEqual(expect.arrayContaining(['avoid_ids', 'updated_by']));
+    expect(fieldNames(block('recipes_recipes'))).toEqual(expect.arrayContaining(['title', 'yield_servings', 'ingredients', 'steps', 'nutrition', 'fodmap', 'allergen_ids', 'flare_safe', 'source_kind', 'source_url', 'favorite']));
+    expect(fieldNames(block('recipes_events'))).toEqual(expect.arrayContaining(['title', 'date', 'headcount', 'status']));
+    expect(fieldNames(block('recipes_event_items'))).toEqual(expect.arrayContaining(['event_id', 'status', 'recipe_id', 'title', 'servings']));
+    expect(fieldNames(block('recipes_event_guests'))).toEqual(expect.arrayContaining(['event_id', 'name', 'avoid_ids']));
+    expect(fieldNames(block('core_recipes'))).toEqual(expect.arrayContaining(['recipe_id', 'title', 'yield_servings', 'ingredients', 'nutrition', 'fodmap', 'allergen_ids', 'flare_safe', 'tags', 'favorite', 'source_url']));
+    expect(block('core_recipes')).toContain('pattern: "^$|^https://"'); // https links only
+  });
+
+  it('is refused by ops as server-derived (T-102)', () => {
+    const ops = readFileSync(join(__dirname, '../../pb_hooks/lib/ops.js'), 'utf8');
+    expect(ops).toMatch(/SERVER_DERIVED = \[[^\]]*"core_recipes"/);
+  });
+});

@@ -131,6 +131,8 @@ importers:
         specifier: ^7.7.1
         version: 7.8.0
 
+  packages/nutrition: {}
+
   packages/sdk:
     dependencies:
       '@superapp/contracts':
@@ -175,6 +177,9 @@ importers:
 
   subapps/eatwell:
     dependencies:
+      '@superapp/nutrition':
+        specifier: workspace:*
+        version: link:../../packages/nutrition
       '@superapp/sdk':
         specifier: workspace:*
         version: link:../../packages/sdk
