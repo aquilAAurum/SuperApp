@@ -212,6 +212,8 @@
 
   async function signOut() {
     await shell.signOut();
+    lastDigest = null;
+    lastPush = null;
     showToast('Signed out.');
     onSignedOut();
   }
