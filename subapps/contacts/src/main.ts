@@ -101,6 +101,14 @@ import {
   type Raw,
   type CardSection,
   type ReachOut,
+  interestsRoster,
+  interestConnections,
+  normalizeInterest,
+  enrichmentAchievements,
+  nextTrailSuggestion,
+  parseLinkedInShare,
+  matchLinkedInShare,
+  planOrgMentionAssociation,
 } from './model.ts';
 import viewerCss from './viewer/graph-viewer.css?raw';
 import './viewer/graph-viewer.js';
@@ -127,14 +135,35 @@ const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as 
 
 // ------------------------------------------------------------------ state
 type CardMode = 'edit' | 'log' | 'departments' | 'contexts' | 'phone';
-type View = { name: 'today' } | { name: 'people' } | { name: 'settings' } | { name: 'new'; prefill: NewContactPrefill } | { name: 'card'; id: string; mode?: CardMode } | { name: 'link'; from: string | null; back: 'graph' | 'app' };
+type SharedProfile = Extract<ReturnType<typeof parseLinkedInShare>, { ok: true }>;
+type View = { name: 'today' } | { name: 'people' } | { name: 'settings' } | { name: 'share'; parsed: SharedProfile; match: string | null } | { name: 'new'; prefill: NewContactPrefill } | { name: 'card'; id: string; mode?: CardMode } | { name: 'link'; from: string | null; back: 'graph' | 'app' };
 /** Touch kind to preselect in the log form (set after launching a call, message or email). */
 let logKind: string | null = null;
 let model: Model | null = null;
 let view: View = { name: 'today' };
 const history: View[] = [];
 let query = '';
-let kindFilter: 'person' | 'organization' | 'other' | 'all' = 'person';
+type Segment = 'person' | 'organization' | 'projects' | 'interests' | 'other';
+let kindFilter: Segment = 'person';
+/** C21-6: "Enrichment milestones" (opt-in, on by default). In memory, with best-effort storage (a sandboxed srcdoc frame may refuse it). */
+const MILESTONES_KEY = 'contacts.milestones';
+let milestonesOn = ((): boolean => {
+  try {
+    return localStorage.getItem(MILESTONES_KEY) !== 'false';
+  } catch {
+    return true;
+  }
+})();
+function setMilestones(on: boolean): void {
+  milestonesOn = on;
+  try {
+    localStorage.setItem(MILESTONES_KEY, String(on));
+  } catch {
+    /* in-memory only */
+  }
+}
+/** The "Follow the trail" hop shown once after a link, prior organization or interest was added. */
+let trailFor: string | null = null;
 /** People › Select (0.7.0): entity ids picked for a bulk cadence change; null when not selecting. */
 let selecting: Set<string> | null = null;
 let cadenceFilter = 'any';
@@ -175,6 +204,7 @@ function say(text: string): void {
 function go(next: View, push = true): void {
   if (push && !(view.name === next.name && view.name !== 'card')) history.push(view);
   if (!(next.name === 'card' && view.name === 'card' && next.id === view.id)) graphReturn = null;
+  if (!(next.name === 'card' && next.id === trailFor)) trailFor = null;
   view = next;
   render(true);
 }
@@ -385,6 +415,7 @@ function renderToday(m: Model): Node[] {
         }),
       ),
     );
+  out.push(...milestonesCard(m));
   return out;
 }
 
@@ -441,13 +472,452 @@ async function bulkCadence(m: Model, ids: string[], days: number, btn: HTMLButto
   return !failed;
 }
 
+// ------------------------------------------------------------------ Rolodex A–Z rail (C21-5)
+let railCleanup: (() => void) | null = null;
+function releaseRail(): void {
+  railCleanup?.();
+  railCleanup = null;
+}
+
+/**
+ * Sticky right-edge index rail. Tap or slide a finger down it: the page follows at once (instant, so
+ * `prefers-reduced-motion` needs no special case) and a preview pill names the letter. Lifting the
+ * finger leaves the list where it is. Plain scrolling moves the highlighted letter (IntersectionObserver).
+ * Each letter is also a real button, so the keyboard works without the pointer code.
+ */
+function mountRail(rail: HTMLElement, order: string[]): void {
+  releaseRail();
+  const headingOf = (l: string) => document.getElementById(`letter-${l}`);
+  const pill = h('div', { class: 'c-rail-pill', 'aria-hidden': 'true', hidden: true, 'data-testid': 'rail-pill' });
+  let current = '';
+  const paint = (l: string) => {
+    if (l === current) return;
+    current = l;
+    for (const b of buttons) b.setAttribute('aria-current', String(b.dataset.letter === l));
+  };
+  const jump = (l: string, focus: boolean) => {
+    const t = headingOf(l);
+    if (!t) return;
+    t.scrollIntoView({ block: 'start' });
+    paint(l);
+    if (focus) t.focus({ preventScroll: true });
+  };
+  const buttons = order.map((l) =>
+    h('button', { type: 'button', class: 'c-rail-btn', 'data-letter': l, 'aria-label': `Jump to ${l === '#' ? 'other' : l}`, 'aria-current': 'false', onclick: (ev: Event) => { if ((ev as MouseEvent).detail === 0) jump(l, true); } }, l),
+  );
+  rail.replaceChildren(...buttons, pill);
+
+  const letterAt = (y: number): string => {
+    const r = rail.getBoundingClientRect();
+    const i = Math.floor(((y - r.top) / Math.max(1, r.height)) * order.length);
+    return order[Math.min(order.length - 1, Math.max(0, i))]!;
+  };
+  let scrubbing = false;
+  let shown = '';
+  const scrub = (y: number) => {
+    const l = letterAt(y);
+    if (l === shown) return;
+    shown = l;
+    pill.textContent = l === '#' ? '#' : l;
+    pill.hidden = false;
+    jump(l, false);
+  };
+  const end = (ev: PointerEvent) => {
+    if (!scrubbing) return;
+    scrubbing = false;
+    pill.hidden = true;
+    try {
+      rail.releasePointerCapture(ev.pointerId);
+    } catch {
+      /* capture already gone */
+    }
+    if (shown) headingOf(shown)?.focus({ preventScroll: true }); // lift = stay put: no scroll, just keyboard position
+    shown = '';
+  };
+  rail.onpointerdown = (ev: PointerEvent) => {
+    if (ev.pointerType === 'mouse' && ev.button !== 0) return;
+    ev.preventDefault();
+    scrubbing = true;
+    shown = '';
+    try {
+      rail.setPointerCapture(ev.pointerId);
+    } catch {
+      /* synthetic pointers cannot be captured */
+    }
+    scrub(ev.clientY);
+  };
+  rail.onpointermove = (ev: PointerEvent) => {
+    if (scrubbing) scrub(ev.clientY);
+  };
+  rail.onpointerup = end;
+  rail.onpointercancel = end;
+
+  let io: IntersectionObserver | null = null;
+  const sync = () => {
+    if (scrubbing) return;
+    let cur = order[0]!;
+    for (const l of order) {
+      const t = headingOf(l);
+      if (t && t.getBoundingClientRect().top <= 150) cur = l;
+      else break;
+    }
+    paint(cur);
+  };
+  const raf = requestAnimationFrame(() => {
+    if (!rail.isConnected || typeof IntersectionObserver === 'undefined') return;
+    io = new IntersectionObserver(sync, { rootMargin: '-140px 0px 0px 0px', threshold: [0, 1] });
+    for (const l of order) {
+      const t = headingOf(l);
+      if (t) io.observe(t);
+    }
+    sync();
+  });
+  railCleanup = () => {
+    cancelAnimationFrame(raf);
+    io?.disconnect();
+  };
+}
+
+// ------------------------------------------------------------------ Interests section (C21-4)
+/** Roster of each interest plus "Interesting / Potential Connections". */
+function interestsView(m: Model, q: string): Node[] {
+  const needle = normalizeInterest(q);
+  const roster = interestsRoster(m).filter((r) => !needle || r.interest.includes(needle));
+  const out: Node[] = [h('h3', { text: 'Roster' })];
+  if (!roster.length) {
+    out.push(h('p', { class: 'c-empty', 'data-testid': 'interests-empty', text: needle ? `No interest matches “${q.trim()}”.` : 'No interests yet. Add some on a person’s card.' }));
+    return out;
+  }
+  out.push(
+    h('ul', { class: 'c-list', 'data-testid': 'interest-roster' },
+      ...roster.map((r) =>
+        h('li', null,
+          h('details', { class: 'c-more', 'data-interest': r.interest },
+            h('summary', { text: `${r.interest} · ${r.people.length}` }),
+            h('ul', { class: 'c-list' }, ...r.people.map((e) => cardButton(e, subtitle(m, e)))))))),
+  );
+  out.push(h('h3', { text: 'Interesting / Potential Connections' }));
+  const seen = new Set<string>();
+  const pairs: { a: Entity; b: Entity; reason: string; interest: string }[] = [];
+  for (const r of roster) {
+    if (r.people.length < 2) continue;
+    for (const c of interestConnections(m, r.interest, 5)) {
+      const key = [c.a.id, c.b.id].sort().join('|');
+      if (seen.has(key)) continue;
+      seen.add(key);
+      pairs.push({ ...c, interest: r.interest });
+    }
+  }
+  if (!pairs.length) {
+    out.push(h('p', { class: 'c-empty', 'data-testid': 'connections-empty', text: 'No potential connections yet. They appear when two people who share an interest are not linked.' }));
+    return out;
+  }
+  out.push(
+    h('ul', { class: 'c-list', 'data-testid': 'interest-connections' },
+      ...pairs.slice(0, 20).map((c) =>
+        h('li', null,
+          h('div', { class: 'c-pair-card', 'data-testid': 'connection' },
+            h('strong', { text: `${c.a.title} ↔ ${c.b.title}` }),
+            h('span', { class: 'c-row-sub', text: c.reason }),
+            h('div', { class: 'c-actions' },
+              h('button', { type: 'button', 'aria-label': `Open card: ${c.a.title}`, onclick: () => go({ name: 'card', id: c.a.id }) }, 'Open card'),
+              h('button', { type: 'button', 'aria-label': `Open card: ${c.b.title}`, onclick: () => go({ name: 'card', id: c.b.id }) }, 'Open card'),
+              h('button', { type: 'button', class: 'c-primary', 'aria-label': `Log intro: ${c.a.title} and ${c.b.title}`, onclick: (ev: Event) => void logIntro(c.a, c.b, c.interest, ev.currentTarget as HTMLButtonElement) }, 'Log intro')))))),
+  );
+  return out;
+}
+
+/** An introduction between two people: one timeline entry on each and a `knows` link, so the pair leaves the list. Undo reverses it. */
+async function logIntro(a: Entity, b: Entity, interest: string, btn: HTMLButtonElement): Promise<void> {
+  btn.disabled = true;
+  const made: MergeWrite[] = [];
+  try {
+    const today = localToday();
+    const summary = `Intro: ${a.title} and ${b.title} (both into ${interest})`.slice(0, 5000);
+    for (const e of [a, b]) {
+      const rec = (await sa.data.create<Record<string, unknown>>(COLLECTIONS.interactions, { entity: e.id, occurred_on: today, kind: 'Intro', summary, source: 'contacts-app' })).record;
+      applyLocal({ interaction: rec });
+      made.push({ op: 'delete', collection: COLLECTIONS.interactions, id: String(rec.id) });
+    }
+    const edge = (await sa.data.create<Record<string, unknown>>(COLLECTIONS.edges, { source: a.id, target: b.id, relation: 'knows', origin: 'body', field: 'supra-app' })).record;
+    applyLocal({ newEdge: edge });
+    made.push({ op: 'delete', collection: COLLECTIONS.edges, id: String(edge.id) });
+    trailFor = a.id;
+    toast(`Intro logged for ${a.title} and ${b.title}.`, 'ok', { label: 'Undo', run: () => void runWrites(made.slice().reverse()).then(() => render(false)).catch(() => toast("Couldn't undo.", 'error')) });
+    render(false);
+  } catch (err) {
+    btn.disabled = false;
+    toast(`Couldn't log the intro (${err instanceof BridgeError ? err.code : 'UNKNOWN'}).`, 'error');
+  }
+}
+
+// ------------------------------------------------------------------ prior organizations, interests, trail (C21-2, C21-4, C21-6)
+const idList = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
+
+/** Save `prior_orgs` and keep the person's `worked_at` links in step. Undo restores both. */
+async function changePriorOrgs(id: string, next: string[], change: { add?: string; remove?: string }): Promise<void> {
+  const live = model;
+  const p = live?.personByEntity.get(id);
+  if (!live || !p) return;
+  const was = idList(p.prior_orgs);
+  const undo: MergeWrite[] = [{ op: 'update', collection: COLLECTIONS.people, id: p.id, data: { prior_orgs: was } }];
+  try {
+    await sa.data.update(COLLECTIONS.people, p.id, { prior_orgs: next });
+    applyLocal({ person: { id: p.id, patch: { prior_orgs: next } } });
+    const edges = (live.out.get(id) ?? []).filter((x) => x.relation === 'worked_at');
+    if (change.add && !edges.some((x) => x.target === change.add)) {
+      const rec = (await sa.data.create<Record<string, unknown>>(COLLECTIONS.edges, { source: id, target: change.add, relation: 'worked_at', origin: 'body', field: 'supra-app' })).record;
+      applyLocal({ newEdge: rec });
+      undo.unshift({ op: 'delete', collection: COLLECTIONS.edges, id: String(rec.id) });
+    }
+    const gone = change.remove ? edges.find((x) => x.target === change.remove && x.field === 'supra-app') : undefined;
+    if (gone) {
+      await runWrites([{ op: 'delete', collection: COLLECTIONS.edges, id: gone.id }]);
+      undo.unshift({ op: 'create', collection: COLLECTIONS.edges, id: gone.id, data: recData(gone) });
+    }
+    if (change.add) trailFor = id;
+    toast(change.add ? 'Prior organization added.' : 'Prior organization removed.', 'ok', { label: 'Undo', run: () => void runWrites(undo).then(() => render(false)).catch(() => toast("Couldn't undo.", 'error')) });
+    render(false);
+    document.querySelector<HTMLElement>('[data-testid="prior-org-input"]')?.focus();
+  } catch (err) {
+    toast(`Couldn't save (${err instanceof BridgeError ? err.code : 'UNKNOWN'}). Try again.`, 'error');
+  }
+}
+
+async function changeInterests(id: string, next: string[], added: boolean): Promise<void> {
+  const p = model?.personByEntity.get(id);
+  if (!p) return;
+  const was = idList(p.interests);
+  try {
+    await sa.data.update(COLLECTIONS.people, p.id, { interests: next });
+    applyLocal({ person: { id: p.id, patch: { interests: next } } });
+    if (added) trailFor = id;
+    toast(added ? 'Interest added.' : 'Interest removed.', 'ok', { label: 'Undo', run: () => void runWrites([{ op: 'update', collection: COLLECTIONS.people, id: p.id, data: { interests: was } }]).then(() => render(false)).catch(() => toast("Couldn't undo.", 'error')) });
+    render(false);
+    document.querySelector<HTMLElement>('[data-testid="interest-input"]')?.focus();
+  } catch (err) {
+    toast(`Couldn't save (${err instanceof BridgeError ? err.code : 'UNKNOWN'}). Try again.`, 'error');
+  }
+}
+
+/** A chip row (each chip removable) plus an input with autocomplete and an Add button. */
+function chipEditor(opts: { label: string; testid: string; items: { key: string; text: string }[]; listId: string; placeholder: string; removeLabel: (t: string) => string; onAdd: (typed: string) => boolean | Promise<boolean>; onRemove: (key: string) => void }): HTMLElement {
+  const chips = h('div', { class: 'c-ichips', role: 'group', 'aria-label': opts.label, 'data-testid': `${opts.testid}-chips` },
+    ...opts.items.map((it) => h('span', { class: 'c-ichip', 'data-key': it.key }, it.text, h('button', { type: 'button', 'aria-label': opts.removeLabel(it.text), onclick: () => opts.onRemove(it.key) }, '×'))));
+  const input = h('input', { class: 'c-dc', 'aria-label': `Add: ${opts.label}`, maxLength: 200, autocomplete: 'off', placeholder: opts.placeholder, list: opts.listId, 'data-testid': `${opts.testid}-input` });
+  const add = async () => {
+    const t = input.value.trim();
+    if (!t) return;
+    if (await opts.onAdd(t)) input.value = '';
+  };
+  input.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') {
+      ev.preventDefault();
+      void add();
+    }
+  });
+  return h('div', { class: 'c-sf c-sf-wide', 'data-testid': opts.testid },
+    h('span', { class: 'c-sf-pre', text: opts.label }),
+    chips,
+    h('div', { class: 'c-phone-search' }, input, h('button', { type: 'button', 'data-testid': `${opts.testid}-add`, 'aria-label': `Add to ${opts.label}`, onclick: () => void add() }, 'Add')));
+}
+
+/** Editable prior organizations: right under Current organization on a Person card (C21-2). */
+function priorOrgsPicker(m: Model, id: string): HTMLElement {
+  const p = m.personByEntity.get(id)!;
+  const cur = idList(p.prior_orgs).filter((o) => m.entities.get(o)?.kind === 'organization');
+  return chipEditor({
+    label: 'Prior organizations',
+    testid: 'prior-org',
+    items: cur.map((o) => ({ key: o, text: m.entities.get(o)!.title })),
+    listId: 'doc-org-list',
+    placeholder: 'Add a former organization',
+    removeLabel: (t) => `Remove ${t} from prior organizations`,
+    onAdd: async (typed) => {
+      const live = model ?? m;
+      const want = typed.toLowerCase();
+      const org = [...live.entities.values()].find((x) => x.kind === 'organization' && !x.is_ghost && x.title.trim().toLowerCase() === want);
+      const now = idList(live.personByEntity.get(id)?.prior_orgs);
+      if (!org) {
+        toast('Pick an organization that is already in Contacts. Add new ones with “+ Add” on People.', 'error');
+        return false;
+      }
+      if (now.includes(org.id)) {
+        toast(`${org.title} is already a prior organization.`, 'error');
+        return false;
+      }
+      await changePriorOrgs(id, [...now, org.id], { add: org.id });
+      return true;
+    },
+    onRemove: (key) => void changePriorOrgs(id, idList(model?.personByEntity.get(id)?.prior_orgs).filter((o) => o !== key), { remove: key }),
+  });
+}
+
+/** Interest chips with autocomplete from every interest already in use. */
+function interestsEditor(m: Model, id: string): HTMLElement {
+  const p = m.personByEntity.get(id)!;
+  const cur = [...new Set(idList(p.interests).map(normalizeInterest).filter(Boolean))];
+  const known = interestsRoster(m).map((r) => r.interest);
+  return h('div', { class: 'c-sf c-sf-wide' },
+    h('datalist', { id: 'interest-list' }, ...known.slice(0, 500).map((t) => h('option', { value: t }))),
+    chipEditor({
+      label: 'Interests',
+      testid: 'interest',
+      items: cur.map((t) => ({ key: t, text: t })),
+      listId: 'interest-list',
+      placeholder: 'e.g. trail running',
+      removeLabel: (t) => `Remove interest ${t}`,
+      onAdd: async (typed) => {
+        const t = normalizeInterest(typed);
+        if (!t) return false;
+        const now = [...new Set(idList(model?.personByEntity.get(id)?.interests).map(normalizeInterest).filter(Boolean))];
+        if (now.includes(t)) {
+          toast(`${t} is already listed.`, 'error');
+          return false;
+        }
+        await changeInterests(id, [...now, t], true);
+        return true;
+      },
+      onRemove: (key) => void changeInterests(id, idList(model?.personByEntity.get(id)?.interests).map(normalizeInterest).filter((t) => t && t !== key), false),
+    }));
+}
+
+/** "Follow the trail": one calm next hop, shown only while Enrichment milestones is on. */
+function trailNotice(m: Model, id: string): HTMLElement | null {
+  if (!milestonesOn || trailFor !== id) return null;
+  const s = nextTrailSuggestion(m, id);
+  if (!s) return null;
+  const act = () => {
+    const focus = (sel: string) => document.querySelector<HTMLElement>(sel)?.focus();
+    if (/add 1 interest/.test(s)) focus('[data-testid="interest-input"]');
+    else if (/prior organization/.test(s)) focus('[data-testid="prior-org-input"]');
+    else if (/current organization/.test(s)) focus('.c-strip input[aria-label="Organization"]');
+    else go({ name: 'link', from: id, back: 'app' });
+  };
+  return h('div', { class: 'c-trail', 'data-testid': 'trail' }, h('span', { text: s }), h('button', { type: 'button', 'data-testid': 'trail-follow', onclick: act }, 'Follow the trail'));
+}
+
+/** Calm progress card for Today and Settings (null when the setting is off). */
+function milestonesCard(m: Model): Node[] {
+  if (!milestonesOn) return [];
+  const list = enrichmentAchievements(m);
+  return [
+    h('h3', { text: 'Milestones' }),
+    h('div', { class: 'c-ms', 'data-testid': 'milestones' },
+      h('ul', null, ...list.map((a) => h('li', { 'data-key': a.key, title: a.hint },
+        h('span', { text: a.label }),
+        h('span', { class: a.done ? 'c-done' : 'c-ms-n', text: a.done ? 'Done' : `${a.count} / ${a.target}` }))))),
+  ];
+}
+
+// ------------------------------------------------------------------ LinkedIn share-in (C21-7, T-95b)
+let pendingShare: string | null = null;
+
+/** Shared text arrives from Android's share sheet: validate it, then open the confirmation or the creation card. */
+function openShare(text: string): boolean {
+  const parsed = parseLinkedInShare(text);
+  if (!parsed.ok) {
+    toast(`${parsed.reason}. Share a linkedin.com/in/… or /company/… link to add it.`, 'error');
+    return false;
+  }
+  const match = model ? matchLinkedInShare(model, parsed)?.entityId ?? null : null;
+  history.length = 0;
+  history.push({ name: 'today' });
+  view = { name: 'share', parsed, match };
+  render(true);
+  return true;
+}
+function drainShare(): void {
+  if (!pendingShare || loadState.phase !== 'ready' || graph) return;
+  const t = pendingShare;
+  pendingShare = null;
+  openShare(t);
+}
+
+function linkedInPoint(entityId: string, url: string): Record<string, unknown> {
+  return { entity: entityId, channel: 'linkedin', value: url, value_norm: url, is_primary: false, is_valid: true, source: 'contacts-app' };
+}
+
+function renderShare(m: Model, parsed: SharedProfile, matchId: string | null): Node[] {
+  const isPerson = parsed.kind === 'person';
+  const existing = matchId ? m.entities.get(matchId) : undefined;
+  const cancel = h('button', { type: 'button', onclick: () => back() }, 'Cancel');
+  const urlLine = h('p', { class: 'c-sub', 'data-testid': 'share-url', text: parsed.url });
+  if (existing) {
+    const has = (m.points.get(existing.id) ?? []).some((c) => c.channel === 'linkedin' && parseLinkedInShare(c.value_norm || c.value).ok && (parseLinkedInShare(c.value_norm || c.value) as SharedProfile).slug.toLowerCase() === parsed.slug.toLowerCase());
+    const form = h('form', { class: 'c-form', 'data-testid': 'share-form', 'aria-label': `Add LinkedIn to ${existing.title}` },
+      h('p', { class: 'c-label', text: has ? `${existing.title} already has this LinkedIn.` : `Add this LinkedIn to ${existing.title}?` }), urlLine,
+      h('div', { class: 'c-actions' }, has ? null : h('button', { type: 'submit', class: 'c-primary' }, 'Add LinkedIn'), h('button', { type: 'button', onclick: () => go({ name: 'card', id: existing.id }, false) }, 'Open card'), cancel));
+    form.addEventListener('submit', (ev) => {
+      ev.preventDefault();
+      void write(form, async () => {
+        applyLocal({ newPoint: (await sa.data.create<Record<string, unknown>>(COLLECTIONS.points, linkedInPoint(existing.id, parsed.url))).record });
+      }, 'LinkedIn added.').then((ok) => {
+        if (!ok) return;
+        go({ name: 'card', id: existing.id }, false);
+        trailFor = existing.id;
+        render(false);
+      });
+    });
+    return [h('button', { type: 'button', class: 'c-back', onclick: () => back() }, '← Back'), heading(`Add LinkedIn to ${existing.title}`), form];
+  }
+  // Unmatched: a pre-filled creation card; org / prior org / interest are optional extras.
+  const name = h('input', { name: 'name', maxLength: 200, autocomplete: 'off', value: parsed.inferredName });
+  const org = isPerson ? h('input', { name: 'org', maxLength: 200, autocomplete: 'off', list: 'share-org-list', placeholder: 'Optional' }) : null;
+  const prior = isPerson ? h('input', { name: 'prior', maxLength: 200, autocomplete: 'off', list: 'share-org-list', placeholder: 'Optional' }) : null;
+  const interest = isPerson ? h('input', { name: 'interest', maxLength: 60, autocomplete: 'off', placeholder: 'Optional' }) : null;
+  const orgList = h('datalist', { id: 'share-org-list' }, ...[...m.entities.values()].filter((x) => x.kind === 'organization' && !x.is_ghost).map((x) => x.title).sort((a, b) => a.localeCompare(b)).slice(0, 3000).map((t) => h('option', { value: t })));
+  const form = h('form', { class: 'c-form', 'data-testid': 'share-new-form', 'aria-label': isPerson ? 'New contact from LinkedIn' : 'New organization from LinkedIn' },
+    field('s-name', 'Name', name), urlLine,
+    org ? field('s-org', 'Current organization (optional)', org) : null,
+    prior ? field('s-prior', 'Prior organization (optional)', prior) : null,
+    interest ? field('s-interest', 'Interest (optional)', interest) : null,
+    orgList,
+    h('div', { class: 'c-actions' }, h('button', { type: 'submit', class: 'c-primary' }, 'Save'), cancel));
+  form.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    const title = name.value.trim().replace(/\s+/g, ' ').slice(0, 200);
+    if (!title) return toast('Enter a name.', 'error');
+    const live = model ?? m;
+    const find = (v: string) => {
+      const k = v.trim().toLowerCase();
+      return k ? [...live.entities.values()].find((x) => x.kind === 'organization' && !x.is_ghost && x.title.trim().toLowerCase() === k) : undefined;
+    };
+    const curOrg = org ? find(org.value) : undefined;
+    const priorOrg = prior ? find(prior.value) : undefined;
+    const tag = interest ? normalizeInterest(interest.value) : '';
+    let entityId = '';
+    void write(form, async () => {
+      const ent = (await sa.data.create<Record<string, unknown>>(COLLECTIONS.entities, { kind: parsed.kind, kind_source: 'default', title, title_key: title.toLowerCase() })).record;
+      entityId = String(ent.id);
+      applyLocal({ newEntity: ent });
+      if (isPerson) {
+        const person = (await sa.data.create<Record<string, unknown>>(COLLECTIONS.people, { entity: entityId, display_name: title, ...(curOrg ? { current_org: curOrg.id } : {}), ...(priorOrg ? { prior_orgs: [priorOrg.id] } : {}), ...(tag ? { interests: [tag] } : {}) })).record;
+        applyLocal({ newPerson: person });
+        if (priorOrg) applyLocal({ newEdge: (await sa.data.create<Record<string, unknown>>(COLLECTIONS.edges, { source: entityId, target: priorOrg.id, relation: 'worked_at', origin: 'body', field: 'supra-app' })).record });
+      } else {
+        applyLocal({ newOrg: (await sa.data.create<Record<string, unknown>>(COLLECTIONS.organizations, { entity: entityId, name: title })).record });
+      }
+      applyLocal({ newPoint: (await sa.data.create<Record<string, unknown>>(COLLECTIONS.points, linkedInPoint(entityId, parsed.url))).record });
+    }, isPerson ? 'Contact added.' : 'Organization added.').then((ok) => {
+      if (!ok) return;
+      go({ name: 'card', id: entityId }, false);
+      trailFor = entityId;
+      render(false);
+    });
+  });
+  queueMicrotask(() => name.focus());
+  return [h('button', { type: 'button', class: 'c-back', onclick: () => back() }, '← Back'), heading(isPerson ? 'New Contact from LinkedIn' : 'New Organization from LinkedIn'), form];
+}
+
 function renderPeople(m: Model, focusSearch: boolean): Node[] {
-  const KINDS: Record<typeof kindFilter, string[] | undefined> = { person: ['person'], organization: ['organization'], other: ['role', 'project', 'event', 'group', 'note'], all: undefined };
+  const KINDS: Record<Segment, string[] | undefined> = { person: ['person'], organization: ['organization'], projects: ['project', 'event'], interests: [], other: ['role', 'group', 'note'] };
   const kinds = KINDS[kindFilter];
+  releaseRail();
   const input = h('input', { id: 'search', type: 'search', value: query, placeholder: 'Name, org, title, email…', autocomplete: 'off', 'aria-describedby': 'result-count' });
   const results = h('div', { 'data-testid': 'search-results' });
   const count = h('p', { id: 'result-count', class: 'c-summary', 'aria-live': 'polite' });
-  const letters = h('nav', { class: 'c-letters', 'aria-label': 'Jump to letter', 'data-testid': 'letters' });
+  const letters = h('nav', { class: 'c-rail', 'aria-label': 'Jump to letter', 'data-testid': 'letters' });
   const letterOf = (t: string) => {
     const c = t.normalize('NFKD').replace(/[̀-ͯ]/g, '').charAt(0).toUpperCase();
     return /[A-Z]/.test(c) ? c : '#';
@@ -461,12 +931,31 @@ function renderPeople(m: Model, focusSearch: boolean): Node[] {
       return;
     }
     const t0 = performance.now();
-    // No cap: browsing shows everyone (with an A–Z bar); a search shows every match, best first.
+    if (kindFilter === 'interests' && !selecting) {
+      shownIds = [];
+      results.replaceChildren(...interestsView(m, query));
+      letters.replaceChildren();
+      letters.hidden = true;
+      count.textContent = '';
+      return;
+    }
+    // No cap: browsing shows everyone (with an A–Z rail); a search shows every match, best first.
     const hits = search(m, query, { kinds: selecting ? ['person'] : kinds, limit: Number.MAX_SAFE_INTEGER }).filter((x) => inLens(m, x.entity, lens) && (!selecting || cadenceFilter === 'any' || cadenceKey(m, x.entity.id) === cadenceFilter));
     shownIds = hits.map((x) => x.entity.id);
     const row = (x: (typeof hits)[number]) => (selecting ? selectRow(m, x.entity, x.subtitle, paintBar) : x.entity.kind === 'person' ? personRow(m, x.entity, x.subtitle) : cardButton(x.entity, x.subtitle));
     if (query.trim()) {
       results.replaceChildren(h('ul', { class: 'c-list' }, ...hits.map(row)));
+      letters.replaceChildren();
+      letters.hidden = true;
+    } else if (kindFilter === 'projects' && !selecting) {
+      // C21-3: Projects & Events, grouped cleanly into Projects and Events.
+      const sections: [string, string][] = [['project', 'Projects'], ['event', 'Events']];
+      results.replaceChildren(
+        ...sections.flatMap(([k, label]) => {
+          const part = hits.filter((x) => x.entity.kind === k);
+          return part.length ? [h('h3', { class: 'c-group-h', text: `${label} (${part.length})`, 'data-testid': `group-${k}` }), h('ul', { class: 'c-list' }, ...part.map(row))] : [];
+        }),
+      );
       letters.replaceChildren();
       letters.hidden = true;
     } else {
@@ -482,15 +971,7 @@ function renderPeople(m: Model, focusSearch: boolean): Node[] {
           h('ul', { class: 'c-list' }, ...groups.get(l)!.map(row)),
         ]),
       );
-      letters.replaceChildren(
-        ...order.map((l) =>
-          h('button', { type: 'button', class: 'c-letter-btn', 'aria-label': `Jump to ${l === '#' ? 'other' : l}`, onclick: () => {
-            const target = document.getElementById(`letter-${l}`);
-            target?.scrollIntoView({ block: 'start' });
-            target?.focus({ preventScroll: true });
-          } }, l),
-        ),
-      );
+      mountRail(letters, order);
       letters.hidden = order.length < 2;
     }
     count.textContent = hits.length ? `${hits.length} ${hits.length === 1 ? 'result' : 'results'}` : query ? `No one matches “${query}”.` : 'Nothing here yet.';
@@ -499,6 +980,7 @@ function renderPeople(m: Model, focusSearch: boolean): Node[] {
   input.addEventListener('input', () => {
     query = input.value;
     fill();
+    syncRailPadding();
   });
   let shownIds: string[] = [];
   const bar = h('div', { class: 'c-bulk', 'data-testid': 'bulk-bar', role: 'region', 'aria-label': 'Change cadence' });
@@ -516,13 +998,14 @@ function renderPeople(m: Model, focusSearch: boolean): Node[] {
       chips,
     );
   };
-  const n = (k: typeof kindFilter) => {
+  const n = (k: Segment) => {
+    if (k === 'interests') return interestsRoster(m).length;
     const ks = KINDS[k];
     let c = 0;
     for (const e of m.entities.values()) if (!ks || ks.includes(e.kind)) c++;
     return c;
   };
-  const seg = (k: typeof kindFilter, label: string) =>
+  const seg = (k: Segment, label: string) =>
     h('button', { type: 'button', class: 'c-seg-btn', 'aria-pressed': String(kindFilter === k), onclick: () => ((kindFilter = k), render(false)) }, h('span', { text: label }), h('span', { class: 'c-seg-n', text: String(n(k)) }));
   fill();
   if (focusSearch) queueMicrotask(() => input.focus());
@@ -538,10 +1021,10 @@ function renderPeople(m: Model, focusSearch: boolean): Node[] {
             h('select', { id: 'cad-filter', class: 'c-inline-select', 'data-testid': 'cadence-filter', onchange: (ev: Event) => { cadenceFilter = (ev.target as HTMLSelectElement).value; fill(); paintBar(); } },
               ...CADENCE_FILTERS.map(([v, l]) => h('option', { value: v, text: l, selected: v === cadenceFilter }))),
             h('button', { type: 'button', class: 'c-link', onclick: () => { selecting = null; render(false); } }, 'Done'))
-        : h('div', { class: 'c-seg', role: 'group', 'aria-label': 'Show' }, seg('person', 'People'), seg('organization', 'Orgs'), seg('other', 'Projects & more'), seg('all', 'All')),
+        : h('div', { class: 'c-seg', role: 'group', 'aria-label': 'Show' }, seg('person', 'People'), seg('organization', 'Orgs'), seg('projects', 'Projects & Events'), seg('interests', 'Interests'), seg('other', 'Other')),
       cleanupData ? cleanupDisclosure(cleanupData) : null,
-      letters,
     ),
+    letters,
     selecting ? null : h('div', { class: 'c-actions c-people-actions' },
       h('button', { type: 'button', 'data-testid': 'people-add', onclick: () => go({ name: 'link', from: null, back: 'app' }) }, '+ Add'),
       h('button', { type: 'button', 'data-testid': 'people-select', onclick: () => { selecting = new Set(); cadenceFilter = 'any'; render(false); } }, 'Select to change cadence')),
@@ -569,6 +1052,10 @@ function renderCard(m: Model, id: string, mode?: CardMode): Node[] {
   const doc = !mode && (e.kind === 'person' || e.kind === 'organization') ? docCard(m, id) : null;
   const crm: Node[] = [];
   const out: Node[] = doc ? [backBtn, doc.title, doc.strip] : [backBtn, heading(e.title)];
+  if (doc && !mode) {
+    const trail = trailNotice(m, id);
+    if (trail) out.push(trail);
+  }
   const level = e.kind === 'person' ? seniorityOf(e) : null;
   if (level && !executiveBadge(e)) out.push(h('span', { class: 'c-badge', 'data-testid': 'seniority', text: level }));
   const sub = subtitle(m, e);
@@ -798,6 +1285,17 @@ async function saveDoc(id: string, d: Draft, was: Draft): Promise<{ structured: 
       undoStack.push({ op: 'delete', collection: COLLECTIONS.edges, id: String(edge.id) });
       structured = true;
     }
+    // C21-1: [[Person]] in an organization's note sets that person's organization when they have none (Undo reverses it).
+    if (e.kind === 'organization') {
+      for (const a of wp.addEdges) {
+        const plan = planOrgMentionAssociation(model!, id, a.target);
+        if (!plan.ok) continue;
+        await sa.data.update(COLLECTIONS.people, plan.personId, plan.patch);
+        applyLocal({ person: { id: plan.personId, patch: plan.patch } });
+        undoStack.push({ op: 'update', collection: COLLECTIONS.people, id: plan.personId, data: plan.undo });
+        structured = true;
+      }
+    }
     for (const edgeId of wp.removeEdgeIds) {
       const edge = (m.out.get(id) ?? []).find((x) => x.id === edgeId);
       if (!edge) continue;
@@ -842,11 +1340,13 @@ function docCard(m: Model, id: string): { title: HTMLElement; strip: HTMLElement
     roleIn ? field2('Role', roleIn) : null,
     orgIn ? field2('Org', orgIn) : null,
     orgs,
+    p ? priorOrgsPicker(m, id) : null,
     circleSel ? field2('Circle', circleSel) : null,
     levelSel ? field2('Level', levelSel) : null,
     everySel ? field2('Every', everySel) : null,
     industryIn ? field2('Kind', industryIn) : null,
     websiteIn ? field2('Site', websiteIn) : null,
+    p ? interestsEditor(m, id) : null,
   );
 
   const ta = ctl(h('textarea', {
@@ -1706,7 +2206,9 @@ function reachBar(m: Model, id: string): Node[] {
 }
 
 async function launch(m: Model, id: string, t: ReachTarget, identity: Identity | null): Promise<void> {
-  const url = launchUrl(t, identity);
+  // C21-7: LinkedIn always opens the canonical https://www.linkedin.com/in|company/<slug> link.
+  const li = t.channel === 'linkedin' ? parseLinkedInShare(t.value) : null;
+  const url = launchUrl(li?.ok ? { ...t, value: li.url } : t, identity);
   const reminder = t.channel === 'email' ? fromReminder(identity) : null;
   if (reminder) toast(reminder);
   try {
@@ -2151,7 +2653,13 @@ function renderLink(m: Model, fromId: string | null, backTo: 'graph' | 'app'): N
     }, plan.existing ? 'Linked.' : 'Added.').then((ok) => {
       if (!ok) return;
       if (backTo === 'graph') leaveLink(target);
-      else go({ name: 'card', id: target }, false);
+      else {
+        go({ name: 'card', id: target }, false);
+        if (from) {
+          trailFor = target;
+          render(false);
+        }
+      }
     });
   });
   queueMicrotask(() => name.focus());
@@ -2307,19 +2815,26 @@ function contextsSettings(m: Model): Node[] {
         toast(`Couldn't save (${(err as Error).message}).`, 'error');
       }
     };
-    orgInput.addEventListener('input', () => {
+    const filterOrgs = () => {
       const q = orgInput.value.trim();
+      if (q) contextOrgQuery.set(c.id, orgInput.value); else contextOrgQuery.delete(c.id);
       orgResults.replaceChildren(...(q ? search(m, q, { kinds: ['organization'], limit: 6 }) : []).filter((x) => !(c.orgs ?? []).includes(x.entity.id)).map((x) =>
-        h('li', null, h('button', { type: 'button', class: 'c-row', onclick: () => void save({ orgs: [...(c.orgs ?? []), x.entity.id] }, `${x.entity.title} added to ${c.name}.`) }, h('span', { class: 'c-row-title', text: x.entity.title }), h('span', { class: 'c-row-sub', text: 'Add' })))));
-    });
-    out.push(h('details', { class: 'c-form', 'data-context': c.id },
+        h('li', null, h('button', { type: 'button', class: 'c-row', onclick: () => { contextOrgQuery.delete(c.id); void save({ orgs: [...(c.orgs ?? []), x.entity.id] }, `${x.entity.title} added to ${c.name}.`); } }, h('span', { class: 'c-row-title', text: x.entity.title }), h('span', { class: 'c-row-sub', text: 'Add' })))));
+    };
+    orgInput.addEventListener('input', filterOrgs);
+    const savedQuery = contextOrgQuery.get(c.id);
+    if (savedQuery) { orgInput.value = savedQuery; filterOrgs(); }
+    const det = h('details', { class: 'c-form', 'data-context': c.id },
       h('summary', null, h('strong', { text: contextLabel(c) }), h('span', { class: 'c-row-sub', text: ` · ${orgs.length} organization${orgs.length === 1 ? '' : 's'}` })),
       h('div', { class: 'c-field' }, h('p', { class: 'c-label', text: 'Notice on the card' }), guidance, h('button', { type: 'button', onclick: () => void save({ guidance: guidance.value.trim() }, 'Notice saved.') }, 'Save notice')),
       h('div', { class: 'c-field' }, h('p', { class: 'c-label', text: 'Account to name in the notice' }), acct),
       h('div', { class: 'c-field' }, h('p', { class: 'c-label', text: 'Organizations (their people are suggested for this context)' }),
         h('ul', { class: 'c-list c-compact' }, ...orgs.map((o) => h('li', null, h('div', { class: 'c-row c-static' }, h('span', { class: 'c-row-title', text: o.title })),
           h('button', { type: 'button', class: 'c-link', 'aria-label': `Remove ${o.title} from ${c.name}`, onclick: () => void save({ orgs: (c.orgs ?? []).filter((x) => x !== o.id) }, `${o.title} removed.`) }, 'Remove')))),
-        orgInput, orgResults)));
+        orgInput, orgResults));
+    det.open = openContexts.has(c.id);
+    det.addEventListener('toggle', () => { if (det.open) openContexts.add(c.id); else openContexts.delete(c.id); });
+    out.push(det);
     acct.addEventListener('change', () => void save({ identity: acct.value }, 'Account saved.'));
   }
   return out;
@@ -2490,6 +3005,8 @@ function vaultSection(m: Model): Node[] {
   return [...out, h('p', { class: 'c-sub', 'data-testid': 'vault-status', text: 'Not recorded as retired yet. Until it is, a push from the vault would replace edits made here.' }), btn];
 }
 
+const openContexts = new Set<string>();
+const contextOrgQuery = new Map<string, string>();
 let allOffArmed = false;
 let allOffTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -2556,6 +3073,12 @@ function renderSettings(m: Model): Node[] {
   });
   out.push(h('h3', { text: 'Add an account' }), form);
   out.push(...contextsSettings(m), ...suggestionsSection(m));
+  out.push(h('h3', { text: 'Enrichment milestones' }),
+    h('p', { class: 'c-sub', text: 'A calm progress card and a “Follow the trail” hint after you add a link, prior organization or interest. Off hides both.' }),
+    h('button', { type: 'button', class: 'c-switch', role: 'switch', 'aria-checked': String(milestonesOn), 'data-testid': 'milestones-switch', onclick: () => { setMilestones(!milestonesOn); if (!milestonesOn) trailFor = null; render(false); document.querySelector<HTMLElement>('[data-testid="milestones-switch"]')?.focus(); } },
+      h('span', { class: 'c-switch-state' }, milestonesOn ? GLYPH.check!() : null, milestonesOn ? 'On' : 'Off'),
+      h('span', { class: 'c-switch-label', text: 'Enrichment milestones' })),
+    ...milestonesCard(m));
   out.push(...cadenceSettings(m));
   out.push(h('h3', { text: 'Import from your phone' }), h('p', { class: 'c-sub', text: 'Search your phone\u2019s address book, then add a contact or the details Contacts doesn\u2019t have yet.' }), phonePanel(m, '', null));
   out.push(...exportSection(m), ...vaultSection(m));
@@ -2849,6 +3372,13 @@ function openMerge(m: Model, firstId: string, secondId: string, preferSurvivor?:
   paint();
 }
 
+let lastScreen = '';
+/** Room for the A–Z rail beside the list while it is showing. */
+function syncRailPadding(): void {
+  const main = $('main');
+  main.classList.toggle('c-has-rail', !!main.querySelector('.c-rail:not([hidden])'));
+}
+
 function render(moveFocus: boolean): void {
   if (!model) return;
   const leaving = activeFlush; // unsaved edits in an open document are saved before the screen changes
@@ -2858,9 +3388,16 @@ function render(moveFocus: boolean): void {
   const main = $('main');
   const tabs =document.querySelectorAll<HTMLButtonElement>('#tabs button[data-view]');
   tabs.forEach((t) => (t.dataset.view === view.name ? t.setAttribute('aria-current', 'page') : t.removeAttribute('aria-current')));
-  const nodes = view.name === 'today' ? renderToday(model) : view.name === 'people' ? renderPeople(model, moveFocus) : view.name === 'settings' ? renderSettings(model) : view.name === 'new' ? renderNew(view.prefill) : view.name === 'link' ? renderLink(model, view.from, view.back) : renderCard(model, view.id, view.mode);
+  if (view.name !== 'people') releaseRail();
+  // A background refresh redraws the same screen: keep the scroll position instead of jumping to the top.
+  const screenKey = view.name === 'card' ? `card:${view.id}:${view.mode ?? ''}` : view.name;
+  const keepY = !moveFocus && screenKey === lastScreen ? window.scrollY : null;
+  lastScreen = screenKey;
+  const nodes = view.name === 'today' ? renderToday(model) : view.name === 'people' ? renderPeople(model, moveFocus) : view.name === 'settings' ? renderSettings(model) : view.name === 'share' ? renderShare(model, view.parsed, view.match) : view.name === 'new' ? renderNew(view.prefill) : view.name === 'link' ? renderLink(model, view.from, view.back) : renderCard(model, view.id, view.mode);
   main.replaceChildren(...nodes);
   main.dataset.view = view.name;
+  syncRailPadding();
+  if (keepY !== null) window.scrollTo(0, keepY);
   syncBack();
   if (moveFocus && view.name !== 'people' && !(view.name === 'card' && view.mode)) $('view-heading')?.focus();
 }
@@ -2893,6 +3430,13 @@ async function main(): Promise<void> {
     const next = (payload as { route?: unknown } | null)?.route;
     if (typeof next === 'string' && next !== '/' && !openRoute(next)) pendingRoute = next;
   });
+  // C21-7: a LinkedIn profile shared to Supra (share.receive, text/plain). Waits for the vault to finish loading so the match is real.
+  sa.onShare((s) => {
+    const text = [s.subject, s.text].filter((x): x is string => typeof x === 'string' && !!x).join('\n');
+    if (!text) return;
+    pendingShare = text;
+    drainShare();
+  });
   let first = true;
   sa.app.onBack(onAndroidBack);
   watch = await watchAll(sa, (raw) => {
@@ -2903,14 +3447,16 @@ async function main(): Promise<void> {
     $('main').dataset.entities = String(model.entities.size);
     if (first) void sa.sys.log('info', 'contacts.loaded', { entities: model.entities.size, people: model.personByEntity.size, ms: Math.round(performance.now() - t0) });
     // Don't yank the screen away from someone typing in a form; data refreshes on the next render.
-    const editing = (view.name === 'card' && view.mode) || view.name === 'link' || view.name === 'new' || !!selecting?.size || docBusy();
+    const editing = (view.name === 'card' && view.mode) || view.name === 'link' || view.name === 'new' || view.name === 'share' || !!selecting?.size || docBusy();
     if (pendingRoute && !editing && !graph && openRoute(pendingRoute)) pendingRoute = null;
     else if (!editing && !graph) render(first);
     first = false;
+    drainShare();
   }, (s) => {
     loadState = s;
     $('main').dataset.load = s.phase;
     if (s.phase !== 'ready' && !graph && view.name === 'today') render(false);
+    drainShare();
   });
   sa.data.onSyncFailed((e) => {
     if (e.collection.startsWith('contacts_')) toast(`A change needs attention (${e.status}). Open the Sync centre in Supra to resolve it.`, 'error');
