@@ -78,6 +78,11 @@
             </intent-filter>
         </activity-alias>
 
+        <!-- Departure alerts (ADR-020 #5-#7): AlarmManager fires this receiver, which posts the notification. Not exported. -->
+        <receiver
+            android:name=".DepartureAlarmReceiver"
+            android:exported="false" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"
@@ -101,6 +106,8 @@
     <uses-permission android:name="android.permission.READ_CONTACTS" />
     <!-- M4 S3 (ADR-015): asked the first time an app posts after consent, never at start-up. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- P2-4 (ADR-020 #7, T-88): exact departure alarms. User-revocable in "Alarms & reminders"; the plugin falls back to an inexact alarm when denied. -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
 
     <!-- Health Connect, with its feature (ADR-010). Must match HEALTH_*_PERMISSION in
          packages/contracts/src/health.ts and the allow-list in tools/validate.mjs. -->
@@ -151,6 +158,10 @@
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="geo" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="google.navigation" />
         </intent>
     </queries>
 </manifest>

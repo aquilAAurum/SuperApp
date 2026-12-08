@@ -51,6 +51,7 @@ import { TodayService } from './today/service.ts';
 import { SECRET_SNAPSHOT, readSnapshot } from './today/snapshot.ts';
 import { CalendarService } from './calendar/service.ts';
 import { LabelsService } from './today/labels.ts';
+import { LeaveDriveStore } from './today/leave.ts';
 
 export interface ContactSheet {
   personId: string;
@@ -155,6 +156,8 @@ export class Shell {
   readonly calendars: CalendarService;
   /** Editable family names for the six agenda categories (P2-3 S2b, D03 §C.5). */
   readonly labels: LabelsService;
+  /** Phone-local drive times for phone-calendar events (ADR-020 #3, E-3); cleared on sign-out. */
+  readonly leaveDrive: LeaveDriveStore;
   private realtime = new Map<string, () => Promise<void>>();
   readonly router: BridgeRouter;
   readonly handshake: HandshakeGuard;
@@ -232,6 +235,7 @@ export class Shell {
       if (reachTimer) clearTimeout(reachTimer);
       reachTimer = setTimeout(() => void this.aimReachReminder(), 2000);
     });
+    this.leaveDrive = new LeaveDriveStore({ getPref: (k) => this.broker.getPref(k), setPref: (k, v) => this.broker.setPref(k, v) });
     this.labels = new LabelsService({ getPref: (k) => this.broker.getPref(k), setPref: (k, v) => this.broker.setPref(k, v) });
     this.calendars = new CalendarService({
       port: this.broker.calendar,
@@ -650,6 +654,7 @@ export class Shell {
   async signOut(): Promise<void> {
     this.lifecycle.destroyAll();
     await this.broker.removeSecret(SECRET_SNAPSHOT).catch(() => undefined);
+    await this.leaveDrive.clear().catch(() => undefined);
     await this.server.signOut();
     this.live.set(false);
     this.linksSignedOut();

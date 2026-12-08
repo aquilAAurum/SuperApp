@@ -45,7 +45,8 @@ const manifestPath = 'apps/shell/android/app/src/main/AndroidManifest.xml';
 if (existsSync(join(ROOT, manifestPath))) {
   const am = read(manifestPath);
   // READ_CALENDAR: read-only phone calendars (ADR-013 #2, Refresh R3 S1, T-54).
-  const allowed = new Set(['INTERNET', 'ACCESS_NETWORK_STATE', 'POST_NOTIFICATIONS', 'ACCESS_FINE_LOCATION', 'ACCESS_COARSE_LOCATION', 'READ_CONTACTS', 'READ_CALENDAR', 'VIBRATE', 'USE_BIOMETRIC']);
+  // SCHEDULE_EXACT_ALARM: departure alerts (ADR-020 #7, T-88, HB-MOB-03); never USE_EXACT_ALARM.
+  const allowed = new Set(['INTERNET', 'ACCESS_NETWORK_STATE', 'POST_NOTIFICATIONS', 'ACCESS_FINE_LOCATION', 'ACCESS_COARSE_LOCATION', 'READ_CONTACTS', 'READ_CALENDAR', 'SCHEDULE_EXACT_ALARM', 'VIBRATE', 'USE_BIOMETRIC']);
   // Health Connect (ADR-010): exactly the permissions the contract maps to, nothing broader.
   const { HEALTH_READ_PERMISSION, HEALTH_WRITE_PERMISSION } = await import('../packages/contracts/src/health.ts');
   const health = new Set([...Object.values(HEALTH_READ_PERMISSION), ...Object.values(HEALTH_WRITE_PERMISSION)].map((p) => `health.${p}`));
