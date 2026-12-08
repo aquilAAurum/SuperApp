@@ -44,9 +44,17 @@
   },
   "deepLinks": [
     "/person/:id?add_email",
-    "/new?name&email"
+    "/new?name&email",
+    "/org/:id"
   ],
-  "intents": [],
+  "intents": [
+    {
+      "action": "share.receive",
+      "types": [
+        "text/plain"
+      ]
+    }
+  ],
   "car": null,
   "background": {
     "tasks": []

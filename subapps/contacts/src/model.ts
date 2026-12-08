@@ -65,6 +65,10 @@ export interface Person extends Base {
   no_reach_out?: boolean;
   how_met?: string;
   met_on?: string;
+  /** C21-2 (migration 1766650000): former organizations, as organization entity ids. */
+  prior_orgs?: string[] | null;
+  /** C21-4 (migration 1766650000): normalized interest tags. Never feeds sharedBackground(). */
+  interests?: string[] | null;
 }
 export interface Organization extends Base {
   entity: string;
@@ -800,6 +804,12 @@ export function consolidatedLinks(m: Model, id: string): LinkRow[] {
   const p = m.personByEntity.get(id);
   if (p?.current_org) add(p.current_org, 'current');
   if (p?.alma_mater) add(p.alma_mater, 'alumni');
+  // C21-2: prior_orgs are former organizations; C21-1: an organization note that names a person.
+  for (const o of asStrings(p?.prior_orgs)) add(o, 'former');
+  const idx = linkIndex(m);
+  for (const o of idx.priorByOrg.get(id) ?? []) add(o, 'former');
+  for (const o of idx.mentionsOf.get(id) ?? []) add(o, 'mentioned');
+  for (const o of idx.mentionedBy.get(id) ?? []) add(o, 'mentioned');
   const out: LinkRow[] = [];
   for (const [other, r] of rows) {
     const strong = [...r.labels].filter((l) => l !== 'mentioned' && l !== 'listed');
@@ -2254,4 +2264,259 @@ export function planWikilinkSync(m: Model, entityId: string, body: string): Wiki
   const createStubs = unresolved.map((name) => ({ name, kind: 'person' as const, title: name, title_key: name.toLowerCase(), is_ghost: true as const }));
   const removeEdgeIds = existing.filter((x) => x.origin === 'body' && !wanted.has(x.target)).map((x) => x.id);
   return { resolved, unresolved, addEdges, createStubs, removeEdgeIds };
+}
+
+// ------------------------------------------------------------------ Contacts v2.1 (SA-2026-007 §15, Sprint P2-5c)
+interface LinkIndex {
+  /** Organization entity → people (entity ids) whose prior_orgs name it. */
+  priorByOrg: Map<string, string[]>;
+  /** Organization entity → people its notes mention (mentions edges, or contacts_mentions resolved by name). */
+  mentionsOf: Map<string, string[]>;
+  /** Person entity → organizations that mention them. */
+  mentionedBy: Map<string, string[]>;
+}
+const linkIndexes = new WeakMap<Model, LinkIndex>();
+
+function linkIndex(m: Model): LinkIndex {
+  const hit = linkIndexes.get(m);
+  if (hit) return hit;
+  const priorByOrg = new Map<string, string[]>();
+  const mentionsOf = new Map<string, string[]>();
+  const mentionedBy = new Map<string, string[]>();
+  const push = (map: Map<string, string[]>, k: string, v: string) => {
+    const l = map.get(k);
+    if (!l) map.set(k, [v]);
+    else if (!l.includes(v)) l.push(v);
+  };
+  const names = new Map<string, string[]>();
+  for (const e of m.entities.values()) {
+    if (e.kind !== 'person') continue;
+    for (const n of [e.title, ...asStrings(e.aliases)]) {
+      const k = personNameKey(n);
+      if (k) push(names, k, e.id);
+    }
+  }
+  for (const p of m.personByEntity.values()) for (const o of asStrings(p.prior_orgs)) if (m.entities.get(o)?.kind === 'organization') push(priorByOrg, o, p.entity);
+  const note = (org: string, person: string) => {
+    push(mentionsOf, org, person);
+    push(mentionedBy, person, org);
+  };
+  for (const list of m.out.values()) {
+    for (const e of list) if (e.relation === 'mentions' && m.entities.get(e.source)?.kind === 'organization' && m.entities.get(e.target)?.kind === 'person') note(e.source, e.target);
+  }
+  for (const x of m.mentions) {
+    if (m.entities.get(x.entity)?.kind !== 'organization') continue;
+    const who = names.get(personNameKey(x.text));
+    if (who?.length === 1) note(x.entity, who[0]!); // an ambiguous name resolves to nobody
+  }
+  const idx = { priorByOrg, mentionsOf, mentionedBy };
+  linkIndexes.set(m, idx);
+  return idx;
+}
+
+/** C21-1: set `current_org` from an organization note that mentions the person, only when they have none. Never overwrites. */
+export type OrgMentionPlan =
+  | { ok: true; personId: string; patch: { current_org: string }; undo: { current_org: null } }
+  | { ok: false; reason: 'not-organization' | 'not-person' | 'no-person-record' | 'already-current' | 'has-other-org' };
+
+export function planOrgMentionAssociation(m: Model, orgId: string, personEntityId: string): OrgMentionPlan {
+  if (m.entities.get(orgId)?.kind !== 'organization') return { ok: false, reason: 'not-organization' };
+  if (m.entities.get(personEntityId)?.kind !== 'person') return { ok: false, reason: 'not-person' };
+  const p = m.personByEntity.get(personEntityId);
+  if (!p) return { ok: false, reason: 'no-person-record' };
+  if (p.current_org === orgId) return { ok: false, reason: 'already-current' };
+  if (p.current_org) return { ok: false, reason: 'has-other-org' };
+  return { ok: true, personId: p.id, patch: { current_org: orgId }, undo: { current_org: null } };
+}
+
+// ------------------------------------------------------------------ interests (C21-4)
+/** "  #Trail   Running " → "trail running": lower case, single spaces, no leading #, 40 characters at most. */
+export function normalizeInterest(s: string): string {
+  return String(s ?? '').normalize('NFKC').toLowerCase().replace(/^[#\s]+/, '').replace(/\s+/g, ' ').trim().slice(0, 40).trim();
+}
+
+function peopleWithInterests(m: Model): [Entity, string[]][] {
+  const out: [Entity, string[]][] = [];
+  for (const p of m.personByEntity.values()) {
+    const e = m.entities.get(p.entity);
+    if (!e || e.kind !== 'person') continue;
+    const tags = [...new Set(asStrings(p.interests).map(normalizeInterest).filter(Boolean))];
+    if (tags.length) out.push([e, tags]);
+  }
+  return out;
+}
+
+/** Each interest with the people who have it: most people first, then A–Z. */
+export function interestsRoster(m: Model): { interest: string; people: Entity[] }[] {
+  const by = new Map<string, Entity[]>();
+  for (const [e, tags] of peopleWithInterests(m)) for (const t of tags) by.set(t, [...(by.get(t) ?? []), e]);
+  return [...by.entries()]
+    .map(([interest, people]) => ({ interest, people: people.sort((a, b) => a.title.localeCompare(b.title)) }))
+    .sort((a, b) => b.people.length - a.people.length || a.interest.localeCompare(b.interest));
+}
+
+const directNeighbours = (m: Model, id: string): Set<string> => new Set(consolidatedLinks(m, id).map((r) => r.entity.id));
+
+/** Pairs sharing an interest with no direct link yet (cross-organization pairs first), capped and deterministic. */
+export function interestConnections(m: Model, interest: string, limit = 20): { a: Entity; b: Entity; reason: string }[] {
+  const key = normalizeInterest(interest);
+  const people = (interestsRoster(m).find((r) => r.interest === key)?.people ?? []).slice(0, 60);
+  const links = new Map(people.map((e) => [e.id, directNeighbours(m, e.id)]));
+  const orgOf = (e: Entity) => m.personByEntity.get(e.id)?.current_org ?? null;
+  const rows: { a: Entity; b: Entity; reason: string; rank: number }[] = [];
+  for (let i = 0; i < people.length; i++) {
+    for (let j = i + 1; j < people.length; j++) {
+      const a = people[i]!;
+      const b = people[j]!;
+      if (links.get(a.id)!.has(b.id) || links.get(b.id)!.has(a.id)) continue; // directly linked already
+      const oa = orgOf(a);
+      const ob = orgOf(b);
+      const apart = !!oa && !!ob && oa !== ob;
+      const reason = apart ? `Both into ${key}; ${m.entities.get(oa)?.title ?? 'one org'} and ${m.entities.get(ob)?.title ?? 'another'}` : `Both into ${key}; no link yet`;
+      rows.push({ a, b, reason, rank: apart ? 0 : circleOf(a) !== circleOf(b) ? 1 : 2 });
+    }
+  }
+  return rows
+    .sort((x, y) => x.rank - y.rank || x.a.title.localeCompare(y.a.title) || x.b.title.localeCompare(y.b.title))
+    .slice(0, Math.max(0, limit))
+    .map(({ a, b, reason }) => ({ a, b, reason }));
+}
+
+// ------------------------------------------------------------------ enrichment micro-achievements (C21-6)
+export interface Achievement {
+  key: 'context-builder' | 'connector' | 'career-mapper' | 'interest-scout' | 'bridge-finder';
+  label: string;
+  count: number;
+  target: number;
+  done: boolean;
+  hint: string;
+}
+
+/** Calm milestones read straight off the live graph. */
+export function enrichmentAchievements(m: Model): Achievement[] {
+  const people = [...m.personByEntity.values()].filter((p) => m.entities.get(p.entity)?.kind === 'person');
+  const contextBuilt = people.filter((p) => consolidatedLinks(m, p.entity).length >= 3).length;
+  let personLinks = 0;
+  for (const list of m.out.values()) for (const e of list) if (m.entities.get(e.source)?.kind === 'person' && m.entities.get(e.target)?.kind === 'person') personLinks++;
+  const mapped = people.filter((p) => asStrings(p.prior_orgs).length > 0).length;
+  const scouted = people.filter((p) => asStrings(p.interests).some((t) => normalizeInterest(t))).length;
+  const bridges = interestsRoster(m).reduce((n, r) => n + (r.people.length > 1 ? interestConnections(m, r.interest, 3).length : 0), 0);
+  const mk = (key: Achievement['key'], label: string, count: number, target: number, hint: string): Achievement => ({ key, label, count: Math.min(count, target), target, done: count >= target, hint });
+  return [
+    mk('context-builder', 'Context Builder', contextBuilt, 10, 'Give 10 people at least 3 links each'),
+    mk('connector', 'Connector', personLinks, 10, 'Link 10 pairs of people'),
+    mk('career-mapper', 'Career Mapper', mapped, 5, 'Add a prior organization to 5 people'),
+    mk('interest-scout', 'Interest Scout', scouted, 5, 'Add interests to 5 people'),
+    mk('bridge-finder', 'Bridge Finder', bridges, 3, 'Find 3 people to introduce through a shared interest'),
+  ];
+}
+
+/** One calm next hop for a card, or null when nothing obvious is missing. */
+export function nextTrailSuggestion(m: Model, entityId: string): string | null {
+  const e = m.entities.get(entityId);
+  if (!e) return null;
+  if (e.kind === 'organization') {
+    const roster = consolidatedLinks(m, entityId).filter((r) => r.entity.kind === 'person');
+    return roster.length < 2 ? `Next on the trail: add a person at ${e.title}` : null;
+  }
+  const p = m.personByEntity.get(entityId);
+  if (e.kind !== 'person' || !p) return null;
+  if (!asStrings(p.interests).length) return 'Next on the trail: add 1 interest';
+  const org = p.current_org ? m.entities.get(p.current_org) : undefined;
+  if (!org) return 'Next on the trail: add a current organization';
+  const linked = directNeighbours(m, entityId);
+  if (consolidatedLinks(m, org.id).some((r) => r.entity.kind === 'person' && r.entity.id !== entityId && !linked.has(r.entity.id))) return `Next on the trail: link a colleague at ${org.title}`;
+  if (!asStrings(p.prior_orgs).length) return 'Next on the trail: add a prior organization';
+  return null;
+}
+
+// ------------------------------------------------------------------ LinkedIn share (C21-7, T-95b)
+export type LinkedInShare =
+  | { ok: true; url: string; kind: 'person' | 'organization'; slug: string; inferredName: string }
+  | { ok: false; reason: string };
+
+const LI_HOST = /^([a-z]+\.)?linkedin\.com$/;
+const LI_PATH = /^\/(in|company)\/([A-Za-z0-9._%-]+)\/?$/;
+const titleCase = (s: string) =>
+  s
+    .split(' ')
+    .filter(Boolean)
+    .map((w) => w.charAt(0).toUpperCase() + (w === w.toUpperCase() || w === w.toLowerCase() ? w.slice(1).toLowerCase() : w.slice(1)))
+    .join(' ');
+
+function nameFromSlug(slug: string): string {
+  let s = slug;
+  try {
+    s = decodeURIComponent(slug);
+  } catch {
+    /* keep the raw slug */
+  }
+  const words = s.split(/[-._\s]+/).filter(Boolean);
+  if (words.length > 1 && /^(?=.*\d)[0-9a-f]{6,10}$/i.test(words.at(-1)!)) words.pop(); // trailing profile id
+  return titleCase(words.filter((w) => /^[\p{L}'’]+$/u.test(w)).join(' '));
+}
+
+function nameFromText(text: string, url: string): string {
+  const rest = text.replace(url, ' ').replace(/https?:\/\/\S+/gi, ' ').replace(/\s+/g, ' ').trim();
+  const poss = /(?:^|\s)([\p{L}][\p{L}'’. -]{1,58}?)['’]s\s+(?:profile|page|company)/iu.exec(rest);
+  const lead = /^([\p{L}][\p{L}'’. -]{1,58}?)\s+(?:is on LinkedIn|\|\s*LinkedIn|-\s*LinkedIn)/iu.exec(rest);
+  const raw = (poss?.[1] ?? lead?.[1] ?? '').replace(/^(?:check out|see|view|take a look at)\s+/i, '').replace(/[.\s]+$/, '').trim();
+  return raw && raw.split(' ').length <= 5 ? titleCase(raw) : '';
+}
+
+/** Strictly validate one LinkedIn profile or company link in shared text. Tracking parameters are dropped; the URL is rebuilt, never echoed. */
+export function parseLinkedInShare(text: string): LinkedInShare {
+  const input = typeof text === 'string' ? text.slice(0, 4000) : '';
+  const tokens = input.match(/[a-z][a-z0-9+.-]*:\/*[^\s<>"]+/gi) ?? [];
+  if (!tokens.length) return { ok: false, reason: 'No link found' };
+  let reason = 'Not a LinkedIn profile or company link';
+  for (const raw of tokens) {
+    const token = raw.replace(/[)\].,;!?'"”’]+$/, '');
+    let u: URL;
+    try {
+      u = new URL(token);
+    } catch {
+      continue;
+    }
+    if (u.protocol !== 'https:') {
+      reason = 'Only https links are accepted';
+      continue;
+    }
+    if (u.username || u.password) {
+      reason = 'Links with credentials are not accepted';
+      continue;
+    }
+    if (u.port || !LI_HOST.test(u.hostname)) continue;
+    const path = LI_PATH.exec(u.pathname);
+    if (!path) {
+      reason = 'Not a LinkedIn profile or company link';
+      continue;
+    }
+    const slug = path[2]!;
+    const inferredName = nameFromText(input, raw) || nameFromSlug(slug) || slug;
+    return { ok: true, url: `https://www.linkedin.com/${path[1]}/${slug}`, kind: path[1] === 'in' ? 'person' : 'organization', slug, inferredName };
+  }
+  return { ok: false, reason };
+}
+
+/** An existing contact for a parsed share: the same LinkedIn URL first, else exactly one same-name entity of the same kind. */
+export function matchLinkedInShare(m: Model, parsed: LinkedInShare): { entityId: string; by: 'url' | 'name' } | null {
+  if (!parsed.ok) return null;
+  const want = parsed.slug.toLowerCase();
+  for (const [entityId, pts] of m.points) {
+    for (const c of pts) {
+      if (c.channel !== 'linkedin') continue;
+      const q = parseLinkedInShare(c.value_norm || c.value);
+      if (q.ok && q.kind === parsed.kind && q.slug.toLowerCase() === want) return { entityId, by: 'url' };
+    }
+  }
+  const kind = parsed.kind === 'person' ? 'person' : 'organization';
+  const key = personNameKey(parsed.inferredName);
+  if (!key) return null;
+  const hits: string[] = [];
+  for (const e of m.entities.values()) {
+    if (e.kind !== kind || e.is_ghost) continue;
+    if ([e.title, ...asStrings(e.aliases)].some((n) => personNameKey(n) === key)) hits.push(e.id);
+  }
+  return hits.length === 1 ? { entityId: hits[0]!, by: 'name' } : null;
 }
