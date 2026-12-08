@@ -7,7 +7,7 @@
    */
   import { onMount, tick } from 'svelte';
   import type { Shell } from '../../shell.ts';
-  import { CATEGORIES, categoryOf, fmtClock, parseWhen, type AgendaItem, type AgendaCategory } from '../../today/agenda.ts';
+  import { CATEGORIES, categoriesOf, categoryOf, fmtClock, parseWhen, type AgendaItem, type AgendaCategory } from '../../today/agenda.ts';
   import { eventRef } from '../../calendar/device.ts';
   import { matchAttendees, newContactRoute, addEmailRoute, type AttendeeRow } from '../../calendar/attendees.ts';
   import { forecastFor } from '../../today/forecast.ts';
@@ -28,12 +28,14 @@
   // svelte-ignore state_referenced_locally
   const ref = eventRef(item);
   const own = $derived(ref ? $settings.events[ref.eventId] : undefined);
-  const current = $derived<AgendaCategory>(categoryOf(item));
+  // The sheet's `item` is a snapshot; the live copy follows the reload that saving an extra triggers.
+  // svelte-ignore state_referenced_locally
+  const allItems = shell.today.items;
+  const live = $derived($allItems.find((i) => i.id === item.id) ?? item);
+  const current = $derived<AgendaCategory>(categoryOf(live));
   // S2 (D03 §C.1): the same weather as the Today row, fuller; matched on the phone, never stored.
   // svelte-ignore state_referenced_locally
   const forecast = shell.today.forecast;
-  // svelte-ignore state_referenced_locally
-  const allItems = shell.today.items;
   // svelte-ignore state_referenced_locally
   const clock = shell.today.now;
   const wx = $derived(forecastFor(item, $forecast, $allItems, $clock));
@@ -193,6 +195,7 @@
     document.addEventListener('visibilitychange', onVisible);
     if (ref) {
       void Promise.all([shell.calendars.attendees(item), shell.quickAddPeople(), shell.ownerEmails()]).then(([a, people, mine]) => {
+        directory = people;
         rows = matchAttendees(a, people, mine);
       });
     }
@@ -206,6 +209,69 @@
     await shell.calendars.setEventChoice(ref.eventId, c);
     showToast(c ? `This event is now ${catLabel(c, $labelNames)}.` : 'This event follows its calendar again.');
     close();
+  }
+
+  // CA-9: the "Whose event" chips are a multi-select (Nick + Kaylin). The first is the primary category;
+  // the rest are extras kept in the local calendar settings. The sheet stays open so several can be set.
+  const extraCats = $derived(live.categories ?? []);
+  const selected = $derived(categoriesOf(live));
+  async function toggleCategory(c: AgendaCategory) {
+    if (!ref) return;
+    const people = live.people ?? [];
+    if (!selected.includes(c)) {
+      await shell.calendars.setEventExtras(ref.eventId, { categories: [...extraCats, c], people });
+    } else if (c === current) {
+      // Primary tapped: with extras, the first extra becomes the primary; alone, it stays.
+      const next = extraCats[0];
+      if (!next) return;
+      await shell.calendars.setEventExtras(ref.eventId, { categories: extraCats.slice(1), people });
+      await shell.calendars.setEventChoice(ref.eventId, next);
+    } else {
+      await shell.calendars.setEventExtras(ref.eventId, { categories: extraCats.filter((x) => x !== c), people });
+    }
+  }
+
+  // CA-10: "+ Add person" searches Contacts (core_people) and attaches people to this event, on this phone only.
+  let directory = $state<{ id: string; displayName: string }[]>([]);
+  let adding = $state(false);
+  let query = $state('');
+  let queryInput = $state<HTMLInputElement | null>(null);
+  const added = $derived(live.people ?? []);
+  const nameOfId = (id: string) => directory.find((p) => p.id === id)?.displayName ?? 'Contact';
+  const found = $derived(
+    query.trim() ? directory.filter((p) => !added.includes(p.id) && p.displayName.toLowerCase().includes(query.trim().toLowerCase())).slice(0, 6) : [],
+  );
+  async function openAdd() {
+    adding = true;
+    await tick();
+    queryInput?.focus();
+  }
+  async function addPerson(id: string) {
+    if (!ref) return;
+    await shell.calendars.setEventExtras(ref.eventId, { categories: extraCats, people: [...added, id] });
+    query = '';
+    queryInput?.focus();
+  }
+  async function removePerson(id: string) {
+    if (!ref) return;
+    await shell.calendars.setEventExtras(ref.eventId, { categories: extraCats, people: added.filter((x) => x !== id) });
+  }
+
+  // CA-12: over-cap meetings (more than 12 matched contacts) are logged with one tap.
+  // svelte-ignore state_referenced_locally
+  const manual = shell.manualMeetings;
+  const manualCount = $derived(ref ? ($manual[ref.eventId] ?? 0) : 0);
+  let loggingAll = $state(false);
+  async function logAll() {
+    loggingAll = true;
+    try {
+      const n = await shell.logMeetingForAll(item);
+      showToast(n ? `Meeting logged for ${n} contact${n === 1 ? '' : 's'}.` : 'Nothing new to log.');
+    } catch (err) {
+      showToast((err as Error).message || 'Could not log the meeting.', 'error');
+    } finally {
+      loggingAll = false;
+    }
   }
 
   // D03 §C.6: hide the whole calendar this event is on, with an Undo that restores its category.
@@ -336,11 +402,32 @@
     <legend>Whose event</legend>
     <div class="chips">
       {#each CATEGORIES as c (c.value)}
-        <button type="button" class="chip cat-{c.value}" aria-pressed={current === c.value} onclick={() => setCategory(c.value)}>{catLabel(c.value, $labelNames)}</button>
+        <button type="button" class="chip cat-{c.value}" aria-pressed={selected.includes(c.value)} data-testid={`ev-cat-${c.value}`} onclick={() => toggleCategory(c.value)}>{catLabel(c.value, $labelNames)}</button>
       {/each}
     </div>
-    {#if own}<button type="button" class="link" onclick={() => setCategory(null)}>Use the calendar's colour rule again</button>{/if}
+    {#if selected.length > 1}<p class="muted small" data-testid="ev-cat-combined">{selected.map((c) => catLabel(c, $labelNames)).join(' + ')}</p>{/if}
+    {#if own || extraCats.length}<button type="button" class="link" onclick={() => (void shell.calendars.setEventExtras(ref.eventId, { categories: [], people: added }), setCategory(null))}>Use the calendar's colour rule again</button>{/if}
   </fieldset>
+
+  <h3>People you added</h3>
+  <div class="chips" data-testid="ev-added">
+    {#each added as id (id)}
+      <button type="button" class="chip" aria-label={`Remove ${nameOfId(id)}`} onclick={() => removePerson(id)}>{nameOfId(id)} <span aria-hidden="true">×</span></button>
+    {/each}
+    {#if !adding}<button type="button" class="chip" data-testid="ev-add-person" onclick={openAdd}>+ Add person</button>{/if}
+  </div>
+  {#if adding}
+    <label class="small" for="ev-person">Search Contacts</label>
+    <input id="ev-person" type="search" autocomplete="off" bind:value={query} bind:this={queryInput} data-testid="ev-person-search" />
+    {#if found.length}
+      <div class="chips" role="group" aria-label="Contacts matching your search">
+        {#each found as p (p.id)}<button type="button" class="chip" onclick={() => addPerson(p.id)}>{p.displayName}</button>{/each}
+      </div>
+    {:else if query.trim()}<p class="muted small" role="status">No one in Contacts matches.</p>{/if}
+  {/if}
+  {#if manualCount > 0}
+    <button type="button" class="pill wide" disabled={loggingAll} data-testid="log-meeting-all" onclick={logAll}>Log meeting for {manualCount} contacts</button>
+  {/if}
 
   <h3>Who's invited</h3>
   {#if rows === null}

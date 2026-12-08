@@ -20,7 +20,10 @@ import { cleanShare, MAX_FILE_BYTES, shareTargets, type SharedItem } from './fil
 import { isLauncherApp } from './host/deprecated.ts';
 import { DEFAULT_QUIET_HOURS, deliveryTime, nativeId, validQuietHours, type QuietHours } from './notify/policy.ts';
 import { DEFAULT_REACH, PREF_REACH, REACH_ID, reachNudge, reachPersonOf, validReach, type ReachSetting } from './notify/reach.ts';
-import { appOfLink, reachPiles, ymd, type AgendaItem } from './today/agenda.ts';
+import { appOfLink, peopleOf, reachPiles, ymd, type AgendaItem } from './today/agenda.ts';
+import { matchAttendees } from './calendar/attendees.ts';
+import { eventRef } from './calendar/device.ts';
+import { LOOKBACK_MS, PREF_MEETING_LEDGER, addToLedger, meetingEvents, meetingKey, opIdOf, parseLedger, planMeetingLog, sanitizeTitle } from './calendar/meeting-log.ts';
 import { AppContexts, LinkOpener, linkHandlers, type Caller, type OpenResult } from './links/open.ts';
 import type { LinkTarget } from './links/links.ts';
 import type { CorePerson, TouchKind } from './today/people.ts';
@@ -62,6 +65,8 @@ export interface ContactSheet {
   name: string;
   /** e.g. "3 days overdue", "No touch logged yet". */
   status: string;
+  /** CA-14c: epoch ms of an upcoming meeting with this contact; shown as `Scheduled · Day Time`. */
+  scheduledMs?: number;
 }
 
 export const SHELL_VERSION = __SHELL_VERSION__;
@@ -1293,15 +1298,39 @@ export class Shell {
   }
 
   /**
+   * CA-14: the quick card's extras (position, company, last touchpoint, whole days to the next reach-out)
+   * from the local Contacts mirror. Held in memory by the sheet only; null when Contacts is not mirrored.
+   */
+  async contactCard(personId: string): Promise<{ position: string; org: { id: string; title: string } | null; lastTouch: string | null; dueDays: number | null } | null> {
+    try {
+      const p = (await this.sync.data.get('contacts_people', personId)) as unknown as { entity?: string; job_title?: string; current_org?: string; last_touch?: string; next_touch?: string; cadence_days?: number | null; no_reach_out?: boolean } | null;
+      if (!p) return null;
+      let org: { id: string; title: string } | null = null;
+      if (p.current_org) {
+        const e = (await this.sync.data.get('contacts_entities', p.current_org).catch(() => null)) as unknown as { title?: string } | null;
+        if (e?.title) org = { id: p.current_org, title: String(e.title) };
+      }
+      const day = /^\d{4}-\d{2}-\d{2}$/;
+      const last = p.last_touch && day.test(p.last_touch) ? p.last_touch : null;
+      const base = (d: string) => Date.parse(`${d}T00:00:00Z`);
+      const addDaysTo = (d: string, n: number) => new Date(base(d) + n * 86_400_000).toISOString().slice(0, 10);
+      const due = p.no_reach_out ? null : p.next_touch && day.test(p.next_touch) ? p.next_touch : last && p.cadence_days && p.cadence_days > 0 ? addDaysTo(last, p.cadence_days) : null;
+      return { position: String(p.job_title ?? ''), org, lastTouch: last, dueDays: due ? Math.round((base(due) - base(ymd(new Date()))) / 86_400_000) : null };
+    } catch {
+      return null;
+    }
+  }
+
+  /**
    * ADR-012 #3: log a touch from Today. It goes straight to the server route (the shell has no write
    * access to Contacts' collections), then Today refreshes so the person leaves People to reach.
    * The opId is made once per tap by the caller, so a retry of the same tap is never logged twice.
    */
-  async logTouch(personId: string, kind: TouchKind, note: string, opId: string = crypto.randomUUID()): Promise<void> {
+  async logTouch(personId: string, kind: TouchKind, note: string, opId: string = crypto.randomUUID(), opts: { day?: string; source?: 'supra-meeting'; quiet?: boolean } = {}): Promise<void> {
     if (this.state.get().reachability.state !== 'online') await this.refreshReachability();
     if (this.state.get().reachability.state !== 'online') throw new Error('Logging a touch needs your server. Try again when you are connected.');
     try {
-      await this.server.logTouch({ opId, person: personId, kind, note: note.trim().slice(0, 2000), day: ymd(new Date()) });
+      await this.server.logTouch({ opId, person: personId, kind, note: note.trim().slice(0, 2000), day: opts.day ?? ymd(new Date()), ...(opts.source ? { source: opts.source } : {}) });
     } catch (err) {
       const status = (err as { status?: number }).status ?? 0;
       if (status === 0) {
@@ -1313,8 +1342,126 @@ export class Shell {
       throw err;
     }
     log.info('today.touch_logged', { kind });
+    if (opts.quiet) return;
     await this.sync.refresh('core_agenda').catch(() => []);
     await this.today.reload();
+  }
+
+  // --- CA-12 / CA-14c: who a calendar event involves, held in memory for 10 minutes, never stored or logged.
+  private meetingPeopleCache = new Map<string, { at: number; ids: string[] }>();
+  private meetingLogBusy = false;
+
+  /** Contact ids on one event: matched attendees who have not declined, plus people linked on the item (CA-10). */
+  private async contactsOf(item: AgendaItem, people: Person[], own: string[]): Promise<string[]> {
+    const hit = this.meetingPeopleCache.get(item.id);
+    if (hit && Date.now() - hit.at < 10 * 60_000) return hit.ids;
+    const ids = new Set(peopleOf(item));
+    if (item.source_app === 'calendar') {
+      const rows = matchAttendees(await this.calendars.attendees(item), people, own);
+      for (const r of rows) if (r.contact && r.status !== 'Declined') ids.add(r.contact.id);
+    }
+    const out = [...ids];
+    this.meetingPeopleCache.set(item.id, { at: Date.now(), ids: out });
+    return out;
+  }
+
+  /** Item id → contact ids, for the events worth knowing about on Today (CA-14c) and for the meeting log. */
+  async meetingPeople(items: readonly AgendaItem[], fromMs: number, toMs: number): Promise<Record<string, string[]>> {
+    const wanted = items
+      .filter((i) => i.kind === 'event' && !i.all_day && !i.deleted)
+      .filter((i) => {
+        const s = stampMs(i.start);
+        return s !== null && s >= fromMs && s <= toMs;
+      })
+      .slice(0, 80);
+    if (!wanted.length) return {};
+    const needs = wanted.some((i) => i.source_app === 'calendar');
+    const [people, own] = needs ? await Promise.all([this.quickAddPeople().catch(() => []), this.ownerEmails()]) : [[], []];
+    const out: Record<string, string[]> = {};
+    for (const i of wanted) {
+      const ids = await this.contactsOf(i, people, own);
+      if (ids.length) out[i.id] = ids;
+    }
+    return out;
+  }
+
+  /**
+   * CA-12: log a `Meeting` for every matched contact on events that have ended. Idempotent: a phone-local
+   * ledger plus a deterministic server opId (the server answers `duplicate` for an interaction it already has).
+   * Sends only the contact id, the day and a title of at most 80 characters.
+   */
+  async runMeetingLog(): Promise<number> {
+    if (this.meetingLogBusy || this.state.get().reachability.state !== 'online') return 0;
+    this.meetingLogBusy = true;
+    let done = 0;
+    try {
+      const nowMs = Date.now();
+      const items = this.today.items.get();
+      const ids = await this.meetingPeople(items, nowMs - LOOKBACK_MS - 86_400_000, nowMs);
+      const events = meetingEvents(items, (i) => ids[i.id] ?? [], nowMs);
+      const ledger = parseLedger(await this.broker.getPref(PREF_MEETING_LEDGER).catch(() => null));
+      const plan = planMeetingLog(events, new Set(ledger));
+      this.manualMeetings.set(Object.fromEntries(plan.manual.map((m) => [m.eventId, m.count])));
+      const keys: string[] = [];
+      for (const w of plan.writes.slice(0, 20)) {
+        try {
+          await this.logTouch(w.entity, 'Meeting', w.summary, opIdOf(w.key), { day: w.occurred_on, source: w.source, quiet: true });
+          keys.push(w.key);
+          done++;
+        } catch (err) {
+          const status = (err as { status?: number; cause?: { status?: number } }).status ?? (err as { cause?: { status?: number } }).cause?.status ?? 0;
+          if (status === 404 || status === 400) keys.push(w.key); // gone or refused for good: never retry
+          else break; // offline or rate-limited: try again next time
+        }
+      }
+      if (keys.length) await this.broker.setPref(PREF_MEETING_LEDGER, JSON.stringify(addToLedger(ledger, keys))).catch(() => undefined);
+      if (done) {
+        log.info('today.meetings_logged', { count: done });
+        await this.sync.refresh('core_agenda').catch(() => []);
+        await this.today.reload();
+      }
+    } catch {
+      /* best effort: the next sync or open tries again */
+    } finally {
+      this.meetingLogBusy = false;
+    }
+    return done;
+  }
+
+  /** Over-cap events (more than 12 matched contacts): event id → how many are still unlogged. */
+  readonly manualMeetings: Writable<Record<string, number>> = writable({});
+
+  /** The 1-tap "Log meeting for N contacts" button (CA-12): logs every matched contact on this finished event. */
+  async logMeetingForAll(item: AgendaItem): Promise<number> {
+    const ref = eventRef(item);
+    const startMs = stampMs(item.start);
+    if (!ref || startMs === null) return 0;
+    const [people, own] = await Promise.all([this.quickAddPeople().catch(() => []), this.ownerEmails()]);
+    const ids = await this.contactsOf(item, people, own);
+    const day = ymd(new Date(startMs));
+    const ledger = parseLedger(await this.broker.getPref(PREF_MEETING_LEDGER).catch(() => null));
+    const have = new Set(ledger);
+    const keys: string[] = [];
+    let done = 0;
+    try {
+      for (const p of ids) {
+        const key = meetingKey(ref.eventId, day, p);
+        if (have.has(key)) continue;
+        await this.logTouch(p, 'Meeting', sanitizeTitle(item.title), opIdOf(key), { day, source: 'supra-meeting', quiet: true });
+        keys.push(key);
+        done++;
+      }
+    } finally {
+      if (keys.length) await this.broker.setPref(PREF_MEETING_LEDGER, JSON.stringify(addToLedger(ledger, keys))).catch(() => undefined);
+      const m = { ...this.manualMeetings.get() };
+      delete m[ref.eventId];
+      this.manualMeetings.set(m);
+    }
+    if (done) {
+      await this.sync.refresh('core_agenda').catch(() => []);
+      await this.today.reload();
+    }
+    return done;
   }
 
   /** ADR-012 #4: open a hand-off link (sms:, tel:, mailto:, https://wa.me...). Logs the scheme only, never the address. */

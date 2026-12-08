@@ -43,7 +43,9 @@ export function suggestBlocks(plan: DayPlan, piles: ReachPiles, glances: readonl
   const out: Suggestion[] = [];
 
   // Lunch, when EatWell is in use today and lunchtime is still free.
-  if (glances.some((g) => g.app_id === 'eatwell') && !dismissed.has('lunch')) {
+  // Skipped when meal slots are active: the timeline already anchors Lunch, so Today never shows it twice (CA-3).
+  const mealSlotsActive = plan.timeline.some((e) => e.type === 'meal');
+  if (!mealSlotsActive && glances.some((g) => g.app_id === 'eatwell') && !dismissed.has('lunch')) {
     const s = slot(plan, LUNCH.length, earliest, LUNCH.from, LUNCH.to, out);
     if (s !== null) out.push({ key: 'lunch', title: 'Lunch', kind: 'event', startMin: s, endMin: s + LUNCH.length, reason: 'Lunchtime is free' });
   }

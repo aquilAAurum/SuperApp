@@ -153,6 +153,20 @@ export class CalendarService {
     await this.load(this.lastDay ?? this.today());
   }
 
+  /** Extra categories / contacts for one event (CA-9/CA-10); `null` clears them. Local to this phone. */
+  async setEventExtras(eventId: string, extras: { categories: AgendaCategory[]; people: string[] } | null): Promise<void> {
+    const s = this.settings.get();
+    const all = { ...(s.extras ?? {}) };
+    delete all[eventId];
+    if (extras && (extras.categories.length || extras.people.length)) all[eventId] = extras;
+    const kept = Object.fromEntries(Object.entries(all).slice(-MAX_EVENT_CHOICES));
+    const next: CalendarSettings = { ...s };
+    if (Object.keys(kept).length) next.extras = kept;
+    else delete next.extras;
+    await this.save(next);
+    await this.load(this.lastDay ?? this.today());
+  }
+
   /** Who is invited (read when the event sheet opens; never stored or logged). */
   async attendees(item: AgendaItem): Promise<Attendee[]> {
     const ref = eventRef(item);

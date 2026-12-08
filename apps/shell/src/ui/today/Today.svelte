@@ -11,7 +11,10 @@
   import { isLauncherApp } from '../../host/deprecated.ts';
   import {
     appOfLink,
+    categoriesOf,
     categoryOf,
+    peopleOf,
+    upcomingMeetingMap,
     fmtClock,
     fmtDuration,
     glanceProgress,
@@ -115,7 +118,21 @@
   const nn = $derived(nowNext(plan, $now));
   const week = $derived(weekOf($items, day, $now));
   const today = $derived(ymd($now));
-  const piles = $derived(reachPiles($items, $now));
+  // CA-14c: contacts on non-declined events (matched on the phone, in memory only) → their next upcoming meeting.
+  let attendeeIds = $state<Record<string, string[]>>({});
+  $effect(() => {
+    const list = $items;
+    const t = Date.now();
+    void shell
+      .meetingPeople(list, t - 3 * 86_400_000, t + 30 * 86_400_000)
+      .then((r) => {
+        attendeeIds = r;
+        void shell.runMeetingLog(); // CA-12: finished meetings are logged once, idempotently
+      })
+      .catch(() => undefined);
+  });
+  const scheduled = $derived(upcomingMeetingMap($items, (i) => attendeeIds[i.id] ?? peopleOf(i), $now.getTime()));
+  const piles = $derived(reachPiles($items, $now, 7, scheduled));
   const dueCount = $derived(piles.aging.length + piles.stale.length);
   const open = $derived(openSummary(plan));
   // ADR-012 #5: local suggestions, never synced; Accept makes a normal item, Dismiss hides it today.
@@ -197,7 +214,8 @@
     if (!personId) return activate(e.item);
     const name = e.item.title.replace(/^Reach out to /, '');
     const status = e.neverTouched ? 'No touch logged yet' : e.daysOverdue === 0 ? 'Due today' : `${e.daysOverdue} day${e.daysOverdue === 1 ? '' : 's'} overdue`;
-    shell.contactSheet.set({ personId, name, status });
+    const up = scheduled.get(personId);
+    shell.contactSheet.set({ personId, name, status, ...(up ? { scheduledMs: up.startMs } : {}) });
   }
 
   function activate(i: AgendaItem) {
@@ -375,7 +393,7 @@
       : e.slot.state === 'logged'
         ? `${e.label} at ${fmtClock(e.startMin)}, logged: ${e.slot.name}.`
         : `${e.label} at ${fmtClock(e.startMin)}. Log or plan. Opens EatWell.`;
-  const mealLink = (e: MealEntry) => (e.slot.state === 'planned' ? 'superapp://eatwell/plan' : e.slot.state === 'logged' ? 'superapp://eatwell/' : `superapp://eatwell/add?meal=${e.meal}`);
+  const mealLink = (e: MealEntry) => (e.slot.state === 'planned' ? `superapp://eatwell/add?meal=${e.meal}` : e.slot.state === 'logged' ? 'superapp://eatwell/' : `superapp://eatwell/add?meal=${e.meal}`);
 
   const until = (min: number) => fmtDuration(Math.max(0, min - minutesOf($now)));
   const windowLen = $derived(nn.focusWindow ? nn.focusWindow.endMin - nn.focusWindow.startMin : 0);
@@ -533,7 +551,7 @@
                   <span class="t">{e.item.title}</span>
                   <span class="meta num">
                     {e.endMin > e.startMin ? `${fmtClock(e.startMin)}–${fmtClock(e.endMin)}` : fmtClock(e.startMin)} ·
-                    {#if categoryOf(e.item) === 'you'}{sourceName(e.item.source_app)}{:else}<i class="cdot" aria-hidden="true"></i>{catLabel(categoryOf(e.item))}{/if}
+                    {#if categoryOf(e.item) === 'you' && categoriesOf(e.item).length === 1}{sourceName(e.item.source_app)}{:else}<i class="cdot" aria-hidden="true"></i><span data-testid="cat-badges">{categoriesOf(e.item).map(catLabel).join(' + ')}</span>{/if}
                     {#if who}<span class="ppl" data-testid="people-indicator">· <Glyph name="user" size={14} /> {withText(who)}</span>{/if}
                   </span>
                   {#if lv}
@@ -582,31 +600,6 @@
                 <button type="button" class="person more" onclick={() => onOpen('contacts')} data-testid="aging-more">
                   <span class="avatar" aria-hidden="true">+</span>
                   <span class="pname"><span class="num">{piles.aging.length - PILE_CAP}</span> more</span><span class="visually-hidden"> in Contacts</span>
-                </button>
-              </li>
-            {/if}
-          </ul>
-        {/if}
-        {#if piles.stale.length}
-          <button type="button" class="pile" aria-expanded={showStale} aria-controls="reach-stale" onclick={() => (showStale = !showStale)} data-testid="stale-toggle">
-            <span>Stale</span><span class="badge num">{piles.stale.length}</span>
-            <span class="pile-hint">over a week</span>
-            <span class="chev" class:open={showStale}><Glyph name="chevron" size={16} /></span>
-          </button>
-          <ul id="reach-stale" class="strip" aria-label="Stale" hidden={!showStale} data-testid="reach-stale">
-            {#each piles.stale.slice(0, PILE_CAP) as e (e.item.id)}
-              <li>
-                <button type="button" class="person stale" title={nameOf(e)} onclick={() => reach(e)}>
-                  <span class="avatar" aria-hidden="true">{initialsOf(e.item.title)}</span>
-                  <span class="pname" use:fitName={nameOf(e)} data-testid="pname"></span><span class="visually-hidden">: {personLabel(e)}</span>
-                </button>
-              </li>
-            {/each}
-            {#if piles.stale.length > PILE_CAP}
-              <li>
-                <button type="button" class="person more" onclick={() => onOpen('contacts')} data-testid="stale-more">
-                  <span class="avatar" aria-hidden="true">+</span>
-                  <span class="pname"><span class="num">{piles.stale.length - PILE_CAP}</span> more</span><span class="visually-hidden"> in Contacts</span>
                 </button>
               </li>
             {/if}
@@ -678,6 +671,36 @@
         {/if}
       </ul>
   </section>
+  {/if}
+
+  <!-- CA-14: Stale contacts sit below the calendar, next to News. -->
+  {#if plan.isToday && piles.stale.length}
+    <section class="zone" aria-labelledby="stale-h" data-testid="stale-zone">
+      <h2 id="stale-h" class="visually-hidden">Stale contacts</h2>
+      <button type="button" class="pile" aria-expanded={showStale} aria-controls="reach-stale" onclick={() => (showStale = !showStale)} data-testid="stale-toggle">
+        <span>Stale</span><span class="badge num">{piles.stale.length}</span>
+        <span class="pile-hint">over a week</span>
+        <span class="chev" class:open={showStale}><Glyph name="chevron" size={16} /></span>
+      </button>
+      <ul id="reach-stale" class="strip" aria-label="Stale" hidden={!showStale} data-testid="reach-stale">
+        {#each piles.stale.slice(0, PILE_CAP) as e (e.item.id)}
+          <li>
+            <button type="button" class="person stale" title={nameOf(e)} onclick={() => reach(e)}>
+              <span class="avatar" aria-hidden="true">{initialsOf(e.item.title)}</span>
+              <span class="pname" use:fitName={nameOf(e)} data-testid="pname"></span><span class="visually-hidden">: {personLabel(e)}</span>
+            </button>
+          </li>
+        {/each}
+        {#if piles.stale.length > PILE_CAP}
+          <li>
+            <button type="button" class="person more" onclick={() => onOpen('contacts')} data-testid="stale-more">
+              <span class="avatar" aria-hidden="true">+</span>
+              <span class="pname"><span class="num">{piles.stale.length - PILE_CAP}</span> more</span><span class="visually-hidden"> in Contacts</span>
+            </button>
+          </li>
+        {/if}
+      </ul>
+    </section>
   {/if}
 
   <!-- Footer: local news digest (ADR-014) -->

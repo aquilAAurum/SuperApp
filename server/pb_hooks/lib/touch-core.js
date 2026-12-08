@@ -41,7 +41,9 @@ function validateTouch(body, now) {
     if (ymd(d) !== String(b.day) || Math.abs(d.getTime() - base.getTime()) > 36 * 3600 * 1000) return { ok: false, message: "day must be within a day of today." };
     day = String(b.day);
   }
-  return { ok: true, value: { opId: opId, person: person, kind: kind, note: note.trim(), day: day } };
+  // CA-12: auto-logged meetings say so; any other source is ignored (never client-chosen free text).
+  var source = String(b.source || "") === "supra-meeting" ? "supra-meeting" : "supra-today";
+  return { ok: true, value: { opId: opId, person: person, kind: kind, note: note.trim(), day: day, source: source } };
 }
 
 /** The person's patch, as the Contacts app writes it: last_touch moves; a next_touch that has passed is cleared so the cadence takes over. */

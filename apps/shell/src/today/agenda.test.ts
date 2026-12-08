@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { routeOfLink, appOfLink, categoryOf, fmtClock, fmtClock24, isFyi, matchesFilter, fmtDuration, glanceProgress, initialsOf, NEVER_TOUCHED_NOTE, nowNext, openSummary, parseWhen, planDay, mealSlots, reachPiles, shortName, weekOf, type AgendaItem } from './agenda.ts';
+import { routeOfLink, appOfLink, categoryOf, fmtClock, fmtClock24, isFyi, matchesFilter, fmtDuration, glanceProgress, initialsOf, NEVER_TOUCHED_NOTE, nowNext, openSummary, parseWhen, planDay, mealSlots, reachPiles, shortName, weekOf, categoriesOf, extrasOf, peopleOf, withExtras, upcomingMeetingMap, scheduledLabel, type AgendaItem } from './agenda.ts';
 
 const at = (h: number, m = 0) => new Date(2026, 10, 28, h, m); // Sat 28 Nov 2026
 const item = (p: Partial<AgendaItem> & Pick<AgendaItem, 'start'>): AgendaItem => ({ id: p.title ?? p.start, kind: 'event', title: 'x', source_app: 'shell', status: 'open', ...p });
@@ -208,5 +208,44 @@ describe('meal slots (CA-3)', () => {
     expect(names.indexOf('Noon call')).toBeLessThan(names.indexOf('Lunch'));
     expect(plan.freeMinutes).toBe(planDay([noon], '2026-11-28', at(6)).freeMinutes);
     expect(planDay([], '2026-11-28', at(6)).timeline.some((e) => e.type === 'meal')).toBe(false);
+  });
+});
+
+describe('CA-9/CA-10 extras', () => {
+  const A = 'a'.repeat(15);
+  const B = 'b'.repeat(15);
+  it('round-trips extra categories and people through the hidden notes tag', () => {
+    const notes = withExtras('keep me', ['partner', 'kid1'], [A, B]);
+    expect(notes.startsWith('keep me')).toBe(true);
+    expect(extrasOf({ notes })).toEqual({ categories: ['partner', 'kid1'], people: [A, B] });
+    expect(withExtras(notes, [], [])).toBe('keep me');
+  });
+  it('lists primary category first then extras, and every linked person once', () => {
+    const i = item({ title: 'Dinner', start: '2026-11-28T18:00', category: 'you', person: A, notes: withExtras('', ['partner'], [A, B]) });
+    expect(categoriesOf(i)).toEqual(['you', 'partner']);
+    expect(peopleOf(i)).toEqual([A, B]);
+  });
+  it('rejects malformed ids', () => {
+    expect(extrasOf({ notes: '⟦x cat:nope,family ppl:short⟧' })).toEqual({ categories: ['family'], people: [] });
+  });
+});
+
+describe('CA-14c scheduled meetings', () => {
+  const P = 'p'.repeat(15);
+  const meeting = (over: Partial<AgendaItem> = {}) => item({ title: 'Sync', start: '2026-11-28T16:00', end: '2026-11-28T17:00', ...over });
+  it('maps people to their soonest future meeting and ignores past, all-day and non-open events', () => {
+    const m = upcomingMeetingMap([meeting(), meeting({ id: 'later', start: '2026-11-29T09:00' }), meeting({ id: 'past', start: '2026-11-28T08:00' }), meeting({ id: 'ad', all_day: true }), meeting({ id: 'sk', status: 'skipped' })], () => [P], at(10).getTime());
+    expect(m.size).toBe(1);
+    expect(m.get(P)?.startMs).toBe(new Date(2026, 10, 28, 16, 0).getTime());
+  });
+  it('removes a scheduled contact from aging and stale', () => {
+    const task = (p: string, start: string) => item({ title: `Reach out to ${p}`, kind: 'task', person: p.repeat(15), start });
+    const piles = reachPiles([task('a', '2026-11-27'), task('b', '2026-11-01')], at(10), 7, new Map([['a'.repeat(15), {}], ['b'.repeat(15), {}]]));
+    expect(piles.aging).toEqual([]);
+    expect(piles.stale).toEqual([]);
+    expect(reachPiles([task('a', '2026-11-27')], at(10)).aging).toHaveLength(1);
+  });
+  it('words the label as Scheduled · Day Time', () => {
+    expect(scheduledLabel(new Date(2026, 10, 30, 14, 30).getTime())).toBe('Scheduled · Mon 2:30 PM');
   });
 });

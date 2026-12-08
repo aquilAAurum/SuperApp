@@ -43,6 +43,7 @@
   },
   "deepLinks": [
     "/person/:id?add_email",
+    "/org/:id",
     "/new?name&email"
   ],
   "intents": [],

@@ -26,6 +26,9 @@ export interface AgendaItem {
   /** Where it is (Navigate button only). Phone-calendar items hold it in memory; it is never in the snapshot or a notification (ADR-020 #10). */
   location?: string | null;
   category?: AgendaCategory | '' | null;
+  /** Phone-calendar items only (CA-9/CA-10): extra categories / contact ids the owner added, kept in the local calendar settings. */
+  categories?: AgendaCategory[];
+  people?: string[];
   commitment?: Commitment | '' | null;
   deleted?: boolean;
   version?: number;
@@ -41,6 +44,46 @@ export const CATEGORIES: readonly { value: AgendaCategory; label: string }[] = [
 ];
 
 export const categoryOf = (i: AgendaItem): AgendaCategory => (i.category ? i.category : 'you');
+
+/**
+ * CA-9/CA-10: extra categories and attendee ids ride in a hidden `notes` tag, `⟦x cat:partner,kid1 ppl:<id>,<id>⟧`,
+ * so the synced core_agenda schema is unchanged. `category` stays the primary; `person` the first attendee.
+ */
+const EXTRAS_RE = /⟦x(?: cat:([a-z0-9,]*))?(?: ppl:([a-z0-9,]*))?⟧/;
+const CAT_IDS = new Set<string>(['you', 'partner', 'kid1', 'kid2', 'family', 'fyi']);
+export const MAX_EXTRA_PEOPLE = 12;
+
+export function extrasOf(i: Pick<AgendaItem, 'notes'>): { categories: AgendaCategory[]; people: string[] } {
+  const m = EXTRAS_RE.exec(i.notes ?? '');
+  const split = (s: string | undefined) => (s ? s.split(',').filter(Boolean) : []);
+  return {
+    categories: split(m?.[1]).filter((c): c is AgendaCategory => CAT_IDS.has(c)),
+    people: split(m?.[2]).filter((p) => /^[a-z0-9]{15}$/.test(p)).slice(0, MAX_EXTRA_PEOPLE),
+  };
+}
+
+/** `notes` text with the hidden tag replaced (or removed when there is nothing to store). */
+export function withExtras(notes: string | null | undefined, categories: readonly AgendaCategory[], people: readonly string[]): string {
+  const base = (notes ?? '').replace(EXTRAS_RE, '').trim();
+  const cat = categories.filter((c) => CAT_IDS.has(c));
+  const ppl = people.filter((p) => /^[a-z0-9]{15}$/.test(p)).slice(0, MAX_EXTRA_PEOPLE);
+  if (!cat.length && !ppl.length) return base;
+  const tag = `⟦x${cat.length ? ` cat:${cat.join(',')}` : ''}${ppl.length ? ` ppl:${ppl.join(',')}` : ''}⟧`;
+  return base ? `${base}\n${tag}` : tag;
+}
+
+/** Primary category first, then any extras, no repeats (CA-9: "Nick + Kaylin"). */
+export const categoriesOf = (i: AgendaItem): AgendaCategory[] => [...new Set([categoryOf(i), ...(i.categories ?? []), ...extrasOf(i).categories])];
+
+/** Every contact an item links to: its `person` field, the person in its deep link, and any added people (CA-10). */
+export function peopleOf(i: Pick<AgendaItem, 'person' | 'deep_link' | 'notes' | 'people'>): string[] {
+  const ids: string[] = [];
+  if (i.person && /^[a-z0-9]{15}$/.test(i.person)) ids.push(i.person);
+  const m = /^superapp:\/\/contacts\/person\/([a-z0-9]{15})$/.exec(i.deep_link ?? '');
+  if (m) ids.push(m[1]!);
+  ids.push(...(i.people ?? []).filter((p) => /^[a-z0-9]{15}$/.test(p)), ...extrasOf(i).people);
+  return [...new Set(ids)];
+}
 /** Passive items: marked FYI, or in the FYI category. Hard commitments are everything else. */
 export const isFyi = (i: AgendaItem) => i.commitment === 'fyi' || i.category === 'fyi';
 
@@ -372,11 +415,13 @@ const dayDiff = (a: string, b: string) => Math.round((Date.parse(a) - Date.parse
  * People to reach (ADR-012 #8): open reach-out tasks (task + person) due today or earlier, split
  * into Aging (≤ 7 days overdue, including every never-touched contact's first week) and Stale.
  */
-export function reachPiles(items: readonly AgendaItem[], now: Date, staleAfterDays = 7): ReachPiles {
+export function reachPiles(items: readonly AgendaItem[], now: Date, staleAfterDays = 7, scheduled?: ReadonlyMap<string, unknown>): ReachPiles {
   const today = ymd(now);
   const entries: ReachEntry[] = [];
   for (const item of items) {
     if (item.deleted || item.kind !== 'task' || !item.person || !isOpen(item)) continue;
+    // CA-14c: someone you already have a meeting with is not an overdue reach-out.
+    if (scheduled?.has(item.person)) continue;
     const s = parseWhen(item.start);
     if (!s || s.day > today) continue;
     entries.push({ item, daysOverdue: dayDiff(today, s.day), neverTouched: item.notes === NEVER_TOUCHED_NOTE });
@@ -386,6 +431,44 @@ export function reachPiles(items: readonly AgendaItem[], now: Date, staleAfterDa
     aging: entries.filter((e) => e.daysOverdue <= staleAfterDays),
     stale: entries.filter((e) => e.daysOverdue > staleAfterDays),
   };
+}
+
+/** Epoch ms of a timed item's local `start`/`end` stamp, or null (all-day, malformed). */
+export function stampMs(s: string | null | undefined): number | null {
+  const w = parseWhen(s);
+  if (!w || w.min === null) return null;
+  const [y, m, d] = w.day.split('-').map(Number) as [number, number, number];
+  return new Date(y, m - 1, d, Math.floor(w.min / 60), w.min % 60).getTime();
+}
+
+export interface UpcomingMeeting {
+  startMs: number;
+  title: string;
+}
+
+/**
+ * CA-14c: personId → the soonest upcoming meeting (`startMs > nowMs`) with them. Only open, timed events;
+ * declined and cancelled events never reach the agenda, so they never count (health reverts by itself).
+ */
+export function upcomingMeetingMap(items: readonly AgendaItem[], personsOf: (i: AgendaItem) => readonly string[], nowMs: number): Map<string, UpcomingMeeting> {
+  const out = new Map<string, UpcomingMeeting>();
+  for (const i of items) {
+    if (i.deleted || i.kind !== 'event' || i.all_day || !isOpen(i)) continue;
+    const startMs = stampMs(i.start);
+    if (startMs === null || startMs <= nowMs) continue;
+    for (const id of personsOf(i)) {
+      const cur = out.get(id);
+      if (!cur || startMs < cur.startMs) out.set(id, { startMs, title: i.title });
+    }
+  }
+  return out;
+}
+
+/** `Scheduled · Tue 2:30 PM` (CA-14c). */
+export function scheduledLabel(startMs: number): string {
+  const d = new Date(startMs);
+  const wd = d.toLocaleDateString('en-US', { weekday: 'short' });
+  return `Scheduled · ${wd} ${fmtClock(d.getHours() * 60 + d.getMinutes())}`;
 }
 
 /** One-line summary of the open hours left in a day plan: `08:45–21:00 · 12 h 15 min open`. */

@@ -8,14 +8,27 @@
   import { newRecordId } from '../../core/ids.ts';
   import type { ContactSheet, Shell } from '../../shell.ts';
   import { handOffs, kindFor, TOUCH_KINDS, type CorePerson, type HandOff, type TouchKind } from '../../today/people.ts';
-  import { addDays, initialsOf, ymd } from '../../today/agenda.ts';
+  import { addDays, initialsOf, scheduledLabel, ymd } from '../../today/agenda.ts';
   import { showToast } from '../store.ts';
   import Glyph from '../Glyph.svelte';
 
   const { shell, sheet, onOpenContacts }: { shell: Shell; sheet: ContactSheet; onOpenContacts: (personId: string) => void } = $props();
 
   let person = $state<CorePerson | null>(null);
+  let card = $state<Awaited<ReturnType<Shell['contactCard']>>>(null);
   let loading = $state(true);
+  // CA-14c: an upcoming meeting upgrades health to Strong; last_touch is never rewritten, so it reverts if the meeting goes.
+  // svelte-ignore state_referenced_locally
+  const scheduled = sheet.scheduledMs ? scheduledLabel(sheet.scheduledMs) : null;
+  // Model C relationship health from the days to the next reach-out (overdue / due / soon / on track).
+  const healthText = $derived.by(() => {
+    if (scheduled) return scheduled;
+    const d = card?.dueDays;
+    if (d === null || d === undefined) return sheet.status;
+    return d < 0 ? `Overdue · ${-d} day${d === -1 ? '' : 's'}` : d === 0 ? 'Due today' : d <= 7 ? `Soon · ${d} day${d === 1 ? '' : 's'}` : 'On track';
+  });
+  const strong = $derived(!!scheduled || (card?.dueDays ?? -1) > 7);
+  const lastText = $derived(card?.lastTouch ? new Date(`${card.lastTouch}T12:00`).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }) : 'None logged');
   let kind = $state<TouchKind>('Message');
   let note = $state('');
   let saving = $state(false);
@@ -26,6 +39,7 @@
   const glyph = (h: HandOff) => (h.channel === 'call' ? 'phone' : h.channel === 'email' ? 'mail' : 'message');
 
   onMount(() => {
+    void shell.contactCard(sheet.personId).then((c) => (card = c));
     void shell.person(sheet.personId).then((p) => {
       person = p;
       loading = false;
@@ -137,10 +151,27 @@
   <div class="who">
     <span class="avatar" aria-hidden="true">{initialsOf(sheet.name)}</span>
     <div>
-      <h2 id="cs-h" tabindex="-1" bind:this={heading}>{sheet.name}</h2>
-      <p class="muted">{sheet.status}</p>
+      <!-- CA-14: the name opens the full Contact card. -->
+      <h2 id="cs-h" tabindex="-1" bind:this={heading}><button type="button" class="namelink" onclick={() => onOpenContacts(sheet.personId)} aria-label={`${sheet.name}, open full contact card`} data-testid="cs-name">{sheet.name}</button></h2>
+      <p class="muted" data-testid="cs-health" data-strong={strong ? 'true' : undefined}>{healthText}</p>
     </div>
   </div>
+
+  <details class="detail" data-testid="cs-details">
+    <summary>About this contact</summary>
+    <dl>
+      <dt>Position</dt>
+      <dd data-testid="cs-position">{card?.position || '—'}</dd>
+      <dt>Company</dt>
+      <dd data-testid="cs-company">
+        {#if card?.org}<button type="button" class="link" onclick={() => (shell.contactSheet.set(null), shell.openLink(`superapp://contacts/org/${card!.org!.id}`))}>{card.org.title}</button>{:else}—{/if}
+      </dd>
+      <dt>Last touchpoint</dt>
+      <dd data-testid="cs-last">{lastText}</dd>
+      <dt>Relationship health</dt>
+      <dd>{healthText}</dd>
+    </dl>
+  </details>
 
   {#if loading}
     <p class="muted">Loading…</p>
@@ -253,6 +284,41 @@
   .muted {
     margin: 0;
     color: var(--color-text-muted);
+  }
+  .namelink {
+    min-height: var(--tap-target);
+    padding: 0;
+    border: 0;
+    background: none;
+    font: inherit;
+    color: inherit;
+    text-align: left;
+    text-decoration: underline;
+    text-decoration-color: var(--color-border);
+    text-underline-offset: 3px;
+  }
+  .detail {
+    margin-bottom: var(--space-3);
+  }
+  .detail summary {
+    min-height: var(--tap-target);
+    display: flex;
+    align-items: center;
+    cursor: pointer;
+    font-weight: var(--weight-semibold);
+  }
+  .detail dl {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: var(--space-1) var(--space-3);
+    margin: 0;
+  }
+  .detail dt {
+    color: var(--color-text-muted);
+  }
+  .detail dd {
+    margin: 0;
+    overflow-wrap: anywhere;
   }
   .handoffs {
     list-style: none;
