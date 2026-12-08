@@ -122,6 +122,7 @@ export function daySwipe(node: HTMLElement, initial: DaySwipeOptions) {
   let t0 = 0;
   let axis: 'horizontal' | 'vertical' | null = null;
   let moved = false;
+  let release: ReturnType<typeof setTimeout> | undefined;
 
   const down = (e: PointerEvent) => {
     if (id !== null || (e.pointerType === 'mouse' && e.button !== 0)) return;
@@ -144,8 +145,14 @@ export function daySwipe(node: HTMLElement, initial: DaySwipeOptions) {
     const step = axis === 'horizontal' ? dayStep(e.clientX - x0, e.timeStamp - t0) : 0;
     id = null;
     axis = null;
-    if (step !== 0) opts.onStep(step);
-    else moved = false;
+    if (step !== 0) {
+      opts.onStep(step);
+      // Android WebView often sends no click after a touch swipe; only a same-turn synthetic click is swallowed.
+      clearTimeout(release);
+      release = setTimeout(() => {
+        moved = false;
+      }, 0);
+    } else moved = false;
   };
   const cancel = () => {
     id = null;
@@ -171,6 +178,7 @@ export function daySwipe(node: HTMLElement, initial: DaySwipeOptions) {
       opts = next;
     },
     destroy() {
+      clearTimeout(release);
       node.removeEventListener('pointerdown', down);
       node.removeEventListener('pointermove', move);
       node.removeEventListener('pointerup', up);

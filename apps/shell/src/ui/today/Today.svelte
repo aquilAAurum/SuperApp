@@ -267,6 +267,11 @@
   function fitName(node: HTMLElement, full: string) {
     let name = full;
     const fit = () => {
+      // Hidden (collapsed Stale) chips have no width yet: show the full name until they are measured.
+      if (node.clientWidth === 0) {
+        node.textContent = name;
+        return;
+      }
       node.textContent = chipName(name, (c) => {
         node.textContent = c;
         return node.scrollWidth <= node.clientWidth;
@@ -275,12 +280,18 @@
     fit();
     window.addEventListener('resize', fit);
     void document.fonts?.ready.then(fit);
+    // Expanding Stale (or any layout change) re-fits; fit() only rewrites the text, so it cannot loop on width.
+    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(fit) : null;
+    ro?.observe(node);
     return {
       update(next: string) {
         name = next;
         fit();
       },
-      destroy: () => window.removeEventListener('resize', fit),
+      destroy() {
+        window.removeEventListener('resize', fit);
+        ro?.disconnect();
+      },
     };
   }
   const nameOf = (e: ReachEntry) => e.item.title.replace(/^Reach out to /, '');

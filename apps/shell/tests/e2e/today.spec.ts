@@ -50,13 +50,25 @@ test.describe('Today home (SA-2026-009)', () => {
     await expect(page.getByTestId('tile-hello')).toHaveCount(0);
   });
 
-  test('people to reach: Aging first, Stale collapsed, names as First L. (ADR-012 #8)', async ({ page }) => {
+  test('P23-U1: the Agenda comes before People to reach, in the DOM and on screen', async ({ page }) => {
+    const a = (await page.locator('#agenda-h').boundingBox())!;
+    const r = (await page.locator('#reach-h').boundingBox())!;
+    expect(a.y).toBeLessThan(r.y);
+    const order = await page.evaluate(() => {
+      const ids = ['now-h', 'agenda-h', 'reach-h', 'news-h', 'apps-heading'];
+      const els = ids.map((id) => document.getElementById(id)).filter((e): e is HTMLElement => !!e);
+      return els.map((e, k) => (k === 0 ? true : !!(els[k - 1]!.compareDocumentPosition(e) & Node.DOCUMENT_POSITION_FOLLOWING)));
+    });
+    expect(order.every(Boolean)).toBe(true);
+  });
+
+  test('people to reach: Aging first, Stale collapsed, full names when they fit (ADR-012 #8, P23-U2)', async ({ page }) => {
     await expect(page.getByTestId('reach-count')).toHaveText('3 overdue');
     const aging = page.getByTestId('reach-aging');
     await expect(aging.getByRole('button')).toHaveCount(2);
-    await expect(aging.getByRole('button').first()).toHaveAccessibleName(/^Ben O\.\s?: Reach out to Ben Okafor, 3 days overdue$/);
-    await expect(aging.getByRole('button').nth(1)).toHaveAccessibleName(/^Joey L\.\s?: Reach out to Joey Li, no touch logged yet$/);
-    await expect(aging).toContainText('Ben O.');
+    await expect(aging.getByRole('button').first()).toHaveAccessibleName(/^Ben Okafor\s?: Reach out to Ben Okafor, 3 days overdue$/);
+    await expect(aging.getByRole('button').nth(1)).toHaveAccessibleName(/^Joey Li\s?: Reach out to Joey Li, no touch logged yet$/);
+    await expect(aging).toContainText('Ben Okafor');
     await expect(page.getByTestId('reach-stale')).toBeHidden();
     await page.getByTestId('stale-toggle').click();
     await expect(page.getByTestId('stale-toggle')).toHaveAttribute('aria-expanded', 'true');
@@ -219,4 +231,171 @@ test('a foreign agenda link opens its own app', async ({ page, server }) => {
   await page.getByRole('list', { name: 'All day' }).getByRole('button', { name: /Weigh-in day/ }).click();
   await expect(page.locator('iframe[data-app-id="eatwell"]')).toBeVisible({ timeout: 10_000 });
   await expect(page.locator('iframe[data-app-id="contacts"]')).toHaveCount(0);
+});
+
+// ---- Sprint P2-3 S2 (weather) and S2b (Today UX) ----------------------------------------------------
+const TOMORROW = '2026-11-29';
+const pad2 = (n: number) => String(n).padStart(2, '0');
+/** 96 quarter-hour `core_forecast` slots for a local day; `patch(minute)` overrides fields per slot. */
+const slotsFor = (day: string, patch: (min: number) => Record<string, unknown> = () => ({})) =>
+  Array.from({ length: 96 }, (_, k) => ({ t: `${day}T${pad2(Math.floor(k / 4))}:${pad2((k % 4) * 15)}-05:00`, temp: 52, pop: 70, type: 'rain', sky: 90, thunder: 0, gust: 5, out: 'likely', out_why: 'Rain 70 %', drive: 'ok', drive_why: '', ...patch(k * 15) }));
+function seedForecast(server: MockServer, issued = '2026-11-28T09:45:00', patch?: (min: number) => Record<string, unknown>) {
+  server.ops.apply({ opId: 'fc-op-1-xxxxxxxx', collection: 'core_forecast', recordId: 'forecast0000001', op: 'create', payload: { app_id: 'weather', date: DAY, place_name: 'Milford', issued_at: issued, slots: slotsFor(DAY, patch) } });
+  server.ops.apply({ opId: 'fc-op-2-xxxxxxxx', collection: 'core_forecast', recordId: 'forecast0000002', op: 'create', payload: { app_id: 'weather', date: TOMORROW, place_name: 'Milford', issued_at: issued, slots: slotsFor(TOMORROW, patch) } });
+}
+const item = (server: MockServer, n: number, payload: Record<string, unknown>) => server.ops.apply({ opId: `ux-op-${n}-xxxxxxxx`, collection: 'core_agenda', recordId: `ux${String(n).padStart(13, '0')}`, op: 'create', payload: { source_app: 'shell', status: 'open', kind: 'event', ...payload } });
+
+test.describe('Weather on Today (P23-W2..W7)', () => {
+  test.beforeEach(async ({ page }) => {
+    await page.clock.setFixedTime(new Date(2026, 10, 28, 10, 2));
+  });
+
+  test('a timed event shows the outdoor line; all-day items and untimed days show none; the Event sheet has the fuller card', async ({ page, server }) => {
+    seedForecast(server);
+    item(server, 1, { title: 'Standup', start: `${DAY}T09:00`, end: `${DAY}T09:30` });
+    item(server, 2, { kind: 'date', title: 'Town holiday', start: DAY, all_day: true });
+    item(server, 3, { title: 'Dentist', start: `${TOMORROW}T15:00`, end: `${TOMORROW}T15:45` });
+    await signIn(page);
+    const row = page.getByTestId('agenda-ux0000000000001');
+    await expect(row.getByTestId('wx-line')).toHaveText('Rain 70% · 52°');
+    await expect(row.getByRole('button')).toHaveCount(1); // the weather is inside the title button: no new tap target
+    await expect(row.getByRole('button')).toHaveAccessibleName(/Weather: Rain 70%, 52 degrees\.$/);
+    await expect(page.getByRole('list', { name: 'All day' }).getByTestId('wx-line')).toHaveCount(0);
+    // Tomorrow, 3 pm (P23-W3).
+    await page.locator(`.week [data-day="${TOMORROW}"]`).click();
+    await expect(page.getByTestId('agenda-ux0000000000003').getByTestId('wx-line')).toHaveText('Rain 70% · 52°');
+  });
+
+  test('a drive buffer with a bad verdict replaces the outdoor line; "ok" keeps it (P23-W4)', async ({ page, server }) => {
+    seedForecast(server, undefined, (min) => (min >= 17 * 60 && min < 18 * 60 ? { type: 'snow', drive: 'likely', drive_why: 'Freezing rain' } : {}));
+    item(server, 1, { title: 'Pick up Maya', start: `${DAY}T17:30`, end: `${DAY}T18:00` });
+    item(server, 2, { title: 'Drive: Pick up Maya', start: `${DAY}T17:05`, end: `${DAY}T17:30` });
+    item(server, 3, { title: 'Dentist', start: `${DAY}T15:00`, end: `${DAY}T15:45` });
+    item(server, 4, { title: 'Drive: Dentist', start: `${DAY}T14:35`, end: `${DAY}T15:00` });
+    await signIn(page);
+    const pick = page.getByTestId('agenda-ux0000000000001');
+    await expect(pick.getByTestId('wx-line')).toHaveText('Slippery roads: allow extra time');
+    await expect(pick.getByTestId('wx-line')).toHaveClass(/warn/);
+    await expect(page.getByTestId('agenda-ux0000000000003').getByTestId('wx-line')).toHaveText('Rain 70% · 52°');
+    // The Event sheet card (calendar events only, which exist on the phone) is covered by forecast.test.ts.
+    await expect(pick.getByRole('button')).toHaveAccessibleName(/Drive warning: Slippery roads, allow extra time\.$/);
+  });
+
+  test('a forecast older than 3 hours says when it was issued (P23-W5)', async ({ page, server }) => {
+    seedForecast(server, '2026-11-28T05:30:00');
+    item(server, 1, { title: 'Standup', start: `${DAY}T09:00`, end: `${DAY}T09:30` });
+    await signIn(page);
+    await expect(page.getByTestId('agenda-ux0000000000001').getByTestId('wx-line')).toHaveText('Rain 70% · 52° · as of 05:30');
+  });
+
+  test('no forecast, no line, no error row (P23-W3)', async ({ page, server }) => {
+    item(server, 1, { title: 'Standup', start: `${DAY}T09:00`, end: `${DAY}T09:30` });
+    await signIn(page);
+    await expect(page.getByTestId('timeline')).toContainText('Standup');
+    await expect(page.getByTestId('wx-line')).toHaveCount(0);
+  });
+
+  test('the shell never writes core_forecast (T-60)', async ({ page, server }) => {
+    seedForecast(server);
+    item(server, 1, { title: 'Standup', start: `${DAY}T09:00`, end: `${DAY}T09:30` });
+    await signIn(page);
+    await expect(page.getByTestId('wx-line')).toBeVisible();
+    expect(server.ops.liveRecords('core_forecast')).toHaveLength(2);
+    expect(server.ops.liveRecords('core_forecast').every((r) => r.version === 1)).toBe(true);
+  });
+});
+
+test.describe('Today UX (P23-U2, U4..U6)', () => {
+  test.beforeEach(async ({ page, server }) => {
+    await page.clock.setFixedTime(new Date(2026, 10, 28, 10, 2));
+    seed(server);
+    server.ops.apply({ opId: 'seed-op-long-xxxx', collection: 'core_agenda', recordId: rid(30), op: 'create', payload: { kind: 'task', title: 'Reach out to Alexandra Montgomery-Smith', start: DAY, all_day: true, source_app: 'contacts', person: 'person000000009', deep_link: 'superapp://contacts/person/person000000009', status: 'open' } });
+    server.ops.apply({ opId: 'seed-op-ava-xxxxx', collection: 'core_people', recordId: 'person000000009', op: 'create', payload: { displayName: 'Alexandra Montgomery-Smith', phones: [], emails: [], sourceIds: {} } });
+    server.ops.apply({ opId: 'seed-op-lunch-xxx', collection: 'core_agenda', recordId: rid(31), op: 'create', payload: { kind: 'event', title: 'Coffee catch-up', start: `${DAY}T15:00`, end: `${DAY}T15:30`, source_app: 'shell', status: 'open', category: 'partner', person: 'person000000009' } });
+    await signIn(page);
+    await expect(page.getByTestId('timeline')).toContainText('Lunch with Sam');
+  });
+
+  test('P23-U2: long names abbreviate cleanly with zero clipping at 360 px and 130% font', async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 780 });
+    await page.addStyleTag({ content: 'html { font-size: 130% !important; }' });
+    const names = page.getByTestId('reach-aging').getByTestId('pname');
+    await expect(names).toHaveCount(3);
+    const m = await names.evaluateAll((els) => els.map((e) => ({ text: e.textContent, fits: e.scrollWidth <= e.clientWidth })));
+    expect(m.every((x) => x.fits)).toBe(true);
+    const long = m.find((x) => /^Alexandr|^Alexandra|^A\. /.test(x.text ?? ''))!;
+    expect(long.text).not.toBe('Alexandra Montgomery-Smith');
+    // The full name stays in the accessible name and the tooltip.
+    const chip = page.getByTestId('reach-aging').getByRole('button', { name: /Alexandra Montgomery-Smith/ });
+    await expect(chip).toHaveAttribute('title', 'Alexandra Montgomery-Smith');
+    // Short names are untouched.
+    expect(m.map((x) => x.text)).toContain('Ben Okafor');
+  });
+
+  test('P23-U4: a horizontal swipe changes the day; a vertical one does not; a task swipe still resolves the task', async ({ page }) => {
+    const zones = page.locator('.zones');
+    const box = (await zones.boundingBox())!;
+    const y = box.y + 40;
+    const drag = async (x0: number, x1: number, dy = 0) => {
+      await page.mouse.move(x0, y);
+      await page.mouse.down();
+      for (let s = 1; s <= 8; s++) await page.mouse.move(x0 + ((x1 - x0) * s) / 8, y + (dy * s) / 8);
+      await page.mouse.up();
+    };
+    await drag(300, 100); // left → next day
+    await expect(page.getByRole('heading', { level: 1 })).toContainText('Nov 29');
+    await expect(page.getByTestId('day-live')).toContainText(/Sunday.*29/);
+    await drag(100, 300); // right → previous day
+    await expect(page.getByRole('heading', { level: 1 })).toContainText('Nov 28');
+    await drag(300, 100, 160); // mostly vertical: stays
+    await expect(page.getByRole('heading', { level: 1 })).toContainText('Nov 28');
+    await drag(300, 330); // too short
+    await expect(page.getByRole('heading', { level: 1 })).toContainText('Nov 28');
+    // The People strip scrolls by itself and never changes the day.
+    const strip = (await page.getByTestId('reach-aging').boundingBox())!;
+    await page.mouse.move(strip.x + strip.width - 40, strip.y + 40);
+    await page.mouse.down();
+    await page.mouse.move(strip.x + 40, strip.y + 40, { steps: 8 });
+    await page.mouse.up();
+    await expect(page.getByRole('heading', { level: 1 })).toContainText('Nov 28');
+  });
+
+  test('P23-U4: Left/Right on the week strip change the day, Alt+Arrow or PageUp/PageDown change the week, Tab is free', async ({ page }) => {
+    const today = page.locator('.week [data-day="2026-11-28"]');
+    await today.focus();
+    await page.keyboard.press('ArrowRight');
+    await expect(page.locator('.week [data-day="2026-11-29"]')).toBeFocused();
+    await expect(page.locator('.week [data-day="2026-11-29"]')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByTestId('day-live')).toContainText(/Sunday.*29/);
+    await page.keyboard.press('ArrowLeft');
+    await expect(page.locator('.week [data-day="2026-11-28"]')).toBeFocused();
+    await page.keyboard.press('PageDown');
+    await expect(page.getByRole('heading', { level: 1 })).toContainText('Dec 5');
+    await page.keyboard.press('Alt+ArrowLeft');
+    await expect(page.getByRole('heading', { level: 1 })).toContainText('Nov 28');
+    await page.keyboard.press('Tab');
+    await expect(page.locator('.week [data-day="2026-11-28"]')).not.toBeFocused();
+  });
+
+  test('P23-U5: days fade in within 200 ms, and instantly under reduced motion', async ({ page }) => {
+    await page.locator('.week [data-day="2026-11-29"]').click();
+    const fade = page.getByTestId('day-fade');
+    await expect(fade).toHaveClass(/anim/);
+    const d = await fade.evaluate((e) => ({ dur: getComputedStyle(e).animationDuration, name: getComputedStyle(e).animationName }));
+    expect(d.name).toMatch(/day-in$/);
+    expect(parseFloat(d.dur) * (d.dur.endsWith('ms') ? 1 : 1000)).toBeLessThanOrEqual(200);
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.locator('.week [data-day="2026-11-28"]').click();
+    const r = await page.getByTestId('day-fade').evaluate((e) => ({ dur: getComputedStyle(e).animationDuration, name: getComputedStyle(e).animationName }));
+    expect(parseFloat(r.dur)).toBe(0);
+    expect(r.name).not.toMatch(/day-in$/); // no translate
+  });
+
+  test('P23-U6: an agenda row shows its category chip and who it involves, inside the same button', async ({ page, server }) => {
+    void server;
+    await expect(page.getByTestId(`agenda-${rid(31)}`)).toContainText('15:00–15:30 · Partner');
+    await expect(page.getByTestId(`agenda-${rid(31)}`).getByRole('button')).toHaveCount(1);
+    await expect(page.getByTestId(`agenda-${rid(31)}`).getByTestId('people-indicator')).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByTestId(`agenda-${rid(31)}`).getByRole('button')).toHaveAccessibleName(/Coffee catch-up/);
+  });
 });

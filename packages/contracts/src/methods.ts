@@ -13,7 +13,7 @@ import { FILE_MAX_BASE64 } from './files.ts';
 export const LAUNCH_TARGET_MAX_LEN = 128;
 export const LAUNCH_URL_MAX_LEN = 2048;
 
-export type JsonSchema =Record<string, unknown>;
+export type JsonSchema = Record<string, unknown>;
 
 export interface MethodSpec {
   params: JsonSchema;
