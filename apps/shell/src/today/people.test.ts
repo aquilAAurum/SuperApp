@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { handOffs, kindFor, personIdOf, preferredChannelOf } from './people.ts';
+import { chipName, handOffs, kindFor, personIdOf, preferredChannelOf } from './people.ts';
 import { parseLaunchTarget } from '../launcher/external.ts';
 
 const ava = {
@@ -52,5 +52,39 @@ describe('contact hand-offs (ADR-012 #4)', () => {
     expect(personIdOf({ person: 'abcdefghij12345' })).toBe('abcdefghij12345');
     expect(personIdOf({ person: '', deep_link: 'superapp://contacts/person/abcdefghij12345' })).toBe('abcdefghij12345');
     expect(personIdOf({ deep_link: 'superapp://eatwell/log' })).toBeNull();
+  });
+});
+
+// P23-U2 (D03 §C.2.2): the chip name steps down only as far as the measured width requires.
+describe('chipName', () => {
+  const widthOf = (max: number) => (s: string) => [...s].length <= max;
+  it('shows the full name when it fits', () => {
+    expect(chipName('Ava Torres', widthOf(20))).toBe('Ava Torres');
+  });
+  it('steps through First L., F. Last and F. L. for a long last name', () => {
+    const name = 'Alexandra Montgomery-Smith';
+    expect(chipName(name, widthOf(26))).toBe('Alexandra Montgomery-Smith');
+    expect(chipName(name, widthOf(14))).toBe('Alexandra M.');
+    expect(chipName(name, widthOf(11))).toBe('A. M.'); // step 3 "A. Montgomery-Smith" is longer than step 2 here, so skipped
+  });
+  it('prefers F. Last over F. L. when only the first name is long', () => {
+    expect(chipName('Alexandra Li', (s) => [...s].length <= 7 && s !== 'Alexandra M.')).toBe('A. Li');
+    expect(chipName('Alexandra Li', widthOf(9))).toBe('A. Li');
+  });
+  it('keeps a short first name with a long last name as First L. before F. Last', () => {
+    expect(chipName('Al Montgomery-Smith', widthOf(5))).toBe('Al M.');
+  });
+  it('handles a single name and truncates it with an ellipsis only as the last step', () => {
+    expect(chipName('Madonna', widthOf(7))).toBe('Madonna');
+    expect(chipName('Madonna', widthOf(6))).toBe('Madon…');
+    expect(chipName('Alexandra Montgomery-Smith', widthOf(4))).toBe('Ale…');
+  });
+  it('never splits hyphenated or apostrophed names and ignores middle names', () => {
+    expect(chipName("Mary-Jane O'Neil-Ruiz", widthOf(13))).toBe('Mary-Jane O.');
+    expect(chipName('Ava Maria Torres', widthOf(10))).toBe('Ava Torres');
+    expect(chipName('  Ava   Torres ', widthOf(10))).toBe('Ava Torres');
+  });
+  it('returns an empty string for an empty name', () => {
+    expect(chipName('   ', () => true)).toBe('');
   });
 });

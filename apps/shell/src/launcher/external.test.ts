@@ -38,6 +38,29 @@ describe('launcher.open targets (SA-2026-004 §4.3, T-44)', () => {
   });
 });
 
+// I-3 (API 1.7, T-44, T-81): only https: may be longer than 128 characters, up to 2048.
+describe('launcher.open target length caps (I-3)', () => {
+  it('accepts an https: URL of 2048 characters and refuses 2049', () => {
+    expect(parseLaunchTarget('https://news.example.test/a/'.padEnd(2048, 'x'))).toMatchObject({ kind: 'url', scheme: 'https' });
+    expect(parseLaunchTarget('https://news.example.test/a/'.padEnd(2049, 'x'))).toBeNull();
+  });
+  it('accepts an https: URL of 129 characters', () => {
+    expect(parseLaunchTarget('https://news.example.test/a/'.padEnd(129, 'x'))).toMatchObject({ kind: 'url' });
+  });
+  it('keeps every other scheme at 128 characters', () => {
+    for (const prefix of ['tel:', 'sms:', 'mailto:', 'geo:']) {
+      expect(parseLaunchTarget(prefix.padEnd(128, '1')), prefix).toMatchObject({ kind: 'url' });
+      expect(parseLaunchTarget(prefix.padEnd(129, '1')), prefix).toBeNull();
+    }
+  });
+  it('still refuses disallowed schemes however long or short', () => {
+    for (const prefix of ['javascript:', 'intent://', 'http://news.example.test/']) {
+      expect(parseLaunchTarget(prefix.padEnd(100, 'x')), prefix).toBeNull();
+      expect(parseLaunchTarget(prefix.padEnd(1000, 'x')), prefix).toBeNull();
+    }
+  });
+});
+
 // Contacts 0.4.0 builds its call / text / WhatsApp / LinkedIn / email links for launcher.open: every
 // one must pass the shell's own target rules (T-44), including a hostile value from a vault note.
 import { launchUrl } from '../../../../subapps/contacts/src/model.ts';

@@ -79,6 +79,28 @@ export function handOffs(p: CorePerson): HandOff[] {
 /** The touch kind a hand-off implies, so "Log touch" after messaging is pre-selected. */
 export const kindFor = (c: HandOffChannel): TouchKind => (c === 'call' ? 'Call' : c === 'email' ? 'Email' : 'Message');
 
+/**
+ * People to reach chip text (D03 §C.2.2). Tries `First Last`, `First L.`, `F. Last`, `F. L.` in that
+ * order and returns the first the caller says fits (`fits` measures the rendered chip, never
+ * character counts); if none does, truncates `First L.` with an ellipsis. First and last are the
+ * first and last whitespace-separated words, so hyphenated and apostrophed names are never split.
+ */
+export function chipName(full: string, fits: (candidate: string) => boolean): string {
+  const words = full.trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return '';
+  const first = words[0]!;
+  const last = words.length > 1 ? words[words.length - 1]! : '';
+  const initial = (w: string) => `${[...w][0]!.toUpperCase()}.`;
+  const candidates = last ? [`${first} ${last}`, `${first} ${initial(last)}`, `${initial(first)} ${last}`, `${initial(first)} ${initial(last)}`] : [first];
+  for (const c of candidates) if (fits(c)) return c;
+  const base = [...(last ? `${first} ${initial(last)}` : first)];
+  for (let n = base.length - 1; n >= 1; n--) {
+    const c = `${base.slice(0, n).join('').trimEnd()}…`;
+    if (fits(c)) return c;
+  }
+  return `${base[0]}…`;
+}
+
 /** `superapp://contacts/person/<id>` or the item's `person` field → the contact id, or null. */
 export function personIdOf(item: { person?: string | null; deep_link?: string | null }): string | null {
   if (item.person && /^[a-z0-9]{15}$/.test(item.person)) return item.person;

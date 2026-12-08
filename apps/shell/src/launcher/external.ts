@@ -1,3 +1,5 @@
+import { LAUNCH_TARGET_MAX_LEN, LAUNCH_URL_MAX_LEN } from '@superapp/contracts';
+
 /**
  * External phone apps (SA-2026-004 §4.3, T-44). Android 11+ package visibility: every package here is
  * also listed in AndroidManifest.xml `<queries>`, or the shell cannot see or launch it. Adding an app
@@ -34,6 +36,7 @@ export type LaunchTarget = { kind: 'package'; package: string; app: ExternalApp 
  */
 export function parseLaunchTarget(target: string): LaunchTarget | null {
   const t = target.trim();
+  if (t.length > LAUNCH_URL_MAX_LEN) return null;
   const app = EXTERNAL_APPS.find((a) => a.id === t || a.package === t);
   if (app) return { kind: 'package', package: app.package, app };
   const m = /^([a-z]+):/i.exec(t);
@@ -48,6 +51,7 @@ export function parseLaunchTarget(target: string): LaunchTarget | null {
       return null;
     }
   }
-  if (/[\s<>"]/.test(t) || t.length > 2048) return null;
+  // API 1.7 (I-3): only https: may exceed 128 characters (up to 2048); every other target stays at 128.
+  if (/[\s<>"]/.test(t) || (scheme !== 'https' && t.length > LAUNCH_TARGET_MAX_LEN)) return null;
   return { kind: 'url', scheme: scheme as LaunchScheme, url: t };
 }

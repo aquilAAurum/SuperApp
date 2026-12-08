@@ -99,6 +99,47 @@ describe('TodayService', () => {
     expect(snaps.at(-1)).not.toContain('Phone calendar'); // calendar events never reach the snapshot (T-54)
   });
 
+  it('P23-U3: schedules a reach-out reminder linked to the person, once per tap, and Undo deletes it', async () => {
+    const { today } = setup();
+    const id = await today.scheduleReachOut('abcdefghij12345', 'Ava Torres', '2026-11-29', 'reachout000001');
+    expect(id).toBe('reachout000001');
+    await expect(today.scheduleReachOut('abcdefghij12345', 'Ava Torres', '2026-11-29', 'reachout000001')).rejects.toThrow(/already exists/); // a retried tap
+    await today.reload();
+    expect(today.items.get().filter((i) => i.title === 'Reach out to Ava Torres')).toEqual([
+      expect.objectContaining({ kind: 'reminder', start: '2026-11-29', all_day: true, status: 'open', source_app: 'shell', person: 'abcdefghij12345' }),
+    ]);
+    await today.cancelReachOut(id);
+    await today.reload();
+    expect(today.items.get()).toHaveLength(0);
+  });
+
+  it('P23-W2/W7: forecast stays empty until Today has loaded it; a failed read is simply no forecast', async () => {
+    const { today, engine } = setup();
+    today.paint({ items: [{ id: 'snap00000000001', kind: 'event', title: 'From snapshot', start: '2026-11-28T09:00', source_app: 'shell' }], glances: [] });
+    expect(today.forecast.get()).toEqual([]); // the snapshot paint never waits for or needs the forecast
+    await engine.data.create('weather', 'core_forecast', { app_id: 'weather', date: '2026-11-28', issued_at: '2026-11-28T09:00:00-05:00', slots: [{ t: '2026-11-28T10:00-05:00', temp: 40, pop: 10, type: 'none' }] });
+    await today.reload();
+    expect(today.forecast.get()).toEqual([]); // reload() (the paint path) does not match the forecast
+    await today.loadForecast();
+    expect(today.forecast.get()).toHaveLength(1);
+    expect(today.forecast.get()[0]!.slots[0]).toMatchObject({ temp: 40 });
+  });
+
+  it('P23-W6: phone-calendar titles never reach the outbox, the snapshot or the logs while the forecast is matched (T-54, T-59)', async () => {
+    const snaps: string[] = [];
+    const { today, engine } = setup({ snaps });
+    today.setDeviceItems([{ id: 'cal-1-1', kind: 'event', title: 'Therapy with Dr Rivera', start: '2026-11-28T15:00', end: '2026-11-28T16:00', source_app: 'calendar', notes: '1:1:2:' }]);
+    await engine.data.create('weather', 'core_forecast', { app_id: 'weather', date: '2026-11-28', issued_at: '2026-11-28T09:00:00-05:00', slots: [{ t: '2026-11-28T15:00-05:00', temp: 40, pop: 80, type: 'rain', out: 'likely' }] });
+    await today.reload();
+    await today.loadForecast();
+    const { forecastFor } = await import('./forecast.ts');
+    const f = forecastFor(today.items.get().find((i) => i.source_app === 'calendar')!, today.forecast.get(), today.items.get(), new Date(2026, 10, 28, 10, 2));
+    expect(f?.text).toMatch(/^Rain/);
+    const outbox = JSON.stringify(await engine.store.outbox());
+    expect(outbox).not.toMatch(/Therapy|Rivera/);
+    expect(snaps.join()).not.toMatch(/Therapy|Rivera/);
+  });
+
   it('protects a focus window as a focus block today', async () => {
     const { today } = setup();
     await today.startFocus(605, 750);

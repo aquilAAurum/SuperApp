@@ -32,6 +32,24 @@
     <rect x="3.5" y="5.5" width="17" height="13" rx="1.5" /><path d="m4 7 8 6 8-6" />
   {:else if name === 'inbox'}
     <path d="M4 13.5 6.5 5h11l2.5 8.5V19a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-5.5Z" /><path d="M4 13.5h4.5l1.5 2.5h4l1.5-2.5H20" />
+  {:else if name === 'sun'}
+    <circle cx="12" cy="12" r="4" /><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M5.6 18.4 7 17M17 7l1.4-1.4" />
+  {:else if name === 'cloud'}
+    <path d="M7 18h10a4 4 0 0 0 .5-8 5.5 5.5 0 0 0-10.6 1.5A3.3 3.3 0 0 0 7 18Z" />
+  {:else if name === 'rain'}
+    <path d="M7 14h10a3.5 3.5 0 0 0 .5-7 5.5 5.5 0 0 0-10.6 1.2A3 3 0 0 0 7 14Z" /><path d="M8 17l-1 3M12 17l-1 3M16 17l-1 3" />
+  {:else if name === 'snow'}
+    <path d="M12 3v18M4.2 7.5l15.6 9M4.2 16.5l15.6-9" /><path d="m9.5 4.5 2.5 2 2.5-2M9.5 19.5l2.5-2 2.5 2" />
+  {:else if name === 'wind'}
+    <path d="M3 9h11a3 3 0 1 0-3-3M3 15h15a3 3 0 1 1-3 3M3 12h7" />
+  {:else if name === 'storm'}
+    <path d="M7 14h10a3.5 3.5 0 0 0 .5-7 5.5 5.5 0 0 0-10.6 1.2A3 3 0 0 0 7 14Z" /><path d="m12.5 14-2.5 4h3.5l-2 3.5" />
+  {:else if name === 'warning'}
+    <path d="M12 4 21 19.5H3L12 4Z" /><path d="M12 10v4.5M12 17v.5" />
+  {:else if name === 'user'}
+    <circle cx="12" cy="8.5" r="3.5" /><path d="M5 20c.8-3.6 3.6-5.5 7-5.5s6.2 1.9 7 5.5" />
+  {:else if name === 'external'}
+    <path d="M14 4h6v6M20 4l-9 9" /><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5" />
   {:else if name === 'sync'}
     <path d="M20 11a8 8 0 0 0-14.6-4.5M4 13a8 8 0 0 0 14.6 4.5" /><path d="M5 3v4h4M19 21v-4h-4" />
   {:else}

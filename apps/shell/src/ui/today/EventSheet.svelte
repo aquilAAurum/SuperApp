@@ -10,7 +10,9 @@
   import { CATEGORIES, categoryOf, fmtClock, parseWhen, type AgendaItem, type AgendaCategory } from '../../today/agenda.ts';
   import { eventRef } from '../../calendar/device.ts';
   import { matchAttendees, newContactRoute, addEmailRoute, type AttendeeRow } from '../../calendar/attendees.ts';
+  import { forecastFor } from '../../today/forecast.ts';
   import { showToast } from '../store.ts';
+  import Glyph from '../Glyph.svelte';
 
   const { shell, item, onOpenApp }: { shell: Shell; item: AgendaItem; onOpenApp: (appId: string, route: string) => void } = $props();
 
@@ -22,6 +24,14 @@
   const ref = eventRef(item);
   const own = $derived(ref ? $settings.events[ref.eventId] : undefined);
   const current = $derived<AgendaCategory>(categoryOf(item));
+  // S2 (D03 §C.1): the same weather as the Today row, fuller; matched on the phone, never stored.
+  // svelte-ignore state_referenced_locally
+  const forecast = shell.today.forecast;
+  // svelte-ignore state_referenced_locally
+  const allItems = shell.today.items;
+  // svelte-ignore state_referenced_locally
+  const clock = shell.today.now;
+  const wx = $derived(forecastFor(item, $forecast, $allItems, $clock));
 
   const when = $derived.by(() => {
     const s = parseWhen(item.start);
@@ -73,6 +83,19 @@
   <span class="grab" aria-hidden="true"></span>
   <h2 id="ev-h">{item.title}</h2>
   <p class="muted">{when}{item.commitment === 'fyi' ? ' · FYI' : ''}</p>
+
+  {#if wx}
+    <section class="wx" aria-labelledby="ev-wx-h" data-testid="event-weather">
+      <h3 id="ev-wx-h" class="visually-hidden">Weather</h3>
+      <p class="wxline"><Glyph name={wx.card.glyph} size={20} /><span>{wx.card.condition}</span></p>
+      {#if wx.card.asOf}<p class="wxmuted">Forecast as of {wx.card.asOf}</p>{/if}
+      {#if wx.card.drive}
+        <p class="wxdrive" class:warn={wx.card.drive.warn} data-testid="event-drive">
+          {#if wx.card.drive.warn}<Glyph name="warning" size={18} />{/if}<span><strong>Drive:</strong> {wx.card.drive.text}</span>
+        </p>
+      {/if}
+    </section>
+  {/if}
 
   <fieldset>
     <legend>Whose event</legend>
@@ -160,6 +183,46 @@
   }
   .small {
     font-size: var(--font-size-sm);
+  }
+  .wx {
+    margin-top: var(--space-3);
+    padding: var(--space-3);
+    background: var(--color-surface-raised);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-md);
+  }
+  .wx p {
+    margin: 0;
+  }
+  .wxline {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    color: var(--color-text);
+  }
+  .wxline :global(svg) {
+    flex: none;
+    color: var(--color-domain-news);
+  }
+  .wxmuted {
+    margin-top: var(--space-1);
+    font-size: var(--font-size-sm);
+    color: var(--color-text-muted);
+  }
+  .wxdrive {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--space-2);
+    margin-top: var(--space-2);
+    color: var(--color-text);
+  }
+  .wxdrive.warn {
+    padding-left: var(--space-2);
+    border-left: 3px solid var(--color-warning);
+  }
+  .wxdrive.warn :global(svg) {
+    flex: none;
+    color: var(--color-warning);
   }
   fieldset {
     border: 0;
