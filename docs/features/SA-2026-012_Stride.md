@@ -2,7 +2,7 @@
 
 - **Feature ID:** SA-2026-012
 - **Doc ID:** D02 (PRD)   · **Producer:** Qz   · **Consumers:** Anansi (D03), Mara (D04), Priya (D18), Jules, Russ, Kumi Wai
-- **Version:** 0.2   · **Status:** Proposal (**deferred**: Nick, 2026-12-02, not built now; N-2..N-5 open until it is scheduled)   · **Date:** 2026-12-02
+- **Version:** 0.3   · **Status:** Approved (Nick, 2026-12-07: R1 "Log & Plan" slotted into Sprint P2-7, zero APK; Qz defaults accepted: fixed 28-day ACWR, base-building default + 1-tap target event setup; R2–R4 deferred to Next)   · **Date:** 2026-12-08
 - **Owner(s):** Qz (content), Nick (approval)
 - **Subapp id:** `stride`
 - **Source:** *Stride — Activity Tracker & Progressive Trainer: DevOps PRD* (consultant handoff, 5 pages, received 2026-12-02). The handoff is treated as input, not as a decision: §9 lists where it conflicts with Supra's contracts and accepted ADRs.
