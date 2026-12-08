@@ -14,6 +14,7 @@ test.describe('News digest (Refresh R2 S3)', () => {
 
   test('add the starter list, see each source status after a refresh, and open a headline from Today', async ({ page }) => {
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    await page.getByTestId('settings-nav-digest').click();
     const d = page.getByTestId('settings-digest');
     await d.getByTestId('digest-starters').click();
     await expect(d.getByTestId('digest-sources').getByRole('listitem')).toHaveCount(5);
@@ -34,6 +35,7 @@ test.describe('News digest (Refresh R2 S3)', () => {
 
   test('add and remove a source; only https addresses or @handles are accepted', async ({ page, server }) => {
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    await page.getByTestId('settings-nav-digest').click();
     const d = page.getByTestId('settings-digest');
     await d.getByLabel('Name').fill('Community');
     await d.getByLabel('Feed, homepage or YouTube channel').fill('http://www.milfordfreepress.com/feed');
@@ -55,6 +57,7 @@ test.describe('News digest (Refresh R2 S3)', () => {
     const scan = async () =>
       (await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).exclude('iframe').analyze()).violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`);
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    await page.getByTestId('settings-nav-digest').click();
     await page.getByTestId('digest-starters').click();
     await page.getByTestId('digest-refresh').click();
     await expect(page.getByTestId('digest-sources')).toContainText('Failing');

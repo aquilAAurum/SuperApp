@@ -188,6 +188,7 @@ test.describe('One-tap resolution (Refresh R2)', () => {
 
   test('Settings: the daily reach-out reminder is off by default and can be turned on with a time (R3 S4)', async ({ page }) => {
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    await page.getByTestId('settings-nav-notifications').click();
     const r = page.getByTestId('reach-reminder');
     await expect(r.getByRole('checkbox')).not.toBeChecked();
     await r.getByRole('checkbox').check();
