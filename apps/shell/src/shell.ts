@@ -52,6 +52,10 @@ import { TodayService } from './today/service.ts';
 import { SECRET_SNAPSHOT, readSnapshot } from './today/snapshot.ts';
 import { CalendarService } from './calendar/service.ts';
 import { LabelsService } from './today/labels.ts';
+import { LeaveDriveStore, totalMinutes, type LeaveTimes } from './today/leave.ts';
+import { canLeave, leaveStoreKey, stampMs, startMsOf } from './today/leave-item.ts';
+import { navigateTargets } from './launcher/external.ts';
+import { syncDepartures } from './notify/departure.ts';
 
 export interface ContactSheet {
   personId: string;
@@ -75,6 +79,9 @@ const GRANTS_PREF = 'grants.v1';
 /** SA-2026-005 §5.6: apps the owner turned off in the App manager (per device, not synced). */
 const DISABLED_PREF = 'disabledApps';
 const QUIET_PREF = 'notify.quiet.v1';
+/** Event keys that have a departure alarm set (so a changed or removed one can be cancelled after a restart). Keys only. */
+const PREF_LEAVE_KEYS = 'leave.keys.v1';
+const PREF_EXACT_DECLINED = 'leave.exact.declined.v1';
 
 export interface ShellState {
   user: SignedInUser | null;
@@ -156,6 +163,16 @@ export class Shell {
   readonly calendars: CalendarService;
   /** Editable family names for the six agenda categories (P2-3 S2b, D03 §C.5). */
   readonly labels: LabelsService;
+  /** Phone-local drive times for phone-calendar events (ADR-020 #3, E-3); cleared on sign-out. */
+  readonly leaveDrive: LeaveDriveStore;
+  /** The stored drive/prep times by `leaveStoreKey`, so Today and the Event sheet update at once. */
+  readonly leaveTimes: Writable<Record<string, LeaveTimes>> = writable({});
+  /** The owner chose "Not now" on the exact-timing notice (D03 §A.2.1). */
+  readonly exactDeclined: Writable<boolean> = writable(false);
+  private leaveKeys: string[] | null = null;
+  private leaveTimer: ReturnType<typeof setTimeout> | null = null;
+  private leaveBusy = false;
+  private leaveAgain = false;
   private realtime = new Map<string, () => Promise<void>>();
   readonly router: BridgeRouter;
   readonly handshake: HandshakeGuard;
@@ -233,6 +250,10 @@ export class Shell {
       if (reachTimer) clearTimeout(reachTimer);
       reachTimer = setTimeout(() => void this.aimReachReminder(), 2000);
     });
+    this.leaveDrive = new LeaveDriveStore({ getPref: (k) => this.broker.getPref(k), setPref: (k, v) => this.broker.setPref(k, v) });
+    // Departure alerts follow Today's items (debounced) once the shell is live; an empty pre-boot list never cancels them.
+    this.today.items.subscribe(() => this.scheduleLeaveSync());
+    this.live.subscribe((on) => on && this.scheduleLeaveSync(0));
     this.labels = new LabelsService({ getPref: (k) => this.broker.getPref(k), setPref: (k, v) => this.broker.setPref(k, v) });
     this.calendars = new CalendarService({
       port: this.broker.calendar,
@@ -517,6 +538,7 @@ export class Shell {
   }
 
   async onResume(): Promise<void> {
+    this.scheduleLeaveSync(0); // alarms survive a reboot only via this resync (the plugin re-arms on boot too)
     void this.checkIncomingShare();
     void this.refreshInbox(); // held rows become due while Supra sleeps
     const r = await this.refreshReachability();
@@ -650,6 +672,11 @@ export class Shell {
   async signOut(): Promise<void> {
     this.lifecycle.destroyAll();
     await this.broker.removeSecret(SECRET_SNAPSHOT).catch(() => undefined);
+    await this.leaveDrive.clear().catch(() => undefined);
+    this.leaveTimes.set({});
+    for (const k of this.leaveKeys ?? parseKeys(await this.broker.getPref(PREF_LEAVE_KEYS).catch(() => null))) await this.broker.departure.cancelDeparture(k).catch(() => undefined);
+    this.leaveKeys = [];
+    await this.broker.setPref(PREF_LEAVE_KEYS, '[]').catch(() => undefined);
     await this.server.signOut();
     this.live.set(false);
     this.linksSignedOut();
@@ -891,6 +918,111 @@ export class Shell {
     }
   }
 
+  // --- Leave on time (ADR-020, D03 §A) ---
+
+  /** Reads the phone-local drive times and the "Not now" choice (called with Today's first load). */
+  async loadLeave(): Promise<void> {
+    this.leaveTimes.set(await this.leaveDrive.all());
+    this.exactDeclined.set((await this.broker.getPref(PREF_EXACT_DECLINED).catch(() => null)) === '1');
+  }
+
+  /** Sets (or, with both 0, clears) one item's drive and prep minutes; Today and the alert follow at once. False when invalid. */
+  async setLeave(item: AgendaItem, times: LeaveTimes): Promise<boolean> {
+    const key = leaveStoreKey(item);
+    const end = stampMs(item.end) ?? startMsOf(item) ?? undefined;
+    if (!(await this.leaveDrive.set(key, times, end))) return false;
+    this.leaveTimes.update((m) => {
+      const next = { ...m };
+      if (totalMinutes(times) === null) delete next[key];
+      else next[key] = { driveMin: times.driveMin, prepMin: times.prepMin };
+      return next;
+    });
+    this.scheduleLeaveSync(0);
+    return true;
+  }
+
+  async declineExactTiming(): Promise<void> {
+    this.exactDeclined.set(true);
+    await this.broker.setPref(PREF_EXACT_DECLINED, '1').catch(() => undefined);
+  }
+
+  exactAlarmsAllowed(): Promise<boolean> {
+    return this.broker.canScheduleExactAlarms();
+  }
+
+  openExactAlarmSettings(): Promise<void> {
+    return this.broker.openExactAlarmSettings().catch(() => undefined);
+  }
+
+  /** Debounced reconcile of departure alarms with Today's items and the stored drive times. */
+  scheduleLeaveSync(delayMs = 1500): void {
+    if (this.leaveTimer) clearTimeout(this.leaveTimer);
+    this.leaveTimer = setTimeout(() => {
+      this.leaveTimer = null;
+      void this.syncLeave();
+    }, delayMs);
+  }
+
+  /** Prunes old entries, then (re)schedules alerts for the next 48 h and cancels the ones that no longer apply. */
+  async syncLeave(now: number = Date.now()): Promise<void> {
+    if (!this.live.get()) return;
+    if (this.leaveBusy) {
+      this.leaveAgain = true;
+      return;
+    }
+    this.leaveBusy = true;
+    try {
+      await this.leaveDrive.prune().catch(() => 0);
+      const times = await this.leaveDrive.all();
+      this.leaveTimes.set(times);
+      this.leaveKeys ??= parseKeys(await this.broker.getPref(PREF_LEAVE_KEYS).catch(() => null));
+      const items = this.today.items.get().filter(canLeave).map((i) => ({
+        event: { key: i.id, title: i.title, startMs: startMsOf(i)!, location: i.location ?? null },
+        times: times[leaveStoreKey(i)] ?? null,
+      }));
+      const r = await syncDepartures(this.broker.departure, items, this.leaveKeys, now);
+      this.leaveKeys = r.keys;
+      await this.broker.setPref(PREF_LEAVE_KEYS, JSON.stringify(r.keys)).catch(() => undefined);
+      log.info('leave.synced', { scheduled: r.scheduled, cancelled: r.cancelled, inexact: r.inexact, failed: r.failed });
+    } catch (err) {
+      log.warn('leave.sync_failed', { error: (err as Error).message.slice(0, 120) });
+    } finally {
+      this.leaveBusy = false;
+      if (this.leaveAgain) {
+        this.leaveAgain = false;
+        this.scheduleLeaveSync(0);
+      }
+    }
+  }
+
+  /** Navigate button and the alert's Navigate action: `google.navigation:` then the `geo:` fallback (ADR-020 #10). False when neither opened. */
+  async navigateTo(location: string | null | undefined): Promise<boolean> {
+    const t = navigateTargets(location ?? '');
+    if (!t) return false;
+    return (await this.handOff(t.primary)) || (await this.handOff(t.fallback));
+  }
+
+  /** `superapp://today/leave/<key>`: open that item's Event sheet; with `navigate`, also hand off to Maps. Waits briefly for Today's items on a cold start. */
+  private openLeave(key: string, navigate: boolean): void {
+    const show = (i: AgendaItem) => {
+      this.eventSheet.set(i);
+      if (navigate && i.location) void this.navigateTo(i.location).then((ok) => ok || showToast("Couldn't open Maps.", 'error'));
+    };
+    const now = this.today.items.get().find((i) => i.id === key);
+    if (now) return show(now);
+    let off: () => void = () => undefined;
+    const timer = setTimeout(() => off(), 15_000);
+    let done = false;
+    off = this.today.items.subscribe((all) => {
+      const i = all.find((x) => x.id === key);
+      if (!i || done) return;
+      done = true;
+      clearTimeout(timer);
+      queueMicrotask(() => off());
+      show(i);
+    });
+  }
+
   /** A shell notification was tapped or one of its actions chosen. */
   private async onShellNotification(id: string, action: string, deepLink: string | null): Promise<void> {
     if (id !== REACH_ID) return;
@@ -942,6 +1074,7 @@ export class Shell {
 
   private openShellRoute(t: Extract<LinkTarget, { kind: 'shell' }>): void {
     this.onShowView('home');
+    if (t.route === 'leave') return this.openLeave(t.key, t.navigate);
     if (t.route !== 'person') return;
     // Navigation only: the sheet's buttons still need a tap (T-71).
     const item = this.today.items.get().find((i) => i.person === t.personId && i.title.startsWith('Reach out to '));
@@ -1220,6 +1353,15 @@ export class Shell {
 
   statuses(fn: (s: readonly AppStatus[]) => void): () => void {
     return this.lifecycle.subscribe(fn);
+  }
+}
+
+function parseKeys(raw: string | null): string[] {
+  try {
+    const v: unknown = raw ? JSON.parse(raw) : [];
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string').slice(0, 500) : [];
+  } catch {
+    return [];
   }
 }
 

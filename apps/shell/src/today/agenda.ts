@@ -21,6 +21,8 @@ export interface AgendaItem {
   deep_link?: string | null;
   person?: string | null;
   notes?: string | null;
+  /** Where it is (Navigate button only). Phone-calendar items hold it in memory; it is never in the snapshot or a notification (ADR-020 #10). */
+  location?: string | null;
   category?: AgendaCategory | '' | null;
   commitment?: Commitment | '' | null;
   deleted?: boolean;

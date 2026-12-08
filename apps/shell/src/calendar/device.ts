@@ -27,6 +27,8 @@ export interface DeviceEvent {
   status?: number;
   /** DISPLAY_COLOR: the event's own colour, else its calendar's (ARGB int). */
   color?: number;
+  /** EVENT_LOCATION, in memory only: used by the Navigate button, never stored or synced (ADR-020 #10). */
+  location?: string;
 }
 
 export interface Attendee {
@@ -124,6 +126,7 @@ export function toAgendaItems(events: readonly DeviceEvent[], s: CalendarSetting
       category: choice,
       commitment: fyi ? ('fyi' as const) : ('hard' as const),
       notes: `${e.eventId}:${e.begin}:${e.calendarId}:${e.color ?? ''}`,
+      ...(e.location ? { location: e.location.slice(0, 500) } : {}),
     };
     if (e.allDay) {
       const first = utcDay(e.begin);

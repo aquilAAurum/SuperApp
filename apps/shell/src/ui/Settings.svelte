@@ -149,6 +149,17 @@
       .catch(() => undefined);
   });
 
+  // Departure alerts (D03 §A.3): exact timing is re-read on open and when the app returns from the system page.
+  let exactOn = $state<boolean | null>(null);
+  $effect(() => {
+    if (sub !== 'notifications') return;
+    const read = () => void shell.exactAlarmsAllowed().then((v) => (exactOn = v));
+    read();
+    const onVisible = () => document.visibilityState === 'visible' && read();
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  });
+
   async function changeReach(patch: { on?: boolean; time?: string }) {
     const ok = await shell.setReachReminder({ ...shell.reachReminder.get(), ...patch });
     if (!ok) showToast('Notifications are off for Supra in Android Settings.', 'error');
@@ -246,6 +257,14 @@
       <div class="buttons">
         <button type="button" onclick={testLocal}>Send a test notification</button>
       </div>
+      <h3 id="departure-h">Departure alerts</h3>
+      <p data-testid="departure-exact">{exactOn === null ? 'Exact timing: checking…' : exactOn ? 'Exact timing: On' : 'Exact timing: Off · may arrive up to 10 minutes late'}</p>
+      {#if exactOn === false}
+        <div class="buttons">
+          <button type="button" data-testid="allow-exact" onclick={() => void shell.openExactAlarmSettings()}>Allow exact timing</button>
+        </div>
+      {/if}
+      <p class="muted small">Departure alerts ignore quiet hours.</p>
       <h3>Daily reach-out reminder</h3>
       <label class="checkrow" data-testid="reach-reminder">
         <input type="checkbox" checked={$reach.on} onchange={(e) => changeReach({ on: (e.currentTarget as HTMLInputElement).checked })} />

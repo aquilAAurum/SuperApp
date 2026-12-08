@@ -50,6 +50,10 @@
     <circle cx="12" cy="8.5" r="3.5" /><path d="M5 20c.8-3.6 3.6-5.5 7-5.5s6.2 1.9 7 5.5" />
   {:else if name === 'external'}
     <path d="M14 4h6v6M20 4l-9 9" /><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5" />
+  {:else if name === 'drive'}
+    <circle cx="12" cy="13" r="7.5" /><path d="M12 8.5V13l3 2M9.5 3h5" />
+  {:else if name === 'compass'}
+    <circle cx="12" cy="12" r="8.5" /><path d="m15.5 8.5-2 5-5 2 2-5 5-2Z" />
   {:else if name === 'sync'}
     <path d="M20 11a8 8 0 0 0-14.6-4.5M4 13a8 8 0 0 0 14.6 4.5" /><path d="M5 3v4h4M19 21v-4h-4" />
   {:else}

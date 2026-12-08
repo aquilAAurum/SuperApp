@@ -27,6 +27,7 @@ import type { LaunchTarget } from '../launcher/external.ts';
 import { DevicePermissionError, type RawContact, type RawPosition } from '../device/sensors.ts';
 import { CHANNELS } from '../notify/policy.ts';
 import type { NativeNotification, NotifyPort } from '../notify/handlers.ts';
+import { departureNid, type DeparturePayload, type DeparturePort } from '../notify/departure.ts';
 
 /**
  * In-repo Kotlin plugin (apps/shell/android/app/src/main/java/dev/superapp/shell/HealthConnectPlugin.kt,
@@ -72,6 +73,18 @@ interface NetworkPathNative {
   status(): Promise<{ up: boolean; vpn: boolean }>;
 }
 const NetworkPath = registerPlugin<NetworkPathNative>('NetworkPath');
+
+/**
+ * In-repo Kotlin plugin (DepartureAlarmPlugin.kt, ADR-020 #5-#8): departure alerts posted by an
+ * AlarmManager receiver so they can carry a public (lock-screen) version and a timeout.
+ */
+interface DepartureAlarmNative {
+  canScheduleExactAlarms(): Promise<{ granted: boolean }>;
+  openExactAlarmSettings(): Promise<void>;
+  scheduleDeparture(p: DeparturePayload): Promise<{ exact: boolean }>;
+  cancelDeparture(o: { key: string; nid: number }): Promise<void>;
+}
+const DepartureAlarm = registerPlugin<DepartureAlarmNative>('DepartureAlarm');
 
 export interface CalendarPort {
   /** False in the browser build: phone calendars exist only in the Android app. */
@@ -414,6 +427,57 @@ export class CapabilityBroker {
     },
     cancel: async (nid) => {
       if (this.isNative) await LocalNotifications.cancel({ notifications: [{ id: nid }] });
+    },
+  };
+
+  // --- departure alerts (ADR-020) ---
+
+  /**
+   * Whether Android lets Supra set exact alarms ("Alarms & reminders"). False in the browser build, and
+   * false when the check fails, so scheduling degrades to inexact instead of throwing (T-88).
+   */
+  async canScheduleExactAlarms(): Promise<boolean> {
+    if (!this.isNative) return false;
+    try {
+      return (await DepartureAlarm.canScheduleExactAlarms()).granted;
+    } catch {
+      return false;
+    }
+  }
+
+  /** The system "Alarms & reminders" page for Supra (API 31+); a no-op in the browser build. */
+  async openExactAlarmSettings(): Promise<void> {
+    if (this.isNative) await DepartureAlarm.openExactAlarmSettings();
+  }
+
+  /** Browser build: timers stand in for AlarmManager so the E2E and desktop preview can see an alert. */
+  private webDepartureTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  readonly departure: DeparturePort = {
+    canScheduleExactAlarms: () => this.canScheduleExactAlarms(),
+    scheduleDeparture: async (p) => {
+      if (!this.isNative) {
+        clearTimeout(this.webDepartureTimers.get(p.key));
+        const delay = Math.min(Math.max(0, p.fireMs - Date.now()), 2 ** 31 - 1);
+        this.webDepartureTimers.set(
+          p.key,
+          setTimeout(() => {
+            this.webDepartureTimers.delete(p.key);
+            if (Date.now() >= p.startMs) return;
+            this.webNotify({ nid: p.nid, appId: 'shell', id: `leave:${p.key}`, channel: p.channel, title: p.title, body: p.body, at: new Date(p.fireMs), deepLink: p.openLink, actions: [] });
+          }, delay),
+        );
+        return { exact: false };
+      }
+      return DepartureAlarm.scheduleDeparture(p);
+    },
+    cancelDeparture: async (key) => {
+      if (!this.isNative) {
+        clearTimeout(this.webDepartureTimers.get(key));
+        this.webDepartureTimers.delete(key);
+        return;
+      }
+      await DepartureAlarm.cancelDeparture({ key, nid: departureNid(key) });
     },
   };
 
