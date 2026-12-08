@@ -108,6 +108,7 @@ test.describe('Settings hub, labels and calendars (P2-3 S2b)', () => {
 
   test('P23-U9: the hub and every sub-screen meet WCAG 2.1 AA in the light and dark themes', async ({ page }) => {
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    await page.emulateMedia({ reducedMotion: 'reduce' });
     for (const theme of ['light', 'dark']) {
       await page.getByLabel('Theme').selectOption(theme);
       await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
