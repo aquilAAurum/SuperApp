@@ -38,9 +38,10 @@ Phase 1 (M1–M4 and the Refresh R1–R3) turned Supra into a working launcher. 
 | Contacts | SA-2026-007 | 0.5.0 (Sprint R1 complete), merged (PR #54 via #56) | R2 per its plan |
 | EatWell | SA-2026-008 | 0.6.1 + API 1.5 (packaged foods, ADR-017), merged (PR #53 via #56) | Prefilled-entry route for quick add (P2-2) |
 | Weather & Sky | SA-2026-011 | PRD v0.9 (`aquilAAurum/weather`); **R1 built**, merged (PR #55 via #56), `5_REVIEW` | Phone check and R1 follow-ups (P2-3); radar is R2 |
-| Stride | SA-2026-012 | PRD v0.1 | **Deferred** (Nick, 2026-12-02): kept as a Proposal, not built in Phase 2 |
+| Stride | SA-2026-012 | PRD v0.2 | **Deferred** (Nick, 2026-12-02); **queued for planning** (Nick, 2026-12-08), Qz (`gemini-antigravity`) to slot it: [intake](Intake_2026-12-08_Stride_and_Veridian.md) §1 |
 | News digest | ADR-014 | Built (server cron, two headlines) | None |
 | Hello | ADR-012 #6 | Deprecated; bridge test fixture | None |
+| "Veridian" dark mode | none yet | Design brief received 2026-12-08 | **Queued for planning** (Nick, 2026-12-08), Qz (`gemini-antigravity`): shell theme option, conflicts V-1..V-6 in the [intake](Intake_2026-12-08_Stride_and_Veridian.md) §2 |
 | External apps (NewPipe, Metrolist, Netflix …) | spec §External apps | `launcher.open` built | Seed `core_external_apps` and show external tiles (P2-2) |
 
 ## 2. Sprint sequence
@@ -54,7 +55,7 @@ Sprints are sized like Phase 1's (a few days each, one PR and APK per slice). Ea
 | **P2-3 Weather close-out, Today/Settings UX & The Aerie R1** | Weather R1 checked on Pixel with forecast indicators on Today, Nick's 10 Today & Settings UX upgrades ship, and The Aerie R1 (`aerie` subapp) lets Nick browse all older Digest/Milford items offline | Weather D10 + Today weather indicators (`ADR-012 #7`); **S2b Today & Settings UX (Nick 2026-12-07):** Agenda above Contacts, full/abbreviated contact names, ContactSheet Log + quick Schedule reach-out, swipeable days + swiped fade between days/weeks, people indicator on events, editable `kid1`/`kid2`/family labels, one-tap calendar hiding, multi-step Settings sub-menus; **The Aerie R1 (`SA-2026-014`):** shared archive + `aerie` v0.1.0 + `I-3` 2048-char `launcher.open` cap | M4 D10 (P2-1); ADR-023 + `T-78..T-86` | Weather WX acceptance; Today/Settings UX upgrades live; Aerie subapp browses all older Digest/Milford items offline with working long-link open — all in one P2-3 APK |
 | **P2-4 Leave on time** | Time-critical items need no app open | Leave-by lead-in from **fixed drive and prep times** (typed in quick add, or set per phone-calendar event from the event sheet, E-3) and preset chips, with Weather's per-slot **drive verdict** (PR #55) shown when conditions are poor; departure alert on `alerts` (exact alarm) with auto-expiry; Navigate hand-off | ADR-020 accepted; threat rows | Time-to-exit on a travel day < 15 s; alert on time with the phone locked |
 | **P2-5 Glanceable** | The next block is visible without opening Supra | Home-screen widget and opt-in status-bar chip (ADR-021), refreshed from the phone's own data only (E-4; background sync stays deferred) | ADR-021 accepted; threat rows; Priya confirms §D | Widget shows the next block with no app open; nothing private on the lock screen |
-| **Next** | Not scheduled (Q-3) | Chosen after P2-5: M6 integrations, Stride, Week parallel lanes and tile transitions (E-1), Weather UV/air quality (E-2, Weather R2), The Aerie R2 (Events, followed boards), or the Later list | Nick | — |
+| **Next** | Not scheduled (Q-3) | **Queued for planning by Qz (`gemini-antigravity`), Nick 2026-12-08: Stride R1 and the Veridian dark mode ([intake](Intake_2026-12-08_Stride_and_Veridian.md)).** Chosen after P2-5: M6 integrations, Stride, Week parallel lanes and tile transitions (E-1), Weather UV/air quality (E-2, Weather R2), The Aerie R2 (Events, followed boards), or the Later list | Nick | — |
 
 ### 2.1 Proposed ADRs (numbers provisional; Arthur assigns)
 
