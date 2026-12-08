@@ -50,6 +50,7 @@ import { showToast } from './ui/store.ts';
 import { TodayService } from './today/service.ts';
 import { SECRET_SNAPSHOT, readSnapshot } from './today/snapshot.ts';
 import { CalendarService } from './calendar/service.ts';
+import { LabelsService } from './today/labels.ts';
 
 export interface ContactSheet {
   personId: string;
@@ -152,6 +153,8 @@ export class Shell {
   /** Today home (SA-2026-009): agenda, glances, focus. */
   readonly today: TodayService;
   readonly calendars: CalendarService;
+  /** Editable family names for the six agenda categories (P2-3 S2b, D03 §C.5). */
+  readonly labels: LabelsService;
   private realtime = new Map<string, () => Promise<void>>();
   readonly router: BridgeRouter;
   readonly handshake: HandshakeGuard;
@@ -229,6 +232,7 @@ export class Shell {
       if (reachTimer) clearTimeout(reachTimer);
       reachTimer = setTimeout(() => void this.aimReachReminder(), 2000);
     });
+    this.labels = new LabelsService({ getPref: (k) => this.broker.getPref(k), setPref: (k, v) => this.broker.setPref(k, v) });
     this.calendars = new CalendarService({
       port: this.broker.calendar,
       getPref: (k) => this.broker.getPref(k),
@@ -420,6 +424,7 @@ export class Shell {
     // Refreshes sys.capabilities().device.health; failures just leave it false.
     void this.broker.health.status().catch(() => undefined);
     this.state.update((s) => ({ ...s, safeMode: safe === '1', theme: theme === 'light' || theme === 'dark' ? theme : 'system' }));
+    await this.labels.init();
     mark('prefs');
     for (const b of await loadBuiltinBundles(log)) {
       this.builtins.set(b.manifest.id, b);

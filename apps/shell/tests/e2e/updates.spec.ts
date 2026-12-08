@@ -268,13 +268,13 @@ test.describe('App manager (SA-2026-005 S2)', () => {
 
   test('keyboard order: Settings → App manager, App manager and detail; focus returns to the row (D09 §D.6, D03 §C.2)', async ({ page }) => {
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
-    // Settings → System rows: … Sync centre → Inbox → App manager → Permissions → Diagnostics …
-    await page.locator('[data-nav="sync"]').focus();
-    for (const nav of ['inbox', 'appmanager', 'permissions', 'diagnostics']) {
+    // Settings → Apps & System rows: App manager → Inbox → Sync centre → Permissions → Diagnostics → Server & Account.
+    await page.locator('[data-nav="appmanager"]').focus();
+    for (const nav of ['inbox', 'sync', 'permissions', 'diagnostics']) {
       await page.keyboard.press('Tab');
       await expect(page.locator(`[data-nav="${nav}"]`)).toBeFocused();
     }
-    for (let i = 0; i < 2; i++) await page.keyboard.press('Shift+Tab');
+    for (let i = 0; i < 4; i++) await page.keyboard.press('Shift+Tab');
     await expect(page.getByRole('button', { name: /^App manager/ })).toBeFocused();
     await page.keyboard.press('Enter');
 
