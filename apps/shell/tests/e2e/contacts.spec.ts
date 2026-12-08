@@ -962,6 +962,7 @@ test.describe('Contacts subapp', () => {
       window.open = ((u: string) => void (window as unknown as { opened: string[] }).opened.push(u)) as unknown as typeof window.open;
     });
     const li = f.getByTestId('reach-bar').getByRole('button', { name: 'LinkedIn' });
+    await expect(li).toBeVisible();
     expect((await li.boundingBox())!.height).toBeGreaterThanOrEqual(48);
     await li.click();
     await page.getByRole('button', { name: 'Allow', exact: true }).click();
