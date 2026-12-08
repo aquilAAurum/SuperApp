@@ -234,3 +234,28 @@ export function copyWeek(plan: PlanItem[], from: string, to: string): Omit<PlanI
     .filter((p) => !p.deleted && p.date >= from && p.date <= end)
     .map(({ id: _id, version: _v, deleted: _d, logged_entry: _l, ...rest }) => ({ ...rest, date: addDays(rest.date, shift) }));
 }
+
+// ------------------------------------------------------------------ grocery store links (P2-4 S4, T-91)
+
+export const GROCERY_STORES = [
+  { id: 'target', label: 'Target' },
+  { id: 'shaws', label: "Shaw's" },
+] as const;
+export type GroceryStoreId = (typeof GROCERY_STORES)[number]['id'];
+
+/** An item name as it is searched and announced: control characters dropped, spaces collapsed, 100 characters at most. */
+export function cleanSearchName(name: string): string {
+  // eslint-disable-next-line no-control-regex
+  return name.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 100).trim();
+}
+
+const STORE_SEARCH: Record<GroceryStoreId, string> = {
+  target: 'https://www.target.com/s?searchTerm=',
+  shaws: 'https://www.shaws.com/shop/search-results.html?q=',
+};
+
+/** Fixed https: search link for a store. Only the item's name goes in it (T-91); null when there is no name. */
+export function storeSearchUrl(store: GroceryStoreId, name: string): string | null {
+  const cleaned = cleanSearchName(name);
+  return cleaned ? STORE_SEARCH[store] + encodeURIComponent(cleaned) : null;
+}

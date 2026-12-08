@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { aisleFor, copyWeek, formatIngredient, groceriesForWeek, groupByAisle, mergeIntoList, parseIngredient, plannedKcal, weekDays, weekStart, type PlanItem, type Recipe } from './plan.ts';
+import { aisleFor, cleanSearchName, copyWeek, formatIngredient, GROCERY_STORES, storeSearchUrl,groceriesForWeek, groupByAisle, mergeIntoList, parseIngredient, plannedKcal, weekDays, weekStart, type PlanItem, type Recipe } from './plan.ts';
 
 describe('weeks', () => {
   it('start on Monday', () => {
@@ -91,5 +91,53 @@ describe('groceries from the plan', () => {
     const copied = copyWeek([...plan, { id: 'p6', date: '2026-11-24', meal: 'lunch', name: 'Logged', logged_entry: 'e1' }], '2026-11-23', '2026-11-30');
     expect(copied.map((c) => c.date)).toEqual(['2026-11-30', '2026-12-02', '2026-12-02', '2026-12-03', '2026-12-01']);
     expect(copied.every((c) => !('logged_entry' in c) && !('id' in c))).toBe(true);
+  });
+});
+
+describe('grocery store search links (T-91)', () => {
+  it("lists Target and Shaw's", () => {
+    expect(GROCERY_STORES).toEqual([
+      { id: 'target', label: 'Target' },
+      { id: 'shaws', label: "Shaw's" },
+    ]);
+  });
+
+  it('uses the fixed https templates with the encoded name', () => {
+    expect(storeSearchUrl('target', 'milk')).toBe('https://www.target.com/s?searchTerm=milk');
+    expect(storeSearchUrl('shaws', 'milk')).toBe('https://www.shaws.com/shop/search-results.html?q=milk');
+  });
+
+  it('encodes spaces, ampersands, quotes, hash, plus, accents and emoji', () => {
+    expect(storeSearchUrl('target', 'honeycrisp apples & pears')).toBe('https://www.target.com/s?searchTerm=honeycrisp%20apples%20%26%20pears');
+    const odd = `"ben's" #1 c++ café 🍎`;
+    expect(storeSearchUrl('shaws', odd)).toBe('https://www.shaws.com/shop/search-results.html?q=' + encodeURIComponent(odd));
+    expect(storeSearchUrl('target', 'a#b+c')).toContain('a%23b%2Bc');
+    expect(storeSearchUrl('target', 'café')).toContain('caf%C3%A9');
+  });
+
+  it('strips control characters and collapses whitespace', () => {
+    expect(storeSearchUrl('target', '  oat\u0000\u0007milk \n\t  1%  ')).toBe('https://www.target.com/s?searchTerm=oat%20milk%201%25');
+    expect(storeSearchUrl('shaws', 'a\u0000b')).toBe('https://www.shaws.com/shop/search-results.html?q=a%20b');
+  });
+
+  it('is null for empty or whitespace-only names', () => {
+    expect(storeSearchUrl('target', '')).toBeNull();
+    expect(storeSearchUrl('shaws', '  \n\t\u0000 ')).toBeNull();
+  });
+
+  it('caps the name at 100 characters', () => {
+    expect(storeSearchUrl('target', 'x'.repeat(150))).toBe('https://www.target.com/s?searchTerm=' + 'x'.repeat(100));
+    expect(cleanSearchName('y'.repeat(99) + ' zzz')).toBe('y'.repeat(99));
+  });
+
+  it('carries only the name: no quantity, unit, aisle or health data', () => {
+    const g = { name: 'honeycrisp apples', qty: 2, unit: 'lb', aisle: 'Produce', source: 'Chicken stir fry', note: '1200 kcal' };
+    for (const store of ['target', 'shaws'] as const) {
+      const u = storeSearchUrl(store, g.name)!;
+      expect(u).toMatch(/^https:\/\//);
+      const term = u.slice(u.indexOf('=') + 1);
+      expect(decodeURIComponent(term)).toBe('honeycrisp apples');
+      for (const leak of ['2 ', ' lb', 'Produce', 'stir', 'kcal']) expect(decodeURIComponent(term)).not.toContain(leak);
+    }
   });
 });

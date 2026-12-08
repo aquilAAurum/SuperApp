@@ -102,6 +102,53 @@ test.describe('EatWell subapp', () => {
     expect(server.ops.liveRecords('eatwell_recipes')[0]).toMatchObject({ name: 'Chicken stir-fry', yield_servings: 4, ingredients: [{ qty: 2, unit: 'cup', name: 'brown rice' }, { qty: 1, unit: 'lb', name: 'chicken breast' }, { qty: 2, unit: 'clove', name: 'garlic' }] });
   });
 
+  // P2-4 S4, T-91: store pills open a name-only https search through launcher.open (apps.launch consent).
+  test('grocery rows offer Target and Shaw\'s searches with the item name only', async ({ page }) => {
+    await openEatWell(page);
+    const f = eatwell(page);
+    await f.getByTestId('tab-list').click();
+    await f.getByLabel('New grocery item').fill('2 lb honeycrisp apples & pears');
+    await f.getByLabel('New grocery item').press('Enter');
+    await expect(f.getByTestId('grocery-item')).toHaveCount(1);
+    const target = f.getByRole('button', { name: 'Search honeycrisp apples & pears at Target' });
+    const shaws = f.getByRole('button', { name: "Search honeycrisp apples & pears at Shaw's" });
+    await expect(target).toBeVisible();
+    await expect(shaws).toBeVisible();
+    await expect(f.getByTestId('grocery-store-target')).toHaveText('Target');
+    await expect(f.getByTestId('grocery-store-shaws')).toHaveText("Shaw's");
+    await page.evaluate(() => {
+      (window as unknown as { opened: string[] }).opened = [];
+      window.open = ((u: string) => void (window as unknown as { opened: string[] }).opened.push(u)) as unknown as typeof window.open;
+    });
+    const opened = () => page.evaluate(() => (window as unknown as { opened: string[] }).opened);
+    await target.click();
+    await page.getByRole('button', { name: 'Allow', exact: true }).click(); // apps.launch consent
+    await expect.poll(opened).toEqual(['https://www.target.com/s?searchTerm=honeycrisp%20apples%20%26%20pears']);
+    await shaws.click();
+    await expect.poll(opened).toEqual([
+      'https://www.target.com/s?searchTerm=honeycrisp%20apples%20%26%20pears',
+      'https://www.shaws.com/shop/search-results.html?q=honeycrisp%20apples%20%26%20pears',
+    ]);
+  });
+
+  for (const theme of ['light', 'dark'] as const) {
+    test(`grocery rows with store pills meet WCAG 2.1 AA in the ${theme} theme`, async ({ page }) => {
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      await page.emulateMedia({ colorScheme: theme });
+      await openEatWell(page);
+      const f = eatwell(page);
+      await f.getByTestId('tab-list').click();
+      await f.getByLabel('New grocery item').fill('2 lb honeycrisp apples & pears');
+      await f.getByLabel('New grocery item').press('Enter');
+      await f.getByLabel('New grocery item').fill('1 gallon milk');
+      await f.getByLabel('New grocery item').press('Enter');
+      await expect(f.getByTestId('grocery-store-target')).toHaveCount(2);
+      await f.getByTestId('grocery-item').filter({ hasText: 'milk' }).click(); // checked rows keep their pills
+      await expect(f.getByTestId('grocery-store-shaws').last()).toBeEnabled();
+      await axe(page);
+    });
+  }
+
   test('same as yesterday re-logs an empty meal from yesterday', async ({ page, server }) => {
     const d = new Date(Date.now() - 864e5);
     const yesterday = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
