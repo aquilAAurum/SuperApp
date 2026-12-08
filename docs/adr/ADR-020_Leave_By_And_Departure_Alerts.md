@@ -1,7 +1,7 @@
 ---
 id: ADR-020
 title: Leave-by times, departure alerts and Navigate (amends ADR-015 #5 for departure alerts)
-status: Proposed
+status: Accepted
 date: 2026-12-08
 decided_by: nick
 supersedes: []
@@ -9,7 +9,7 @@ supersedes: []
 
 # ADR-020: Leave-by times, departure alerts and Navigate
 
-Amends ADR-015 (#5 lock-screen privacy, for departure alerts only; #2 and #3 are applied, not changed). Source: [SA-2026-009](../features/SA-2026-009_Today_Home.md) (Today), [SA-2026-011](../features/SA-2026-011_Weather.md) (Weather drive verdict) and the approved [Sprint P2-4 Plan](../sprints/phase-2/Sprint_P2-4_Plan.md) items 1, 3 and 4 (Nick, 2026-12-07), with decisions `Q-4` (no routing provider), `E-3` (drive times for phone-calendar events live on the phone) and ADR-015 (`alerts` is for time-critical items). Drafted by Claude acting as Arthur; status stays **Proposed** until Nick accepts it. Nothing here supersedes an ADR, so ADR-015 stays Accepted with the change below. Threat rows: `T-88..T-90` ([THREAT_MODEL.md](../../THREAT_MODEL.md)). Test plan: [D09](../sprints/phase-2/p2-4/D09_Test_Plan.md) `P24-L1..L6`. Design: [D03](../sprints/phase-2/p2-4/D03_Design_Brief.md) Section A.
+Amends ADR-015 (#5 lock-screen privacy, for departure alerts only; #2 and #3 are applied, not changed). Source: [SA-2026-009](../features/SA-2026-009_Today_Home.md) (Today), [SA-2026-011](../features/SA-2026-011_Weather.md) (Weather drive verdict) and the approved [Sprint P2-4 Plan](../sprints/phase-2/Sprint_P2-4_Plan.md) items 1, 3 and 4 (Nick, 2026-12-07), with decisions `Q-4` (no routing provider), `E-3` (drive times for phone-calendar events live on the phone) and ADR-015 (`alerts` is for time-critical items). Drafted by Claude acting as Arthur; **Accepted by Nick on 2026-12-08**. Nothing here supersedes an ADR, so ADR-015 stays Accepted with the change below. Threat rows: `T-88..T-90` ([THREAT_MODEL.md](../../THREAT_MODEL.md)). Test plan: [D09](../sprints/phase-2/p2-4/D09_Test_Plan.md) `P24-L1..L6`. Design: [D03](../sprints/phase-2/p2-4/D03_Design_Brief.md) Section A.
 
 ## 1. Context
 

@@ -1,6 +1,8 @@
 # SA-2026-015: Veridian Dark Mode
 
-- **Doc ID:** PRD (`SA-2026-015`)   ·   **From:** Qz (Product Manager, `gemini-antigravity`)   ·   **To:** Nick   ·   **Date:** 2026-12-07   ·   **Status:** **Approved** (Nick, 2026-12-07: ship as 4th theme option **and** the new default dark theme; shell-only in R1)
+**Feature ID:** SA-2026-015
+**Status:** Approved (Nick, 2026-12-07: ship as 4th theme option **and** the new default dark theme; shell-only in R1)
+- **From:** Qz (Product Manager, `gemini-antigravity`)   ·   **To:** Nick   ·   **Date:** 2026-12-07
 - **Source intake:** [`docs/sprints/phase-2/Intake_2026-12-08_Stride_and_Veridian.md`](../sprints/phase-2/Intake_2026-12-08_Stride_and_Veridian.md) §2
 - **Sprint:** [Sprint P2-4 Plan](../sprints/phase-2/Sprint_P2-4_Plan.md) (S3 — bundled into the P2-4 APK)
 
