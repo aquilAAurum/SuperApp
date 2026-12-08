@@ -11,6 +11,7 @@ import {
   COLLECTIONS,
   DEFAULT_SETTINGS,
   emptyText,
+  feedSourceId,
   fullDate,
   groupByDay,
   headerStatus,
@@ -22,6 +23,7 @@ import {
   SECTION_LABEL,
   SECTIONS,
   sectionItems,
+  sectionOf,
   statusWord,
   toggleHidden,
   visibleItems,
@@ -105,6 +107,7 @@ async function saveSettings(patch: Record<string, unknown>): Promise<boolean> {
     const rec = state.settingsRec;
     if (rec?.id) {
       await sa.data.update(COLLECTIONS.settings, rec.id, patch);
+      state.settingsRec = { ...rec, ...patch }; // rapid toggles must not read stale state before the subscription fires
     } else {
       const created = await sa.data.create<Record<string, unknown>>(COLLECTIONS.settings, { ...DEFAULT_SETTINGS, ...patch });
       state.settingsRec = { ...DEFAULT_SETTINGS, ...patch, ...created };
@@ -247,8 +250,8 @@ function settingsView(): HTMLElement {
   if (!feeds.length) sources.append(el('p', { class: 'muted' }, 'No sources yet. They appear after the server’s first check.'));
   for (const f of feeds) {
     const id = `hide-${f.id}`;
-    const box = el('input', { type: 'checkbox', id, checked: s.hidden_sources.includes(f.id) });
-    box.addEventListener('change', () => void saveSettings({ hidden_sources: toggleHidden(settings().hidden_sources, f.id, box.checked) }));
+    const box = el('input', { type: 'checkbox', id, checked: s.hidden_sources.includes(feedSourceId(f)) });
+    box.addEventListener('change', () => void saveSettings({ hidden_sources: toggleHidden(settings().hidden_sources, feedSourceId(f), box.checked) }));
     sources.append(
       el(
         'div',
@@ -383,14 +386,9 @@ function openRoute(route: string): void {
     toast('That item is no longer available.');
     return;
   }
-  state.section = sectionOfItem(it);
+  state.section = sectionOf(it);
   openSheet(r.id, null);
 }
-
-const sectionOfItem = (it: AerieItem): Section => {
-  const sec = it.section;
-  return sec === 'meetings' || sec === 'events' ? 'meetings' : sec === 'news' || sec === 'community' || sec === 'jobs' ? 'news' : it.kind === 'meeting' || it.kind === 'agenda' || it.kind === 'event' || it.kind === 'video' ? (sec === 'town' || sec === 'alerts' || sec === 'library' || sec === 'schools' ? 'town' : 'meetings') : 'town';
-};
 
 async function main(): Promise<void> {
   const ctx = await sa.ready;

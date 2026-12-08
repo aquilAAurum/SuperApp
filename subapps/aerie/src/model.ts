@@ -46,6 +46,8 @@ export interface AerieItem {
 
 export interface AerieFeed {
   id: string;
+  /** The digest_sources id items point at (`aerie_items.source`); differs from `id` on real PocketBase. */
+  source?: string;
   name: string;
   section: string;
   status: string;
@@ -55,6 +57,9 @@ export interface AerieFeed {
   last_error?: string;
   deleted?: boolean;
 }
+
+/** The id a feed is hidden by: items carry the source id, not the projected feed record id. */
+export const feedSourceId = (f: Pick<AerieFeed, 'id' | 'source'>): string => f.source || f.id;
 
 export interface Settings {
   id: string;

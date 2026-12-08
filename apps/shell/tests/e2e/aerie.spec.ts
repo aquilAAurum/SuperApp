@@ -26,9 +26,11 @@ function seed(server: MockServer) {
   create(4, 'aerie_items', { source: rid(11), source_name: 'Milford Free Press', section: 'news', kind: 'article', title: 'Library hours extended', excerpt: 'More evenings.', link: 'https://www.milfordfreepress.com/a/1', link_host: 'milfordfreepress.com', published_at: ago(5), fetched_at: ago(1) });
   create(5, 'aerie_items', { source: rid(14), source_name: 'Town of Milford', section: 'town', kind: 'notice', title: 'Leaf pickup begins', excerpt: 'Curbside.', link: 'https://www.milfordma.gov/n/2', link_host: 'milfordma.gov', published_at: ago(6), fetched_at: ago(1) });
   create(6, 'aerie_items', { source: rid(11), source_name: 'Milford Free Press', section: 'news', kind: 'article', title: 'Turkey trot results', excerpt: 'Records fell.', link: 'https://www.milfordfreepress.com/a/0', link_host: 'milfordfreepress.com', published_at: ago(30), fetched_at: ago(1) });
-  create(10, 'aerie_feeds', { name: 'Milford Alerts', section: 'alerts', status: 'working', last_checked: ago(1), last_ok: ago(1), items: 1 });
-  create(11, 'aerie_feeds', { name: 'Milford Free Press', section: 'news', status: 'working', last_checked: ago(1), last_ok: ago(1), items: 2 });
-  create(12, 'aerie_feeds', { name: 'Town of Milford', section: 'town', status: 'failing', last_checked: ago(1), last_ok: ago(30), last_error: 'HTTP 403', items: 2 });
+  // Real PocketBase: the feed record has its own projected id; `source` is the digest_sources id items carry.
+  // Real PocketBase: the feed record has its own projected id; `source` is the digest_sources id items carry.
+  create(7, 'aerie_feeds', { source: rid(10), name: 'Milford Alerts', section: 'alerts', status: 'working', last_checked: ago(1), last_ok: ago(1), items: 1 });
+  create(8, 'aerie_feeds', { source: rid(11), name: 'Milford Free Press', section: 'news', status: 'working', last_checked: ago(1), last_ok: ago(1), items: 2 });
+  create(9, 'aerie_feeds', { source: rid(12), name: 'Town of Milford', section: 'town', status: 'failing', last_checked: ago(1), last_ok: ago(30), last_error: 'HTTP 403', items: 2 });
 }
 
 /** The two feed ids a source id refers to: items link to a feed through `source`. */

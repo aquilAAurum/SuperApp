@@ -5,6 +5,7 @@ import {
   apiAtLeast,
   DEFAULT_SETTINGS,
   emptyText,
+  feedSourceId,
   groupByDay,
   headerStatus,
   hostOf,
@@ -49,6 +50,14 @@ describe('sections and filtering', () => {
     expect(sectionItems(v, 'town', a).map((i) => i.id)).toEqual(['t']);
     expect(sectionItems(v, 'news', null).map((i) => i.id)).toEqual(['n']);
     expect(emptyText('meetings')).toBe('Nothing new in Meetings this week.');
+  });
+});
+
+describe('feedSourceId', () => {
+  it('prefers the digest source id over the projected feed record id', () => {
+    expect(feedSourceId({ id: 'feedrec', source: 'src1' })).toBe('src1');
+    expect(feedSourceId({ id: 'feedrec' })).toBe('feedrec');
+    expect(feedSourceId({ id: 'feedrec', source: '' })).toBe('feedrec');
   });
 });
 
