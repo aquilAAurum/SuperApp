@@ -8,7 +8,7 @@
 
 ---
 
-## 1. Track 1 — Calendar & Agenda View (`CA-1..CA-4`)
+## 1. Track 1 — Calendar & Agenda View (`CA-1..CA-4`, `CA-21..CA-22`)
 
 | ID | Feature | Concrete Specification |
 | :--- | :--- | :--- |
@@ -16,6 +16,8 @@
 | **CA-2** | **Consistent 12h Time Formatting** | Unify `fmtClock()` (`apps/shell/src/today/agenda.ts`) and `fmtLeaveClock()` (`apps/shell/src/today/leave.ts`) to a **single consistent 12-hour format** (`7:00 AM`, `12:00 PM`, `2:35 PM`, `6:00 PM`) across Today, Week, EventSheet, QuickAdd, and Departure Alerts — completely eliminating mixed `14:00` / `2:35 PM` notation. |
 | **CA-3** | **Meal Slots (`7:00 AM`, `12:00 PM`, `6:00 PM`)** | Surface Breakfast (`7:00 AM`), Lunch (`12:00 PM`), and Dinner (`6:00 PM`) slots chronologically on Today's agenda. **State rules (density guard):** (a) If EatWell has a **preplanned menu item** in `eatwell_plan` (projected via `core_agenda` / `core_meals` hook) for that date & meal, display it directly on the slot (`6:00 PM · Dinner — Lemon Herb Salmon`) and tap opens EatWell Plan/Log; (b) if **already logged** in `eatwell_entries`, render a compact 1-line logged checkmark (`7:00 AM · Breakfast ✓ Oatmeal`); (c) if neither exists, render a calm muted prompt (`12:00 PM · Lunch — Log or plan`) opening `superapp://eatwell/add?meal=lunch`. Never double-renders both planned and prompt rows for the same meal. |
 | **CA-4** | **Card Swipe Transitions** | Replace the fade transition in `Today.svelte` day-switching with directional **horizontal card-slide physics** (`translateX`, `180 ms cubic-bezier(0.22, 1, 0.36, 1)`) so swiping days feels like sliding physical cards. Under `prefers-reduced-motion: reduce`, duration drops cleanly to `0s`. |
+| **CA-21** | **Swipe-to-Dismiss Suggested Adds & Stop Repopulation** | Enable horizontal **swipe-to-dismiss** (`use:swipeResolve` + `.swipeable` so `daySwipe` ignores it) on every suggested block row (`li.sg`) in `Today.svelte`, while keeping the accessible `Not today` button for keyboard/screen-reader parity (WCAG 2.5.1) plus a 5 s Undo toast. Dismissing (via swipe or `Not today`) or accepting a reach-out suggestion records slot-level mute key `'reach:*'` alongside the specific `reach:<personId>` key for the rest of today in `today.suggest.dismissed` — completely eliminating the whac-a-mole behavior where dismissing one person immediately repopulates another suggested call. |
+| **CA-22** | **Rescheduled Reach-Outs → Suggested Free-Time Slot (+ P3 To-Do Bridge)** | When scheduling/rescheduling a reach-out (`Tomorrow`, `In 3 days`, `Next week`, or `Pick date` in `ContactSheet.svelte`), (a) persist `deep_link: 'superapp://contacts/person/<id>'` on the `core_agenda` reminder and dismiss today's `reach:<personId>` / `reach:*` suggestion so the pushed-out contact disappears from today's suggestions immediately; (b) on the target day (both today and future days viewed via day-swipe/week strip), `suggestBlocks()` automatically slots open scheduled reach-outs into the day's first available **free time window** (starting `now + 5m` today, or `9:00 AM` on future days; tapping `Add` converts the reminder into that timed 15-min call block without duplicating the all-day reminder; swiping/`Not today` dismisses only the suggested slot while keeping the reminder); (c) in **Phase 3 (`SA-2026-018` Home Director)**, these scheduled `core_agenda` reach-out reminders surface directly inside the target day's To-Do / Planned Day list (`planned_day = day`, soft deadline) alongside the free-time suggestion. |
 
 ---
 
