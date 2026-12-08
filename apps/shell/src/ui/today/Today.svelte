@@ -437,9 +437,10 @@
 {#snippet mealRow(e: MealEntry)}
   <li class="meal" data-state={e.slot.state} data-meal={e.meal} data-testid={`meal-${e.meal}`}>
     <time class="time num">{fmtClock(e.startMin)}</time>
-    <button type="button" class="mbody" aria-label={mealSpoken(e)} onclick={() => shell.openLink(mealLink(e))}>
+    <button type="button" class="mbody" onclick={() => shell.openLink(mealLink(e))}>
       {#if e.slot.state === 'logged'}<span class="ok" aria-hidden="true"><Glyph name="check" size={16} /></span>{:else}<Glyph name="meal" size={16} />{/if}
-      <span class="mtext" aria-hidden="true">{#if e.slot.state === 'logged'}{e.label} ✓ <span class="mname">{e.slot.name}</span>{:else if e.slot.state === 'planned'}{e.label} · <span class="mname">{e.slot.name}</span>{:else}{e.label} · Log or plan{/if}</span>
+      <!-- WCAG 2.5.3: visible text is part of the accessible name; extra context is visually hidden. -->
+      <span class="mtext">{#if e.slot.state === 'logged'}{e.label} ✓ <span class="mname">{e.slot.name}</span>{:else if e.slot.state === 'planned'}{e.label} · <span class="mname">{e.slot.name}</span>{:else}{e.label} · Log or plan{/if}</span><span class="visually-hidden">, {mealSpoken(e)}</span>
     </button>
   </li>
 {/snippet}
@@ -955,6 +956,7 @@
   }
   @media (prefers-reduced-motion: reduce) {
     .dayfade.anim {
+      animation: none;
       animation-duration: 0s; /* instant swap; direction classes keep applying but have no visual effect */
     }
   }

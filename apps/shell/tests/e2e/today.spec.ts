@@ -99,7 +99,8 @@ test.describe('Today home (SA-2026-009)', () => {
     await sheet.getByLabel('What').fill('Dentist');
     await sheet.getByLabel('Time').fill('15:30');
     await sheet.getByLabel('Length').selectOption('45');
-    await sheet.getByLabel('Partner').check();
+    await sheet.getByRole('button', { name: 'Partner', exact: true }).click();
+    await expect(sheet.getByRole('button', { name: 'Partner', exact: true })).toHaveAttribute('aria-pressed', 'true');
     await sheet.getByRole('button', { name: 'Add', exact: true }).click();
     await expect(page.getByTestId('timeline')).toContainText('Dentist');
     await expect(page.getByTestId('timeline')).toContainText('3:30 PM–4:15 PM');
@@ -331,7 +332,7 @@ test.describe('Today UX (P23-U2, U4..U6)', () => {
     seed(server);
     server.ops.apply({ opId: 'seed-op-long-xxxx', collection: 'core_agenda', recordId: rid(30), op: 'create', payload: { kind: 'task', title: 'Reach out to Alexandra Montgomery-Smith', start: DAY, all_day: true, source_app: 'contacts', person: 'person000000009', deep_link: 'superapp://contacts/person/person000000009', status: 'open' } });
     server.ops.apply({ opId: 'seed-op-ava-xxxxx', collection: 'core_people', recordId: 'person000000009', op: 'create', payload: { displayName: 'Alexandra Montgomery-Smith', phones: [], emails: [], sourceIds: {} } });
-    server.ops.apply({ opId: 'seed-op-lunch-xxx', collection: 'core_agenda', recordId: rid(31), op: 'create', payload: { kind: 'event', title: 'Coffee catch-up', start: `${DAY}T15:00`, end: `${DAY}T15:30`, source_app: 'shell', status: 'open', category: 'partner', person: 'person000000009' } });
+    server.ops.apply({ opId: 'seed-op-lunch-xxx', collection: 'core_agenda', recordId: rid(31), op: 'create', payload: { kind: 'event', title: 'Coffee catch-up', start: `${DAY}T15:00`, end: `${DAY}T15:30`, source_app: 'shell', status: 'open', category: 'partner' } }); // no person: CA-14c would drop a scheduled contact from reach-aging
     await signIn(page);
     await expect(page.getByTestId('timeline')).toContainText('Lunch with Sam');
   });

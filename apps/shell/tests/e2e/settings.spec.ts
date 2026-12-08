@@ -51,10 +51,10 @@ test.describe('Settings hub, labels and calendars (P2-3 S2b)', () => {
         await expect(page.getByTestId('timeline')).toContainText('Coffee catch-up');
       }
       await page.getByRole('button', { name: 'Today', exact: true }).click();
-      await expect(page.getByTestId(`agenda-${rid(1)}`)).toContainText('15:00–15:30 · Sam Jones');
+      await expect(page.getByTestId(`agenda-${rid(1)}`)).toContainText('3:00 PM–3:30 PM · Sam Jones');
       await page.getByTestId('add-button').click();
-      await expect(page.getByTestId('quick-add').getByLabel('Sam Jones')).toBeVisible();
-      await expect(page.getByTestId('quick-add').getByLabel('Partner', { exact: true })).toHaveCount(0);
+      await expect(page.getByTestId('quick-add').getByRole('button', { name: 'Sam Jones' })).toBeVisible();
+      await expect(page.getByTestId('quick-add').getByRole('button', { name: 'Partner', exact: true })).toHaveCount(0);
       await page.keyboard.press('Escape');
       await page.getByRole('button', { name: 'Week', exact: true }).click();
       await expect(page.getByTestId('week-items').filter({ hasText: 'Coffee catch-up' })).toContainText('Sam Jones');
