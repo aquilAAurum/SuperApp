@@ -117,7 +117,7 @@ export async function mockPocketBase(page: Page): Promise<MockServer> {
     if (url.pathname === '/api/sa/digest/starters' && req.method() === 'POST') {
       for (const [name, kind, input] of [['Milford Daily News', 'feed', 'https://news.google.com/rss/search?q=site:milforddailynews.com&hl=en-US&gl=US&ceid=US:en'], ['Milford Free Press', 'feed', 'https://news.google.com/rss/search?q=site:milfordfreepress.com&hl=en-US&gl=US&ceid=US:en'], ['Milford TV', 'youtube', 'https://www.youtube.com/channel/UCDLGK0i4xf5qqHxdohy8Mng'], ['Local Raydio', 'youtube', 'https://www.youtube.com/channel/UCTdvqBrWgImytR7wLZY8NtA'], ['Town of Milford News', 'feed', 'https://www.milfordma.gov/RSSFeed.aspx?ModID=1&CID=All-newsflash.xml']])
         state.digest.push({ id: `digest${String(state.digest.length + 1).padStart(9, '0')}`, name, kind, input, status: 'pending', items: 0, last_error: '' });
-      return json(200, { added: 4 });
+      return json(200, { added: 5 });
     }
     if (url.pathname === '/api/sa/digest/refresh' && req.method() === 'POST') {
       state.digest.forEach((d, i) => Object.assign(d, i === 0 ? { status: 'failing', last_error: 'HTTP 403', items: 0 } : { status: 'working', items: 10 }));

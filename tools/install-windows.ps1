@@ -296,9 +296,10 @@ if (-not $SkipTailscale -and (Get-Command tailscale -ErrorAction SilentlyContinu
 # PocketBase needs to know where ntfy is: localhost to publish, the tailnet URL to tell the phone.
 if (-not $SkipNtfy -and -not $NoService) {
   # Keep any env vars already set on the service; only replace the two ntfy ones.
-  $existingEnv = @(& nssm get $ServiceName AppEnvironmentExtra 2>$null)
+  # cmd /c keeps nssm's stderr out of PowerShell's error stream (Windows PowerShell 5.1 + Stop).
+  $existingEnv = @(cmd /c "nssm get $ServiceName AppEnvironmentExtra 2>nul")
   if ($LASTEXITCODE -ne 0) { $existingEnv = @() }
-  $envExtra = @($existingEnv | ForEach-Object { "$_".Trim() } | Where-Object { $_ -and $_ -notlike 'SUPRA_NTFY_URL=*' -and $_ -notlike 'SUPRA_NTFY_PUBLIC_URL=*' })
+  $envExtra = @($existingEnv | ForEach-Object { "$_".Trim() } | Where-Object { $_ -match '^[^=\s]+=' -and $_ -notlike 'SUPRA_NTFY_URL=*' -and $_ -notlike 'SUPRA_NTFY_PUBLIC_URL=*' })
   $envExtra += "SUPRA_NTFY_URL=http://127.0.0.1:$NtfyPort"
   if ($ntfyPublicUrl) { $envExtra += "SUPRA_NTFY_PUBLIC_URL=$ntfyPublicUrl" }
   & nssm set $ServiceName AppEnvironmentExtra @envExtra | Out-Null
