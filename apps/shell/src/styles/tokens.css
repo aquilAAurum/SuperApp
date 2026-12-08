@@ -4,6 +4,7 @@
  * low-opacity semantic tints. All shell styling uses these custom properties; hard-coded values are
  * prohibited outside this file. Named by role, not appearance.
  * v2.1.0 (P2-1, additive): --color-system-bars, black behind the system bars on the dark theme.
+ * v2.2.0 (P2-4 S3, additive): Veridian theme, --color-border-control, --bg-grain.
  *
  * Contrast (WCAG 2.1 AA, checked against --color-surface #131822 and --color-bg #0B0E14):
  * text 16.2:1, muted 6.9:1, accent text 4.8:1, white on accent fill #2563EB 5.2:1,
@@ -106,9 +107,56 @@
   --inset-right: env(safe-area-inset-right, 0px);
 }
 
+/*
+ * Veridian (SA-2026-015, D03 §B, token set v2.2.0): forest-and-cream dark theme. The default dark:
+ * a fresh install and "System" resolving to dark (no data-theme attribute) both land here (V-1);
+ * an explicit data-theme='dark' keeps the Obsidian values of :root above. Contrast ratios (WCAG 2.1,
+ * verified by core/theme.test.ts, VR-3): cream text on canvas 12.68:1, muted 7.27:1, amber 7.56:1,
+ * #1A1E17 on copper #C4803F 5.24:1, control outline #78826E 3.13:1 on raised, timeline green 4.97:1 on card.
+ * The light @media rule below overrides the attribute-less case when the phone is light.
+ */
+:root[data-theme='veridian'],
+:root:not([data-theme]) {
+  color-scheme: dark;
+  --color-bg: #1a1e17;
+  --color-surface: #252a23;
+  --color-surface-raised: #2f352c;
+  --color-border: #4a5245; /* decorative hairline only */
+  --color-border-control: #78826e; /* inputs, selects, unselected chips: >= 3:1 (WCAG 1.4.11) */
+  --color-text: #e0e0d1;
+  --color-text-muted: #a8ac9a;
+  --color-system-bars: #1a1e17;
+  --color-accent: #daa520;
+  --color-accent-fill: #c4803f;
+  --color-accent-text: #1a1e17;
+  --color-accent-soft: rgb(218 165 32 / 0.12);
+  --color-danger: #f28b82;
+  --color-success: #6fcf97;
+  --color-warning: #e8a33d;
+  --color-focus: #9ccbf2;
+  --color-domain-health: #6fcf97;
+  --color-domain-contacts: #e58f7b;
+  --color-domain-news: #b9a4f0;
+  --color-domain-news-mark: #8f7ad6;
+  --color-cat-you: #7db4e8;
+  --color-cat-partner: #ee86a6;
+  --color-cat-kid1: #4fc3c7;
+  --color-cat-kid2: #b4cb5e;
+  --color-cat-family: #7fd39a;
+  --color-cat-fyi: #b9a4f0;
+  --color-kind-event: #7db4e8;
+  --color-kind-task: #e8a33d;
+  --color-kind-focus: #58a584;
+  --color-kind-date: #f08db5;
+  --color-kind-reminder: #b9a4f0;
+  --color-now: #daa520;
+  /* Paper grain on the canvas only (D03 §B.5): pure CSS, 3% alpha, no url(), no fetch, static. */
+  --bg-grain: radial-gradient(rgb(255 255 255 / 0.03) 1px, transparent 1px);
+}
+
 /* Light theme: same roles, slate-on-white. Chosen in Settings, or by the system when the theme is "System". */
 @media (prefers-color-scheme: light) {
-  :root:not([data-theme='dark']) {
+  :root:not([data-theme='dark']):not([data-theme='veridian']) {
     color-scheme: light;
     --color-bg: #f5f7fa;
     --color-system-bars: #f5f7fa;
@@ -119,6 +167,9 @@
     --color-text-muted: #475569;
     --color-accent: #1d4ed8;
     --color-accent-fill: #2563eb;
+    --color-accent-text: #ffffff;
+    --color-border-control: initial; /* Veridian-only token: components fall back to --color-border */
+    --bg-grain: none;
     --color-accent-soft: rgb(37 99 235 / 0.1);
     --color-danger: #b91c1c;
     --color-success: #047857;

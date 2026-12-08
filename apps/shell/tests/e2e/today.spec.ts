@@ -136,6 +136,26 @@ test.describe('Today home (SA-2026-009)', () => {
     await expect(page.getByTestId('diag-write')).toHaveText(/^Done shown \d+ ms after the tap \(budget: one frame\)$/);
   });
 
+  test('VR-2/VR-5: Today, quick add, Week and Apps meet WCAG 2.1 AA in Veridian, and motion is 0s when reduced', async ({ page }) => {
+    const scan = async () =>
+      (await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).exclude('iframe').analyze()).violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`);
+    // Reduced motion BEFORE the theme switch so axe never samples a mid-fade background.
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    await page.getByLabel('Theme').selectOption('veridian');
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'veridian');
+    expect(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--motion-duration').trim())).toBe('0s');
+    await page.getByRole('button', { name: 'Today', exact: true }).click();
+    expect(await scan(), 'today').toEqual([]);
+    await page.getByTestId('add-button').click();
+    expect(await scan(), 'quick add').toEqual([]);
+    await page.keyboard.press('Escape');
+    await page.getByRole('button', { name: 'Week', exact: true }).click();
+    expect(await scan(), 'week').toEqual([]);
+    await page.getByRole('button', { name: 'Apps', exact: true }).click();
+    expect(await scan(), 'apps').toEqual([]);
+  });
+
   test('Today, Week and quick add meet WCAG 2.1 AA (axe-core)', async ({ page }) => {
     const scan = async () =>
       (await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).exclude('iframe').analyze()).violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`);

@@ -347,7 +347,7 @@
     font-size: var(--font-size-md);
     border-radius: var(--radius-pill);
     background: var(--color-surface-raised);
-    border: 1px solid var(--color-border);
+    border: 1px solid var(--color-border-control, var(--color-border));
   }
   .pick {
     display: flex;

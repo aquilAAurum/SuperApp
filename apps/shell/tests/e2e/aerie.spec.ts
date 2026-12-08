@@ -164,6 +164,8 @@ test.describe('The Aerie R1: Today alert glance', () => {
     seed(server);
     server.ops.apply({ opId: 'seed-aerie-glance-x', collection: 'core_glances', recordId: rid(30), op: 'create', payload: { app_id: 'aerie', key: 'alert', date: '2026-12-08', title: 'Town alert', detail: 'Water main break on Main Street', deep_link: `superapp://aerie/item/${ALERT}` } });
     await signIn(page);
+    // Wait for the glance to hydrate (core_glances sync) so glanceRoute('aerie') never races it in CI.
+    await expect(page.getByTestId('tile-aerie')).toContainText('Town alert', { timeout: 15_000 });
     await page.getByTestId('tile-aerie').click();
     await expect(aerie(page).getByRole('heading', { level: 2, name: 'Water main break on Main Street' })).toBeVisible({ timeout: 10_000 });
     await aerie(page).getByRole('button', { name: 'Back', exact: true }).click();
