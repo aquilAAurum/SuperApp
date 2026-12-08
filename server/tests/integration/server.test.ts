@@ -431,21 +431,26 @@ describe('news digest (ADR-014, Refresh R2 S3)', () => {
   it('keeps sources owner-only and adds the starter list once', async () => {
     const r = await api('/api/sa/digest/starters', { method: 'POST', token: user });
     expect(r.status).toBe(200);
-    expect(r.body).toEqual({ added: 4 });
-    expect((await api('/api/sa/digest/starters', { method: 'POST', token: user })).status).toBe(409);
-    const list = await api('/api/collections/digest_sources/records?sort=sort', { token: user });
-    expect(list.body.items.map((x: { name: string; status: string }) => [x.name, x.status])).toEqual([
-      ['Milford Daily News', 'pending'],
-      ['Milford Free Press', 'pending'],
-      ['Milford TV', 'pending'],
-      ['Local Raydio', 'pending'],
-    ]);
-    // Someone else's owner id is refused; anonymous callers see nothing.
-    expect((await api('/api/collections/digest_sources/records', { token: user, body: { owner: 'aaaaaaaaaaaaaaa', name: 'x', kind: 'feed', input: 'https://x.example/' } })).status).toBeGreaterThanOrEqual(400);
-    expect((await api('/api/collections/digest_sources/records')).body?.items ?? []).toHaveLength(0);
-    expect((await api('/api/sa/digest/refresh', { method: 'POST' })).status).toBeGreaterThanOrEqual(401);
-    // Remove the starters so the refresh below never reaches the real sites from CI.
-    for (const x of list.body.items as { id: string }[]) expect((await api(`/api/collections/digest_sources/records/${x.id}`, { method: 'DELETE', token: user })).status).toBe(204);
+    try {
+      expect(r.body).toEqual({ added: 5 });
+      expect((await api('/api/sa/digest/starters', { method: 'POST', token: user })).status).toBe(409);
+      const list = await api('/api/collections/digest_sources/records?sort=sort', { token: user });
+      expect(list.body.items.map((x: { name: string; status: string }) => [x.name, x.status])).toEqual([
+        ['Milford Daily News', 'pending'],
+        ['Milford Free Press', 'pending'],
+        ['Milford TV', 'pending'],
+        ['Local Raydio', 'pending'],
+        ['Town of Milford News', 'pending'],
+      ]);
+      // Someone else's owner id is refused; anonymous callers see nothing.
+      expect((await api('/api/collections/digest_sources/records', { token: user, body: { owner: 'aaaaaaaaaaaaaaa', name: 'x', kind: 'feed', input: 'https://x.example/' } })).status).toBeGreaterThanOrEqual(400);
+      expect((await api('/api/collections/digest_sources/records')).body?.items ?? []).toHaveLength(0);
+      expect((await api('/api/sa/digest/refresh', { method: 'POST' })).status).toBeGreaterThanOrEqual(401);
+    } finally {
+      // Always remove the starters so later tests never reach the real sites from CI, even if an assertion failed.
+      const left = await api('/api/collections/digest_sources/records', { token: user });
+      for (const x of (left.body?.items ?? []) as { id: string }[]) expect((await api(`/api/collections/digest_sources/records/${x.id}`, { method: 'DELETE', token: user })).status).toBe(204);
+    }
   });
 
   it('a refresh records a failing source and publishes "No new local news"; a second refresh within a minute is refused', async () => {
