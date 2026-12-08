@@ -169,12 +169,16 @@ function say(text: string): void {
 
 function go(next: View, push = true): void {
   if (push && !(view.name === next.name && view.name !== 'card')) history.push(view);
+  if (!(next.name === 'card' && view.name === 'card' && next.id === view.id)) graphReturn = null;
   view = next;
   render(true);
 }
 function back(): void {
+  const ret = view.name === 'card' ? graphReturn : null;
+  graphReturn = null;
   view = history.pop() ?? { name: 'today' };
   render(true);
+  if (ret && model) openGraph(ret); // "Open card" from the graph: Back returns to the same selection
 }
 
 /*
@@ -1229,54 +1233,150 @@ async function write(form: HTMLFormElement, fn: () => Promise<unknown>, ok: stri
 
 // ------------------------------------------------------------------ graph (full-screen overlay)
 let graph: { destroy(): void } | null = null;
-function openGraph(focusId?: string): void {
+/** Discovery Graph v2 view state kept while the graph is re-mounted (hub toggle, link added) or left and re-entered. */
+const gstate: { hops: 1 | 2; trustedOnly: boolean; selectedId: string | null } = { hops: 1, trustedOnly: false, selectedId: null };
+/** Entity whose graph selection Back from an opened card should restore (D03 C.3 "Open card"). */
+let graphReturn: string | null = null;
+const HIDE_HUBS_KEY = 'contacts.graph.hideCatchAll';
+function hideCatchAllPref(): boolean {
+  try {
+    return localStorage.getItem(HIDE_HUBS_KEY) !== 'false';
+  } catch {
+    return true;
+  }
+}
+function setHideCatchAllPref(on: boolean): void {
+  try {
+    localStorage.setItem(HIDE_HUBS_KEY, String(on));
+  } catch {
+    /* private mode: the choice lasts for this session only */
+  }
+}
+/** Re-draw the graph in place from the current model, keeping selection, focus and positions. */
+function remountGraph(selectId: string | null, highlightId?: string): void {
+  graph?.destroy();
+  graph = null;
+  openGraph(selectId ?? undefined, highlightId);
+}
+/** "+ Link … here" from the graph drawer: reuse or create the entity, add the edge, offer Undo. */
+async function graphAddLink(req: { fromId: string; name: string; kind: string; relation: string }): Promise<{ ok: boolean; error?: string }> {
+  const m = model;
+  if (!m) return { ok: false, error: "Contacts isn't ready yet." };
+  const kind = req.kind as AddKind;
+  const plan = planLinkedAdd(m, req.fromId, req.name, kind, req.relation);
+  if (!plan.ok) return { ok: false, error: /already linked/.test(plan.error) ? 'Those two are already linked.' : plan.error };
+  const from = m.entities.get(req.fromId);
+  if (!from) return { ok: false, error: 'That node is no longer in Contacts.' };
+  const undo: MergeWrite[] = [];
+  let target = plan.existing ?? '';
+  try {
+    if (!target) {
+      const ent = (await sa.data.create<Record<string, unknown>>(COLLECTIONS.entities, { kind, kind_source: 'default', title: plan.title, title_key: plan.title.toLowerCase() })).record;
+      target = String(ent.id);
+      undo.push({ op: 'delete', collection: COLLECTIONS.entities, id: target });
+      applyLocal({ newEntity: ent });
+      if (kind === 'person') {
+        const p = (await sa.data.create<Record<string, unknown>>(COLLECTIONS.people, { entity: target, display_name: plan.title })).record;
+        undo.push({ op: 'delete', collection: COLLECTIONS.people, id: String(p.id) });
+        applyLocal({ newPerson: p });
+      }
+      if (kind === 'organization') {
+        const o = (await sa.data.create<Record<string, unknown>>(COLLECTIONS.organizations, { entity: target, name: plan.title })).record;
+        undo.push({ op: 'delete', collection: COLLECTIONS.organizations, id: String(o.id) });
+        applyLocal({ newOrg: o });
+      }
+    }
+    if (plan.edge) {
+      const edge = plan.edge(target);
+      const rec = (await sa.data.create<Record<string, unknown>>(COLLECTIONS.edges, edge)).record;
+      undo.push({ op: 'delete', collection: COLLECTIONS.edges, id: String(rec.id) });
+      applyLocal({ newEdge: rec });
+      // A first "works at" also sets the person's current organization.
+      const personId = kind === 'organization' && from.kind === 'person' ? from.id : kind === 'person' && from.kind === 'organization' ? target : '';
+      const orgId = personId === from.id ? target : from.id;
+      if (edge.relation === 'works_at' && personId) {
+        const p = model!.personByEntity.get(personId);
+        if (p && !p.current_org) {
+          await sa.data.update(COLLECTIONS.people, p.id, { current_org: orgId });
+          undo.push({ op: 'update', collection: COLLECTIONS.people, id: p.id, data: { current_org: '' } });
+          applyLocal({ person: { id: p.id, patch: { current_org: orgId } } });
+        }
+      }
+    }
+  } catch (err) {
+    await runWrites(undo.slice().reverse(), true, true).catch(() => undefined); // atomic: put back whatever was written
+    const code = err instanceof BridgeError ? err.code : 'UNKNOWN';
+    return { ok: false, error: `Couldn't add the link (${code}). Nothing changed.` };
+  }
+  remountGraph(req.fromId, target);
+  toast(`Linked ${from.title} → ${plan.title}.`, 'ok', {
+    label: 'Undo',
+    run: () => void runWrites(undo.slice().reverse()).then(() => graph && remountGraph(req.fromId)).catch(() => toast("Couldn't undo the link.", 'error')),
+  });
+  return { ok: true };
+}
+function openGraph(focusId?: string, highlightId?: string): void {
   if (!model) return;
   const m = model;
   $('app').hidden = true;
+  $('graph-css')?.remove();
   const style = h('style', { id: 'graph-css', text: viewerCss });
   document.head.append(style);
   const root = $('graph');
   const closeBtn = h('button', { type: 'button', class: 'btn', id: 'graph-back', onclick: () => closeGraph() }, '← Contacts');
   root.replaceChildren(
-    h('canvas', { id: 'c', 'aria-label': 'Contact graph. Use search to find a person, organization, role or project.' }),
+    h('canvas', { id: 'c', 'aria-label': 'Contacts graph. Arrow keys move between connected nodes. Enter selects. L shows as list.' }),
     h(
       'div',
       { class: 'bar' },
       closeBtn,
       h('div', { class: 'search' }, h('input', { id: 'q', type: 'search', placeholder: 'Search', 'aria-label': 'Search the graph', role: 'combobox', 'aria-controls': 'res', 'aria-expanded': 'false', autocomplete: 'off' }), h('ul', { id: 'res', class: 'res', role: 'listbox', 'aria-label': 'Matches' })),
       h('button', { class: 'btn', id: 'filters', type: 'button', 'aria-expanded': 'false', 'aria-controls': 'drawer' }, 'Filters'),
-      h(
-        'select',
-        { class: 'btn', id: 'color', 'aria-label': 'Colour by' },
-        ...[
-          ['kind', 'Colour: type'],
-          ['community', 'Colour: cluster'],
-          ['reach', 'Colour: reach-out'],
-          ['seniority', 'Colour: seniority'],
-          ['relationship', 'Colour: relationship'],
-        ].map(([v, t]) => h('option', { value: v, text: t })),
-      ),
       h('button', { class: 'btn', id: 'fit', type: 'button' }, 'Fit'),
     ),
     h('aside', { class: 'drawer', id: 'drawer', 'aria-label': 'Filters' }),
-    h('aside', { class: 'panel', id: 'panel', 'aria-live': 'polite' }),
-    h('div', { class: 'legend', id: 'legend' }),
+    h('aside', { class: 'panel', id: 'panel' }),
     h('div', { class: 'stats', id: 'stats' }),
   );
   root.hidden = false;
-  const mount = (globalThis as unknown as { mountSupraGraph: (d: unknown, o: Record<string, (id: string) => void>) => { destroy(): void; select?: (id: string) => void } }).mountSupraGraph;
-  graph = mount(graphData(m), {
-    onOpen: (eid) => (closeGraph(), go({ name: 'card', id: eid })),
-    onEdit: (eid) => (closeGraph(), go({ name: 'card', id: eid, mode: 'edit' })),
-    onAdd: (eid) => (closeGraph(), go({ name: 'link', from: eid, back: 'graph' })),
+  const hide = hideCatchAllPref();
+  const mount = (globalThis as unknown as { mountSupraGraph: (d: unknown, o: Record<string, unknown>) => { destroy(): void } }).mountSupraGraph;
+  graph = mount(graphData(m, { hideCatchAll: hide }), {
+    v2: true,
+    hideCatchAll: hide,
+    hops: gstate.hops,
+    trustedOnly: gstate.trustedOnly,
+    selectId: focusId,
+    highlightId,
+    onState: (s: { selectedId: string | null; hops: 1 | 2; trustedOnly: boolean }) => Object.assign(gstate, s),
+    onHideCatchAll: (on: boolean) => {
+      setHideCatchAllPref(on);
+      remountGraph(gstate.selectedId);
+      say(on ? 'Catch-all hubs hidden' : 'Catch-all hubs shown');
+    },
+    onNotify: (text: string) => toast(text, 'error'),
+    suggest: (kind: string, text: string, fromId: string) =>
+      search(model ?? m, text, { kinds: kind === 'organization' ? ['organization', 'group'] : [kind], limit: 7 })
+        .filter((x) => x.entity.id !== fromId)
+        .map((x) => ({ id: x.entity.id, title: x.entity.title })),
+    relations: (fromId: string, kind: string) => linkRelations((model ?? m).entities.get(fromId)?.kind ?? null, kind as AddKind).map((r) => [r, RELATION_LABEL[r] ?? r.replace(/_/g, ' ')]),
+    onAddLink: graphAddLink,
+    // Open card keeps the graph selection: Back from the card re-enters the graph on the same node.
+    onOpen: (eid: string) => {
+      closeGraph();
+      go({ name: 'card', id: eid });
+      graphReturn = eid;
+    },
+    onEdit: (eid: string) => (closeGraph(), go({ name: 'card', id: eid, mode: 'edit' })),
+    onAdd: (eid: string) => (closeGraph(), go({ name: 'link', from: eid, back: 'graph' })),
   });
-  if (focusId) (window as unknown as { __supraGraph?: { select(id: string): void } }).__supraGraph?.select(focusId);
   closeBtn.focus();
   syncBack();
 }
 function closeGraph(): void {
   graph?.destroy();
   graph = null;
+  gstate.selectedId = null;
   $('graph').replaceChildren();
   $('graph').hidden = true;
   $('graph-css')?.remove();

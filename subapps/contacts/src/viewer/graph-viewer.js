@@ -10,6 +10,11 @@ function mountSupraGraph(DATA, opts = {}) {
   // Host hook (Contacts app): add a person or organization linked to the selected node.
   const onAdd = typeof opts.onAdd === "function" ? opts.onAdd : null;
   const onEdit = typeof opts.onEdit === "function" ? opts.onEdit : null;
+  // Discovery Graph v2 (Contacts host, P25-C6): shapes, toolbar, drawer, list view and keyboard parity.
+  // Host hooks: onHideCatchAll(on), onState({selectedId,hops,trustedOnly}), suggest(kind,text,fromId), relations(fromId,kind),
+  // onAddLink({fromId,name,kind,relation}) -> Promise<{ok,error?}>, onNotify(text).
+  const v2 = opts.v2 === true;
+  const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
   let stopped = false;
   const $ = (id) => document.getElementById(id);
   const N = DATA.nodes.length, L = DATA.links.length;
@@ -57,6 +62,9 @@ function mountSupraGraph(DATA, opts = {}) {
   if (st.color === "tier") st.color = "seniority"; // saved before the O-6 split
   const savePrefs = () => store.set("prefs", st);
   let selected = -1, hover = -1, focusDepth = 0, path = null, query = "";
+  // v2 state: roving keyboard node, the 1/2-hop focus set (dims the rest), trusted-only dimming, hub toggle.
+  let kbd = -1, focusSet = null, hops = opts.hops === 2 ? 2 : 1, trustedOnly = opts.trustedOnly === true, listMode = false, hl = null;
+  const hideHubs = opts.hideCatchAll !== false, hiddenHubs = DATA.hiddenHubCount | 0;
   const expanded = new Set();
 
   // ------------------------------------------------------------------ communities (label propagation; deterministic)
@@ -167,6 +175,7 @@ function mountSupraGraph(DATA, opts = {}) {
     const nf = folded.reduce((a, b) => a + b, 0);
     $("stats").textContent = `${act.length} of ${N} nodes · ${actLinks.length} links` + (nf ? ` · ${nf} folded into hubs` : "") + (local ? ` · ${focusDepth}-hop view` : "");
     renderLegend();
+    if (v2) v2Refresh();
   }
 
   // ------------------------------------------------------------------ positions (remembered between visits)
@@ -280,7 +289,8 @@ function mountSupraGraph(DATA, opts = {}) {
     }
     alpha = Math.max(alpha * 0.985, 0.002);
   }
-  const reheat = (a) => { alpha = Math.max(alpha, a); settled = false; };
+  // Reduced motion: no continuous force animation; a short burst of ticks gives a static layout.
+  const reheat = (a) => { alpha = Math.max(alpha, a); settled = false; if (reduce) { for (let i = 0; i < 60; i++) tick(); alpha = 0; } };
 
   // ------------------------------------------------------------------ drawing
   const canvas = $("c"), ctx = canvas.getContext("2d");
@@ -319,6 +329,7 @@ function mountSupraGraph(DATA, opts = {}) {
     return `rgb(${ch(n >> 16)},${ch((n >> 8) & 255)},${ch(n & 255)})`;
   }
   function draw() {
+    if (v2) { drawV2(); return; }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.fillStyle = BG; ctx.fillRect(0, 0, W, H);
     ctx.setTransform(dpr * scale, 0, 0, dpr * scale, dpr * ox, dpr * oy);
@@ -381,7 +392,8 @@ function mountSupraGraph(DATA, opts = {}) {
     for (const i of act) {
       if (!onScreen(i)) continue;
       let p = r[i] * scale;
-      if (i === focus || i === selected) p += 1e6; else if (pathSet.has(i)) p += 1e5; else if (near.has(i) && focus >= 0) p += 1e4; else if (q && lower[i].includes(q)) p += 1e3; else if (dimmed(i)) continue;
+      if (i === focus || i === selected) p += 1e6; else if (pathSet.has(i)) p += 1e5; else if (near.has(i) && focus >= 0) p += 1e4; else if (v2 && (nodes[i].hub || nodes[i].trusted) && !dimV2(i)) p += 1e4; else if (q && lower[i].includes(q)) p += 1e3; else if (dimmed(i)) continue;
+      if (v2 && dimV2(i) && i !== selected) continue;
       if (p < 3.2 && scale < 2.5) continue;
       cand.push([p, i]);
     }
@@ -389,10 +401,15 @@ function mountSupraGraph(DATA, opts = {}) {
     const placed = [];
     ctx.lineWidth = 3; ctx.strokeStyle = BG; ctx.fillStyle = TEXT;
     for (const [, i] of cand.slice(0, 400)) {
-      const t = nodes[i].t, w = ctx.measureText(t).width, sx = x[i] * scale + ox, sy = (y[i] + r[i]) * scale + oy + 2;
-      const box = [sx - w / 2 - 2, sy - 1, sx + w / 2 + 2, sy + fs + 1];
+      const nd = nodes[i], bold = v2 && (nd.hub || nd.trusted);
+      if (v2) ctx.font = `${bold ? "bold " : ""}${fs}px system-ui, sans-serif`;
+      // Hub labels wrap at about 18 characters (never truncated).
+      const lines = v2 && nd.hub ? wrapLabel(nd.t, 18) : [nd.t];
+      const w = Math.max(...lines.map((s) => ctx.measureText(s).width)), sx = x[i] * scale + ox, sy = v2 ? y[i] * scale + oy + extent(i) + 2 : (y[i] + r[i]) * scale + oy + 2;
+      const box = [sx - w / 2 - 2, sy - 1, sx + w / 2 + 2, sy + fs * lines.length + 1];
       if (placed.some((b) => box[0] < b[2] && box[2] > b[0] && box[1] < b[3] && box[3] > b[1])) continue;
-      placed.push(box); ctx.strokeText(t, sx, sy); ctx.fillText(t, sx, sy);
+      placed.push(box);
+      lines.forEach((t, li) => { ctx.strokeText(t, sx, sy + li * fs); ctx.fillText(t, sx, sy + li * fs); });
       if (placed.length > 140) break;
     }
   }
@@ -401,7 +418,7 @@ function mountSupraGraph(DATA, opts = {}) {
   const toWorld = (px, py) => [(px - ox) / scale, (py - oy) / scale];
   function pick(px, py) {
     const [wx, wy] = toWorld(px, py); let best = -1, bd = Infinity;
-    for (const i of act) { const dx = x[i] - wx, dy = y[i] - wy, d = dx * dx + dy * dy, rr = Math.max(r[i], 7 / scale); if (d < rr * rr && d < bd) { bd = d; best = i; } }
+    for (const i of act) { const dx = x[i] - wx, dy = y[i] - wy, d = dx * dx + dy * dy, rr = Math.max(r[i], (v2 ? 24 : 7) / scale); if (d < rr * rr && d < bd) { bd = d; best = i; } }
     return best;
   }
   const pointers = new Map();
@@ -462,10 +479,12 @@ function mountSupraGraph(DATA, opts = {}) {
     try { history.replaceState(null, "", i >= 0 ? "#n=" + nodes[i].id : location.pathname + location.search); } catch { /* file:// */ }
     recompute(); reheat(0.08);
     if (recenter && i >= 0) center(i);
+    if (v2) { kbd = i; updateFocus(true); if (i >= 0) announceNode(i); emitState(); }
     renderPanel();
   }
   function setFocus(d) { focusDepth = d; recompute(); reheat(0.3); fitSoon = 25; renderPanel(); }
   function renderPanel() {
+    if (v2) { renderDrawerV2(); return; }
     panel.replaceChildren();
     if (selected < 0) { panel.classList.remove("open"); return; }
     const i = selected, n = nodes[i];
@@ -621,19 +640,353 @@ function mountSupraGraph(DATA, opts = {}) {
 
   // ------------------------------------------------------------------ colour lens + legend
   const colorSel = $("color");
-  colorSel.value = st.color;
-  colorSel.onchange = () => { st.color = colorSel.value; savePrefs(); renderLegend(); if (selected >= 0) renderPanel(); };
-  function renderLegend() { $("legend").replaceChildren(...legendItems().map(([c, t]) => el("span", null, dot(c), t))); }
+  if (colorSel) {
+    colorSel.value = st.color;
+    colorSel.onchange = () => { st.color = colorSel.value; savePrefs(); renderLegend(); if (selected >= 0) renderPanel(); };
+  }
+  function renderLegend() { const lg = $("legend"); if (lg) lg.replaceChildren(...legendItems().map(([c, t]) => el("span", null, dot(c), t))); }
   $("fit").onclick = () => fit();
+
+  // ================================================================== Discovery Graph v2 (P25-C6, D03 §C)
+  const SVGNS = "http://www.w3.org/2000/svg";
+  // 12 px kind glyphs, centred on 0,0: building = organization, briefcase = role, folder = project, calendar = event, cap = school.
+  const GLYPH = {
+    organization: "M-4 5V-5H4V5Z M-4 5H4 M-2 -3H-1 M1 -3H2 M-2 0H-1 M1 0H2 M-1 5V2H1V5",
+    role: "M-5 -2H5V5H-5Z M-2 -2V-4H2V-2 M-5 1H5",
+    project: "M-5 -4H-1L0 -2H5V4H-5Z",
+    event: "M-5 -3H5V5H-5Z M-5 0H5 M-2 -5V-2 M2 -5V-2",
+    school: "M0 -5L6 -2L0 1L-6 -2Z M-3 -0.5V3Q0 5 3 3V-0.5",
+  };
+  GLYPH.group = GLYPH.organization;
+  const STAR = "M0 -5L1.3 -1.3L5 0L1.3 1.3L0 5L-1.3 1.3L-5 0L-1.3 -1.3Z";
+  const paths2d = new Map();
+  const p2d = (d) => { let p = paths2d.get(d); if (!p) paths2d.set(d, (p = new Path2D(d))); return p; };
+  const isSchool = new Uint8Array(N);
+  links.forEach((l) => { if (l.r.includes("alumnus_of")) for (const i of [l.s, l.t]) if (nodes[i].k !== "person") isSchool[i] = 1; });
+  const hubGlyph = (i) => (isSchool[i] ? "school" : GLYPH[nodes[i].k] ? nodes[i].k : "organization");
+  const KIND_WORD = { person: "person", organization: "organization", group: "organization", role: "role", project: "project", event: "event", note: "note", mention: "name" };
+  const kindWord = (i) => (isSchool[i] ? "school" : KIND_WORD[nodes[i].k] || nodes[i].k);
+  const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+  const visDeg = (i) => { let d = 0; for (const k of adj[i]) if (evis[k]) d++; return d; };
+  const HEALTH_GLYPH = { strong: ["●", "Strong"], cooling: ["◐", "Cooling"], "at-risk": ["▲!", "At Risk"], unscheduled: ["◌", "Unscheduled"] };
+  const CIRCLE_BADGE = { inner: ["◉", "Inner"], acolyte: ["✦", "Acolyte"] };
+
+  let ACC = "", MUT = "", SURF = "", FOC = "", BORD = "";
+  function tokens() {
+    BG = css("--bg"); TEXT = css("--text"); EDGE = css("--edge");
+    ACC = css("--accent"); MUT = css("--muted"); SURF = css("--surface") || css("--panel"); FOC = css("--focus") || ACC; BORD = css("--border") || css("--line");
+  }
+  let themeObs = null;
+  if (v2) {
+    tokens();
+    matchMedia("(prefers-color-scheme: dark)").addEventListener("change", tokens);
+    themeObs = new MutationObserver(tokens);
+    themeObs.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+  }
+  // Screen-pixel half-size of a node's body, including a trusted node's rings.
+  function extent(i) {
+    const n = nodes[i];
+    if (n.hub) return Math.min(11 + Math.log2(1 + n.d) * 1.2, 17);
+    if (n.trusted) return n.circle === "inner" ? 14 : 12;
+    return n.k === "mention" ? 3 : Math.min(7 + Math.log2(1 + n.d) * 0.6, 9);
+  }
+  const dimV2 = (i) => i !== selected && ((focusSet !== null && !focusSet.has(i)) || (trustedOnly && !nodes[i].trusted));
+  function wrapLabel(t, max) {
+    const out = []; let line = "";
+    for (const w of t.split(/\s+/)) {
+      if (line && (line + " " + w).length > max) { out.push(line); line = w; } else line = line ? line + " " + w : w;
+      while (line.length > max * 1.6) { out.push(line.slice(0, max)); line = line.slice(max); }
+    }
+    if (line) out.push(line);
+    return out;
+  }
+  function rrect(px, py, e, rad) { ctx.beginPath(); if (ctx.roundRect) ctx.roundRect(px - e, py - e, e * 2, e * 2, rad); else ctx.rect(px - e, py - e, e * 2, e * 2); }
+  function drawNodeV2(i) {
+    const n = nodes[i], px = x[i] * scale + ox, py = y[i] * scale + oy;
+    ctx.globalAlpha = dimV2(i) ? 0.25 : 1; ctx.setLineDash([]);
+    if (n.hub) {
+      const e = extent(i);
+      rrect(px, py, e, 6); ctx.fillStyle = SURF; ctx.fill(); ctx.strokeStyle = MUT; ctx.lineWidth = 2; ctx.stroke();
+      ctx.save(); ctx.translate(px, py); ctx.strokeStyle = TEXT; ctx.lineWidth = 1.2; ctx.stroke(p2d(GLYPH[hubGlyph(i)])); ctx.restore();
+    } else if (n.trusted) {
+      const R = 8;
+      ctx.beginPath(); ctx.arc(px, py, R, 0, 6.2832); ctx.fillStyle = ACC; ctx.fill(); ctx.strokeStyle = BG; ctx.lineWidth = 1.5; ctx.stroke();
+      ctx.strokeStyle = ACC; ctx.lineWidth = 2;
+      if (n.circle === "inner") { // solid double ring
+        for (const d of [3, 6]) { ctx.beginPath(); ctx.arc(px, py, R + d, 0, 6.2832); ctx.stroke(); }
+      } else { // dashed ring and a four-point star
+        ctx.setLineDash([3, 3]); ctx.beginPath(); ctx.arc(px, py, R + 4, 0, 6.2832); ctx.stroke(); ctx.setLineDash([]);
+        ctx.save(); ctx.translate(px, py); ctx.scale(0.9, 0.9); ctx.fillStyle = BG; ctx.fill(p2d(STAR)); ctx.restore();
+      }
+    } else {
+      ctx.beginPath(); ctx.arc(px, py, extent(i), 0, 6.2832); ctx.fillStyle = BG; ctx.fill(); ctx.strokeStyle = MUT; ctx.lineWidth = 1.5; ctx.stroke();
+    }
+    const ring = i === selected || (i === kbd && document.activeElement === canvas);
+    if (ring) {
+      const e = extent(i) + 4; ctx.globalAlpha = 1; ctx.strokeStyle = FOC; ctx.lineWidth = 4;
+      if (n.hub) rrect(px, py, e + 2, 9); else { ctx.beginPath(); ctx.arc(px, py, e + 1, 0, 6.2832); }
+      ctx.stroke();
+    }
+  }
+  function drawV2() {
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = BG; ctx.fillRect(0, 0, W, H);
+    ctx.globalAlpha = 1; ctx.setLineDash([]);
+    if (!act.length) return;
+    const hlOn = hl && Date.now() < hl.until;
+    // Edges: hub-to-person solid, person-to-person dashed; incident to a trusted or selected node accented.
+    const buckets = new Map();
+    for (const k of actLinks) {
+      const a = links[k].s, b = links[k].t, na = nodes[a], nb = nodes[b];
+      const isHl = hlOn && ((a === hl.a && b === hl.b) || (a === hl.b && b === hl.a));
+      const hot = isHl || a === selected || b === selected || na.trusted || nb.trusted;
+      const key = (isHl ? 8 : 0) + (hot ? 4 : 0) + (na.hub || nb.hub ? 2 : 0) + (dimV2(a) || dimV2(b) ? 1 : 0) + ((lmask[k] & ~16) !== 0 ? 16 : 0);
+      let p = buckets.get(key); if (!p) buckets.set(key, (p = new Path2D()));
+      p.moveTo(x[a] * scale + ox, y[a] * scale + oy); p.lineTo(x[b] * scale + ox, y[b] * scale + oy);
+    }
+    for (const [key, p] of buckets) {
+      ctx.globalAlpha = key & 1 ? 0.25 : 1; ctx.setLineDash(key & 2 ? [] : [4, 3]);
+      ctx.strokeStyle = key & 8 ? FOC : key & 4 ? ACC : key & 16 ? MUT : BORD; ctx.lineWidth = key & 8 ? 3 : key & 4 ? 2 : key & 16 ? 1.5 : 1;
+      ctx.stroke(p);
+    }
+    ctx.setLineDash([]);
+    const onScr = (i) => { const px = x[i] * scale + ox, py = y[i] * scale + oy; return px > -40 && px < W + 40 && py > -40 && py < H + 40; };
+    for (let pass = 0; pass < 3; pass++) for (const i of act) {
+      const rank = i === selected ? 2 : nodes[i].trusted ? 1 : 0;
+      if (rank === pass && onScr(i)) drawNodeV2(i);
+    }
+    ctx.globalAlpha = 1;
+    const near = new Set();
+    if (selected >= 0) { near.add(selected); for (const k of adj[selected]) if (evis[k]) near.add(other(k, selected)); }
+    drawLabels(selected, near, new Set(), query.toLowerCase(), dimV2, onScr);
+  }
+
+  // ---- focus, announcements and host state
+  let liveEl = null, barEl = null, listEl = null, emptyEl = null, drawerEl = null, listBtn = null, built = false;
+  const hopSync = [null, null]; // [toolbar group, drawer group]
+  const say = (t) => { if (liveEl) liveEl.textContent = t; };
+  const focusMsg = () => `Showing ${plural(focusSet ? focusSet.size - 1 : 0, "person or place", "people and places")} within ${plural(hops, "hop", "hops")} of ${nodes[selected].t}`;
+  function updateFocus() {
+    if (selected < 0) { focusSet = null; return; }
+    focusSet = new Set(bfs(selected, hops, (k) => evis[k] === 1).keys());
+    fitSoon = 0; fit([...focusSet]);
+  }
+  function describe(i) { const n = nodes[i]; return [n.t, kindWord(i), n.circle === "acolyte" ? "Acolyte" : n.circle === "inner" ? "Inner" : null, plural(visDeg(i), "connection", "connections")].filter(Boolean).join(", "); }
+  function announceNode(i) { say(describe(i) + ". " + focusMsg()); }
+  const emitState = () => { if (opts.onState) opts.onState({ selectedId: selected >= 0 ? nodes[selected].id : null, hops, trustedOnly }); };
+  function setHops(h) {
+    hops = h; for (const f of hopSync) if (f) f();
+    if (selected >= 0) { updateFocus(); say(focusMsg()); }
+    emitState();
+  }
+  function zoomBy(f) { const wx = (W / 2 - ox) / scale, wy = (H / 2 - oy) / scale; scale = Math.min(Math.max(scale * f, 0.05), 12); ox = W / 2 - wx * scale; oy = H / 2 - wy * scale; }
+  function setList(on) {
+    listMode = on; canvas.style.display = on ? "none" : "block"; listEl.hidden = !on;
+    listBtn.setAttribute("aria-pressed", String(on)); renderList(); say(on ? "Showing the graph as a list" : "Showing the graph");
+  }
+  function v2Refresh() { if (!built) return; emptyEl.hidden = act.length > 0; if (listMode) renderList(); }
+
+  function renderList() {
+    listEl.replaceChildren();
+    if (!listMode) return;
+    const ul = el("ul", { className: "c-list gv2-list-ul" });
+    [...act].sort((a, b) => nodes[a].t.localeCompare(nodes[b].t)).slice(0, 1000).forEach((i) => {
+      const d = visDeg(i), nb = adj[i].filter((k) => evis[k]).map((k) => nodes[other(k, i)].t).slice(0, 8);
+      ul.append(el("li", null, el("button", { type: "button", className: "c-row gv2-row", onclick: () => select(i, true) },
+        el("span", { className: "c-row-title", textContent: `${nodes[i].t}, ${kindWord(i)}, ${plural(d, "connection", "connections")}` }),
+        nb.length ? el("span", { className: "c-row-sub", textContent: "Connected to " + nb.join(", ") + (d > 8 ? `, and ${d - 8} more` : "") }) : null)));
+    });
+    listEl.append(ul);
+  }
+
+  // ---- toolbar
+  function svgIcon(kind) {
+    const s = document.createElementNS(SVGNS, "svg");
+    s.setAttribute("viewBox", "-14 -14 28 28"); s.setAttribute("width", "28"); s.setAttribute("height", "28"); s.setAttribute("aria-hidden", "true"); s.setAttribute("focusable", "false");
+    const add = (tag, attrs) => { const e = document.createElementNS(SVGNS, tag); for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); s.append(e); return e; };
+    if (GLYPH[kind]) { add("rect", { x: "-11", y: "-11", width: "22", height: "22", rx: "6", class: "gv2-s-hub" }); add("path", { d: GLYPH[kind], class: "gv2-s-glyph" }); }
+    else if (kind === "person") add("circle", { r: "7", class: "gv2-s-person" });
+    else {
+      add("circle", { r: "8", class: "gv2-s-acc" });
+      if (kind === "inner") { add("circle", { r: "11", class: "gv2-s-ring" }); add("circle", { r: "14", class: "gv2-s-ring" }); }
+      else { add("circle", { r: "12", class: "gv2-s-ring gv2-s-dash" }); add("path", { d: STAR, class: "gv2-s-star", transform: "scale(.9)" }); }
+    }
+    return s;
+  }
+  function switchBtn(label, on, onToggle) {
+    const state = el("span", { className: "gv2-state" });
+    const b = el("button", { type: "button", className: "gv2-btn gv2-switch", role: "switch" }, state, el("span", { className: "gv2-label", textContent: label }));
+    const paint = () => { b.setAttribute("aria-checked", String(on)); state.textContent = on ? "On" : "Off"; };
+    b.onclick = () => { on = !on; paint(); onToggle(on); };
+    paint();
+    return b;
+  }
+  function hopsGroup(slot, label) {
+    const wrap = el("div", { className: "gv2-seg", role: "radiogroup", "aria-label": label }), btns = [];
+    for (const h of [1, 2]) {
+      const b = el("button", { type: "button", className: "gv2-btn gv2-radio", role: "radio", textContent: plural(h, "hop", "hops") });
+      b.onclick = () => setHops(h);
+      b.addEventListener("keydown", (e) => {
+        if (!["ArrowRight", "ArrowDown", "ArrowLeft", "ArrowUp"].includes(e.key)) return;
+        e.preventDefault(); const nh = e.key === "ArrowRight" || e.key === "ArrowDown" ? (hops === 1 ? 2 : 1) : (hops === 2 ? 1 : 2);
+        setHops(nh); btns[nh - 1].focus();
+      });
+      btns.push(b); wrap.append(b);
+    }
+    hopSync[slot] = () => btns.forEach((b, k) => { const on = hops === k + 1; b.setAttribute("aria-checked", String(on)); b.tabIndex = on ? 0 : -1; b.classList.toggle("on", on); });
+    hopSync[slot]();
+    return wrap;
+  }
+  function buildV2() {
+    const host = canvas.parentElement;
+    canvas.tabIndex = 0;
+    canvas.setAttribute("role", "application"); canvas.setAttribute("aria-roledescription", "network graph");
+    canvas.setAttribute("aria-label", "Contacts graph. Arrow keys move between connected nodes. Enter selects. L shows as list.");
+    liveEl = el("div", { className: "gv2-sr", role: "status", "aria-live": "polite", "aria-atomic": "true" });
+    const hideSw = switchBtn("Hide catch-all hubs (LinkedIn, Baypath)", hideHubs, (on) => { if (opts.onHideCatchAll) opts.onHideCatchAll(on); });
+    const hubNote = el("span", { className: "gv2-note", textContent: plural(hiddenHubs, "hub", "hubs") + " hidden" });
+    const trustSw = switchBtn("Show only trusted bridges", trustedOnly, (on) => { trustedOnly = on; emitState(); say(on ? "Showing only trusted bridges" : "Showing everyone"); });
+    listBtn = el("button", { type: "button", className: "gv2-btn", textContent: "Show as list", "aria-pressed": "false", onclick: () => setList(!listMode) });
+    const legend = el("details", { className: "gv2-legend-box" }, el("summary", { className: "gv2-btn", textContent: "Legend" }));
+    const ul = el("ul", { className: "gv2-legend-list" });
+    for (const [kind, word] of [["organization", "Organization"], ["role", "Role"], ["project", "Project"], ["event", "Event"], ["school", "School"], ["person", "Person"], ["inner", "Inner"], ["acolyte", "Acolyte"]]) ul.append(el("li", null, svgIcon(kind), el("span", { textContent: word })));
+    legend.append(ul);
+    barEl = el("div", { className: "gv2-bar", role: "group", "aria-label": "Graph controls" },
+      el("div", { className: "gv2-cluster" }, hideSw, hubNote), trustSw,
+      hopsGroup(0, "Focus distance"),
+      el("button", { type: "button", className: "gv2-btn", textContent: "Reset", onclick: () => { select(-1); fit(); say("Selection cleared"); } }),
+      listBtn, legend,
+      el("button", { type: "button", className: "gv2-btn gv2-zoom", "aria-label": "Zoom in", textContent: "+", onclick: () => zoomBy(1.4) }),
+      el("button", { type: "button", className: "gv2-btn gv2-zoom", "aria-label": "Zoom out", textContent: "−", onclick: () => zoomBy(1 / 1.4) }));
+    emptyEl = el("p", { className: "gv2-empty", textContent: "No connections to show yet. Link people to organizations or projects to see them here.", hidden: act.length > 0 });
+    listEl = el("div", { className: "gv2-list", hidden: true, "aria-label": "Graph as a list", role: "region" });
+    drawerEl = el("aside", { className: "gv2-drawer", role: "region", hidden: true });
+    (document.querySelector(".bar") || host).append(barEl);
+    host.append(liveEl, emptyEl, listEl, drawerEl);
+    canvas.addEventListener("keydown", onCanvasKey);
+    built = true;
+    v2Refresh();
+  }
+
+  // ---- keyboard parity on the canvas
+  function moveKbd(dx, dy) {
+    const cur = kbd >= 0 && vis[kbd] ? kbd : selected >= 0 ? selected : act.length ? act.slice().sort((a, b) => adj[b].length - adj[a].length)[0] : -1;
+    if (cur < 0) return;
+    if (kbd < 0 || !vis[kbd]) { kbd = cur; announceNode(cur); return; }
+    let best = -1, bs = Infinity;
+    for (const k of adj[cur]) {
+      if (!evis[k]) continue;
+      const o = other(k, cur), ex = x[o] - x[cur], ey = y[o] - y[cur], d = Math.hypot(ex, ey) || 1, dot = (ex * dx + ey * dy) / d;
+      if (dot <= 0.2) continue;
+      const s = d * (2 - dot);
+      if (s < bs) { bs = s; best = o; }
+    }
+    if (best >= 0) { kbd = best; say(describe(best)); const px = x[best] * scale + ox, py = y[best] * scale + oy; if (px < 40 || px > W - 40 || py < 40 || py > H - 40) center(best); }
+  }
+  function onCanvasKey(e) {
+    const k = e.key;
+    if (k === "ArrowLeft") moveKbd(-1, 0); else if (k === "ArrowRight") moveKbd(1, 0); else if (k === "ArrowUp") moveKbd(0, -1); else if (k === "ArrowDown") moveKbd(0, 1);
+    else if (k === "Enter" || k === " ") { if (kbd >= 0 && vis[kbd]) select(kbd, true); else moveKbd(0, 0); }
+    else if (k === "+" || k === "=") zoomBy(1.4); else if (k === "-" || k === "_") zoomBy(1 / 1.4);
+    else if (k === "1") setHops(1); else if (k === "2") setHops(2);
+    else if (k === "l" || k === "L") setList(!listMode);
+    else if (k === "Escape") { select(-1); kbd = -1; say("Selection cleared"); }
+    else return;
+    e.preventDefault();
+  }
+
+  // ---- node-tap bottom drawer (non-modal)
+  const LINK_KINDS = [["person", "Person"], ["organization", "Organization"], ["project", "Project"]];
+  function suggestFor(kind, text, fromId) {
+    if (opts.suggest) { try { return opts.suggest(kind, text, fromId) || []; } catch { return []; } }
+    const t = text.toLowerCase(), ok = (k) => (kind === "organization" ? k === "organization" || k === "group" : k === kind);
+    return nodes.filter((n) => ok(n.k) && n.id !== fromId && n.t.toLowerCase().includes(t)).slice(0, 6).map((n) => ({ id: n.id, title: n.t }));
+  }
+  function linkForm(i, collapse) {
+    const n = nodes[i];
+    let kind = n.hub || n.k !== "person" ? "person" : "organization", idx = -1, items = [];
+    const kindSel = el("select", { className: "gv2-field", "aria-label": "Type of link" }, ...LINK_KINDS.map(([v, t]) => el("option", { value: v, textContent: t, selected: v === kind })));
+    const input = el("input", { type: "text", className: "gv2-field", role: "combobox", "aria-label": "Search or create", placeholder: "Search or create…", autocomplete: "off", maxLength: 200, "aria-autocomplete": "list", "aria-expanded": "false", "aria-controls": "gv2-opts" });
+    const list = el("ul", { id: "gv2-opts", className: "gv2-opts", role: "listbox", "aria-label": "Suggestions", hidden: true });
+    const relSel = el("select", { className: "gv2-field", "aria-label": "How they are connected" });
+    const err = el("p", { className: "c-error gv2-error", id: "gv2-err", hidden: true });
+    const showErr = (t) => { err.textContent = t; err.hidden = !t; if (t) input.setAttribute("aria-describedby", "gv2-err"); else input.removeAttribute("aria-describedby"); };
+    const fillRel = () => { const rels = opts.relations ? opts.relations(n.id, kind) : []; relSel.replaceChildren(...rels.map(([v, t]) => el("option", { value: v, textContent: t }))); };
+    const paintOpts = () => {
+      list.replaceChildren(...items.map((it, k) => el("li", { id: "gv2-o" + k, role: "option", className: "gv2-opt", "aria-selected": String(k === idx), textContent: it.create ? `+ Create "${it.title}"` : it.title, onmousedown: (e) => e.preventDefault(), onclick: () => choose(k) })));
+      list.hidden = !items.length; input.setAttribute("aria-expanded", String(items.length > 0));
+      if (idx >= 0 && items.length) input.setAttribute("aria-activedescendant", "gv2-o" + idx); else input.removeAttribute("aria-activedescendant");
+    };
+    const refresh = () => {
+      const typed = input.value.trim(), found = typed ? suggestFor(kind, typed, n.id).slice(0, 6) : [];
+      items = found.map((f) => ({ title: f.title, create: false }));
+      if (typed && !found.some((f) => f.title.toLowerCase() === typed.toLowerCase())) items.push({ title: typed, create: true });
+      idx = items.length ? 0 : -1; paintOpts();
+      if (typed) say(items.length ? plural(items.length, "suggestion", "suggestions") : "No matches");
+    };
+    function choose(k) { input.value = items[k].title; items = []; idx = -1; paintOpts(); showErr(""); input.focus(); }
+    kindSel.onchange = () => { kind = kindSel.value; fillRel(); refresh(); };
+    input.addEventListener("input", () => { showErr(""); refresh(); });
+    input.addEventListener("keydown", (e) => {
+      if ((e.key === "ArrowDown" || e.key === "ArrowUp") && items.length) { e.preventDefault(); idx = (idx + (e.key === "ArrowDown" ? 1 : items.length - 1)) % items.length; paintOpts(); }
+      else if (e.key === "Enter" && items.length && idx >= 0) { e.preventDefault(); choose(idx); }
+      else if (e.key === "Escape" && items.length) { e.stopPropagation(); items = []; idx = -1; paintOpts(); }
+    });
+    const add = el("button", { type: "button", className: "gv2-btn gv2-primary", textContent: "Add link" });
+    add.onclick = async () => {
+      const name = input.value.trim();
+      if (!name) { showErr("Pick someone to link."); input.focus(); return; }
+      if (!opts.onAddLink) return;
+      showErr(""); add.disabled = true; add.textContent = "Adding…";
+      let res;
+      try { res = await opts.onAddLink({ fromId: n.id, name, kind, relation: relSel.value }); } catch { res = { ok: false, error: "Couldn't add the link." }; }
+      if (stopped) return;
+      add.disabled = false; add.textContent = "Add link";
+      if (res && res.ok) collapse(); else showErr((res && res.error) || "Couldn't add the link.");
+    };
+    fillRel();
+    return el("div", { className: "gv2-form" }, kindSel, el("div", { className: "gv2-combo" }, input, list), relSel, err, el("div", { className: "gv2-actions" }, add, el("button", { type: "button", className: "gv2-btn", textContent: "Cancel", onclick: collapse })));
+  }
+  function renderDrawerV2() {
+    if (!built) return;
+    drawerEl.replaceChildren(); hopSync[1] = null;
+    if (selected < 0) { drawerEl.hidden = true; return; }
+    const i = selected, n = nodes[i], d = visDeg(i);
+    drawerEl.hidden = false; drawerEl.setAttribute("aria-label", "Selected: " + n.t);
+    const head = el("div", { className: "gv2-head" },
+      el("h2", { className: "gv2-title", textContent: n.t }),
+      el("span", { className: "gv2-chip", textContent: kindWord(i) }),
+      n.circle && CIRCLE_BADGE[n.circle] ? el("span", { className: "gv2-chip gv2-circle-" + n.circle }, el("span", { "aria-hidden": "true", textContent: CIRCLE_BADGE[n.circle][0] + " " }), CIRCLE_BADGE[n.circle][1]) : null,
+      el("button", { type: "button", className: "gv2-btn gv2-close", "aria-label": "Close", textContent: "✕", onclick: () => { select(-1); canvas.focus(); } }));
+    const hg = n.health && HEALTH_GLYPH[n.health];
+    const meta = el("p", { className: "gv2-meta" }, el("span", { textContent: n.hub ? plural(d, "member", "members") : plural(d, "connection", "connections") }), hg ? el("span", { className: "gv2-health" }, el("span", { "aria-hidden": "true", textContent: hg[0] + " " }), hg[1]) : null);
+    const form = el("div", { className: "gv2-linkbox", hidden: true });
+    const linkBtn = el("button", { type: "button", className: "gv2-btn gv2-primary", "aria-expanded": "false", textContent: "+ Link person / org / project here" });
+    const collapse = () => { form.hidden = true; form.replaceChildren(); linkBtn.setAttribute("aria-expanded", "false"); linkBtn.focus(); };
+    linkBtn.onclick = () => {
+      if (!form.hidden) { collapse(); return; }
+      form.replaceChildren(linkForm(i, collapse)); form.hidden = false; linkBtn.setAttribute("aria-expanded", "true");
+      const f = form.querySelector("input"); if (f) f.focus();
+    };
+    const canOpen = onOpen && !n.g && n.k !== "mention";
+    drawerEl.append(head, meta, hopsGroup(1, "Focus"), onAdd || opts.onAddLink ? linkBtn : null, form,
+      canOpen ? el("button", { type: "button", className: "gv2-btn", textContent: "Open card", onclick: () => onOpen(n.id) }) : null);
+    drawerEl.onkeydown = (e) => { if (e.key === "Escape") { select(-1); canvas.focus(); } };
+  }
 
   // ------------------------------------------------------------------ start
   window.__supraGraph = { x, y, community, get scale() { return scale; }, get alpha() { return alpha; }, get visible() { return act.length; }, select: (id) => select(byId.get(id) ?? -1, true) };
   resize(); addEventListener("resize", resize);
   seed(true); renderDrawer(); recompute();
-  const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
   for (let i = 0, n = reduce ? 300 : alpha < 0.5 ? 5 : 80; i < n; i++) tick();
+  if (reduce) alpha = 0;
   fit();
+  if (v2) buildV2();
   let fitSoon = alpha < 0.5 ? 0 : 40;
+  if (v2 && opts.selectId && byId.has(opts.selectId)) {
+    select(byId.get(opts.selectId), true);
+    if (opts.highlightId && byId.has(opts.highlightId)) hl = { a: byId.get(opts.selectId), b: byId.get(opts.highlightId), until: Date.now() + 2000 };
+  }
   const hash = /#n=([a-z0-9]{15})/.exec(location.hash);
   if (hash && byId.has(hash[1])) select(byId.get(hash[1]), true);
   (function frame() {
@@ -641,10 +994,18 @@ function mountSupraGraph(DATA, opts = {}) {
       const t0 = performance.now(); do tick(); while (performance.now() - t0 < 10 && alpha > 0.003);
       if (fitSoon > 0 && !drag && !pinch) { fitSoon--; fit(local ? act : undefined); }
     } else if (!settled) { settled = true; savePositions(); }
-    draw(); if (!stopped) requestAnimationFrame(frame);
+    try { if (!listMode) draw(); } catch (err) {
+      // v2: a drawing failure is a non-blocking notice and the list view takes over.
+      if (!v2) throw err;
+      if (opts.onNotify) opts.onNotify("Couldn't draw the graph. Try the list.");
+      setList(true);
+    }
+    if (!stopped) requestAnimationFrame(frame);
   })();
   return {
-    destroy() { stopped = true; removeEventListener("resize", resize); removeEventListener("keydown", onKey); if (window.__supraGraph?.x === x) delete window.__supraGraph; },
+    destroy() {
+      stopped = true; removeEventListener("resize", resize); removeEventListener("keydown", onKey);
+      if (v2) { savePositions(); if (themeObs) themeObs.disconnect(); for (const e of [barEl, liveEl, emptyEl, listEl, drawerEl]) if (e) e.remove(); } if (window.__supraGraph?.x === x) delete window.__supraGraph; },
   };
 }
   globalThis.mountSupraGraph = mountSupraGraph;

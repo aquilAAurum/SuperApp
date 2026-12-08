@@ -926,3 +926,86 @@ describe('P25-C5 wikilinks and note safety', () => {
     expect(planWikilinkSync(m, E.ava, '').removeEdgeIds).toEqual([id('g6')]);
   });
 });
+
+// ------------------------------------------------------------------ P2-5 S3: Discovery Graph v2 (P25-C6)
+import { neighborhood } from './model.ts';
+
+function graphFixture(): Raw {
+  const raw = emptyRaw();
+  const ids = { inner: id('gin'), aco: id('gaco'), reg: id('greg'), far: id('gfar'), nw: id('gnw'), li: id('gli'), bp: id('gbp'), proj: id('gproj') };
+  raw.entities = [
+    { id: ids.inner, kind: 'person', title: 'Ines Inner', relationship: 'Inner' },
+    { id: ids.aco, kind: 'person', title: 'Aco Lyte', relationship: 'Acolyte' },
+    { id: ids.reg, kind: 'person', title: 'Rey Regular', relationship: 'warm' },
+    { id: ids.far, kind: 'person', title: 'Fay Faraway' },
+    { id: ids.nw, kind: 'organization', title: 'Northwind Foods' },
+    { id: ids.li, kind: 'organization', title: 'LinkedIn Network' },
+    { id: ids.bp, kind: 'organization', title: 'Baypath Humane Society' },
+    { id: ids.proj, kind: 'project', title: 'Project Lark' },
+  ];
+  raw.people = ['inner', 'aco', 'reg', 'far'].map((k) => ({ id: id(`p-${k}`), entity: ids[k as 'inner'], display_name: k, last_touch: '2026-11-20' }));
+  const e = (n: number, source: string, target: string, relation: string) => ({ id: id(`ge${n}`), source, target, relation, origin: 'frontmatter' });
+  raw.edges = [
+    e(1, ids.inner, ids.nw, 'works_at'),
+    e(2, ids.aco, ids.nw, 'works_at'),
+    e(3, ids.reg, ids.proj, 'involved_in'),
+    e(4, ids.inner, ids.reg, 'knows'),
+    e(5, ids.far, ids.reg, 'knows'),
+    e(6, ids.inner, ids.li, 'member_of'),
+    e(7, ids.reg, ids.li, 'member_of'),
+    e(8, ids.aco, ids.bp, 'member_of'),
+  ];
+  return raw;
+}
+
+describe('P25-C6 Discovery Graph v2 data', () => {
+  const m = buildModel(graphFixture(), T);
+  const titles = (g: ReturnType<typeof graphData>) => g.nodes.map((n) => n.t);
+
+  it('hides the LinkedIn and Baypath catch-all hubs by default and counts them', () => {
+    const g = graphData(m);
+    expect(titles(g)).not.toContain('LinkedIn Network');
+    expect(titles(g)).not.toContain('Baypath Humane Society');
+    expect(g.hiddenHubCount).toBe(2);
+    // people and real hubs stay; no link points at a dropped node
+    for (const t of ['Ines Inner', 'Aco Lyte', 'Rey Regular', 'Fay Faraway', 'Northwind Foods', 'Project Lark']) expect(titles(g)).toContain(t);
+    expect(g.links.every((l) => l.s < g.nodes.length && l.t < g.nodes.length)).toBe(true);
+    expect(g.links.length).toBe(5); // 8 edges minus the 3 incident to the hidden hubs
+    // the explicit edges are untouched in the model
+    expect(m.out.get(id('gin'))!.length).toBe(3);
+  });
+
+  it('keeps the hubs and reports 0 hidden when the toggle is off', () => {
+    const g = graphData(m, { hideCatchAll: false });
+    expect(titles(g)).toEqual(expect.arrayContaining(['LinkedIn Network', 'Baypath Humane Society']));
+    expect(g.hiddenHubCount).toBe(0);
+    expect(g.links.length).toBe(8);
+  });
+
+  it('spotlights Inner and Acolyte as trusted bridges and flags hubs', () => {
+    const g = graphData(m);
+    const n = (t: string) => g.nodes.find((x) => x.t === t)!;
+    expect(n('Ines Inner')).toMatchObject({ circle: 'inner', trusted: true });
+    expect(n('Aco Lyte')).toMatchObject({ circle: 'acolyte', trusted: true });
+    expect(n('Rey Regular')).toMatchObject({ circle: 'warm' });
+    expect(n('Rey Regular').trusted).toBe(false);
+    expect(n('Fay Faraway').circle).toBeUndefined();
+    expect(g.nodes.filter((x) => x.trusted).map((x) => x.t).sort()).toEqual(['Aco Lyte', 'Ines Inner']);
+    expect(n('Northwind Foods').hub).toBe(true);
+    expect(n('Project Lark').hub).toBe(true);
+    expect(n('Ines Inner').hub).toBeUndefined();
+    expect(n('Ines Inner').health).toBe('cooling'); // 18 of 21 days
+    expect(n('Northwind Foods').health).toBeUndefined();
+  });
+
+  it('neighborhood returns the 1-hop and 2-hop focus sets, centre included', () => {
+    const g = graphData(m);
+    const at = (t: string) => g.nodes.findIndex((x) => x.t === t);
+    const names = (s: Set<number>) => [...s].map((i) => g.nodes[i]!.t).sort();
+    expect(names(neighborhood(g, at('Ines Inner'), 1))).toEqual(['Ines Inner', 'Northwind Foods', 'Rey Regular']);
+    expect(names(neighborhood(g, at('Ines Inner'), 2))).toEqual(['Aco Lyte', 'Fay Faraway', 'Ines Inner', 'Northwind Foods', 'Project Lark', 'Rey Regular']);
+    expect(names(neighborhood(g, at('Fay Faraway'), 1))).toEqual(['Fay Faraway', 'Rey Regular']);
+    expect(neighborhood(g, -1, 1).size).toBe(0);
+    expect(neighborhood(g, 999, 2).size).toBe(0);
+  });
+});
