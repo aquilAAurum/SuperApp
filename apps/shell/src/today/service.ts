@@ -7,9 +7,11 @@
 import { HEALTH_READ_PERMISSION } from '@superapp/contracts';
 import type { HealthPort } from '../bridge/device-handlers.ts';
 import type { Logger } from '../core/logger.ts';
+import { newRecordId } from '../core/ids.ts';
 import type { SyncEngine } from '../sync/engine.ts';
 import { writable, type Writable } from '../ui/store.ts';
 import { snapshotOf, type Snapshot } from './snapshot.ts';
+import { toForecastDays, type ForecastDay } from './forecast.ts';
 import { fmtClock, isOpen, ymd, type AgendaCategory, type AgendaItem, type AgendaKind, type Commitment, type Glance } from './agenda.ts';
 
 export const PREF_TODAY_HEALTH = 'today.health';
@@ -60,6 +62,7 @@ export class TodayService {
   private synced: AgendaItem[] = [];
   private device: AgendaItem[] = [];
   readonly glances: Writable<Glance[]> = writable([]);
+  readonly forecast: Writable<ForecastDay[]> = writable([]);
   readonly health: Writable<HealthToday | null> = writable(null);
   readonly healthEnabled: Writable<boolean> = writable(false);
   readonly now: Writable<Date>;
@@ -76,11 +79,14 @@ export class TodayService {
   start(): () => void {
     this.offs.push(this.deps.sync.watch('core_agenda', () => void this.reload()));
     this.offs.push(this.deps.sync.watch('core_glances', () => void this.reload()));
+    // S2 (P23-W2): core_forecast is a read-only mirror; it loads only after Today has painted (P23-W7).
+    this.offs.push(this.deps.sync.watch('core_forecast', () => void this.loadForecast()));
     const tick = setInterval(() => this.now.set(this.clock()), 30_000);
     this.offs.push(() => clearInterval(tick));
-    void this.reload();
+    void this.reload().then(() => this.loadForecast());
     void this.deps.sync.refresh('core_agenda');
     void this.deps.sync.refresh('core_glances');
+    void this.deps.sync.refresh('core_forecast');
     void this.loadHealth();
     void this.loadDismissed();
     return () => {
@@ -99,6 +105,20 @@ export class TodayService {
     this.glances.set(g.items as unknown as Glance[]);
     this.now.set(this.clock());
     this.saveSnapshot();
+  }
+
+  /**
+   * The mini PC's forecast for today and tomorrow, read from the local mirror (WX-14, T-60). Never
+   * written by the shell; matching it to calendar events happens in the Today view (forecast.ts) and
+   * its result is never stored, synced or logged (T-54, T-59).
+   */
+  async loadForecast(): Promise<void> {
+    try {
+      const f = await this.deps.sync.data.list('core_forecast', { perPage: 10 });
+      this.forecast.set(toForecastDays(f.items as unknown as Record<string, unknown>[]));
+    } catch {
+      this.forecast.set([]); // no forecast is never an error row (D03 §C.10)
+    }
   }
 
   /** True once live data has replaced the snapshot. */
@@ -165,6 +185,29 @@ export class TodayService {
       });
     }
     this.deps.logger.info('today.item_added', { kind: input.kind, timed, category: input.category ?? 'you', buffer: !!b, person: !!input.person });
+  }
+
+  /**
+   * P2-3 S2b #3 (D03 §C.3): "Remind me to reach out" from the contact sheet. One all-day `reminder`
+   * for the chosen day, linked to the person. `recordId` is made once per tap by the caller, so a
+   * retry of the same tap is recognised (CONFLICT) instead of adding a second reminder. Returns the id
+   * so the toast's Undo can delete exactly this item.
+   */
+  async scheduleReachOut(personId: string, name: string, day: string, recordId: string = newRecordId()): Promise<string> {
+    const title = `Reach out to ${name.trim()}`.slice(0, 200);
+    const { record } = await this.deps.sync.data.create(
+      'shell',
+      'core_agenda',
+      { kind: 'reminder', title, start: day, end: '', all_day: true, status: 'open', priority: 0, source_app: 'shell', person: personId },
+      recordId,
+    );
+    this.deps.logger.info('today.reachout_scheduled', { days: Math.round((Date.parse(day) - Date.parse(ymd(this.clock()))) / 86_400_000) });
+    return String(record.id);
+  }
+
+  /** Undo of {@link scheduleReachOut}: deletes the reminder the shell just made. */
+  async cancelReachOut(recordId: string): Promise<void> {
+    await this.deps.sync.data.delete('shell', 'core_agenda', recordId);
   }
 
   /** Suggestions the owner dismissed (or accepted) today. */
