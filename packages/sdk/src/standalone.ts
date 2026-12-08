@@ -71,6 +71,15 @@ export class StandaloneTransport implements Transport {
       // Dev mock for packaged foods (no network): one fixed product for any barcode or search.
       'food.lookup': (p) => ({ product: { ...DEMO_PRODUCT, barcode: String(p.barcode) }, cached: false }),
       'food.search': (p) => ({ products: [{ ...DEMO_PRODUCT, name: `${String(p.query)} (demo product)` }], cached: false }),
+      // Dev mocks (no server): an empty bus and a one-line demo draft.
+      'recipes.importUrl': (p) => ({
+        draft: { tier: 'json-ld', source_kind: 'web', source_url: String(p.url), title: 'Demo recipe', source_author: '', yield_servings: 2, prep_min: null, cook_min: null, tags: [], ingredients: [{ name: 'demo ingredient' }], steps: [{ text: 'Demo step.' }] },
+      }),
+      'bus.emit': (p) => ({ id: 'standalone0000000'.slice(0, 15), transferId: String(p.transferId), duplicate: false }),
+      'bus.poll': () => ({ events: [] }),
+      'bus.ack': () => ({ acked: true }),
+      'bus.on': () => ({}),
+      'bus.off': () => ({}),
       // Dev mock for Health Connect: stable fake activity per day so screens are usable in a browser.
       'device.health.status': () => ({ available: true, granted: { read: this.hcRead, write: this.hcWrite } }),
       'device.health.request': (p) => {

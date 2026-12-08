@@ -23,6 +23,8 @@ export const STATIC_SCOPES = [
   'device.health.write',
   // Packaged-food lookup through the owner's server (ADR-017); no personal data leaves but the query.
   'food.lookup',
+  // Recipe import through the owner's server (API 1.8, ADR-024 #2); only the page address leaves the phone.
+  'recipes.import',
   'home.read',
   'home.control',
   'media.read',

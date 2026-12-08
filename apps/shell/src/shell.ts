@@ -15,6 +15,9 @@ import { GrantsMirror } from './bridge/grants-mirror.ts';
 import { notifyHandlers } from './notify/handlers.ts';
 import { filesHandlers, type FileRecord } from './files/handlers.ts';
 import { foodHandlers } from './food/handlers.ts';
+import { recipesHandlers } from './recipes/handlers.ts';
+import { BusService, EVENTS_COLLECTION } from './bridge/bus.ts';
+import { READ_REFRESH_MAX_AGE_MS } from './sync/handlers.ts';
 import { fileToBase64, pickWithInput } from './files/picker.ts';
 import { cleanShare, MAX_FILE_BYTES, shareTargets, type SharedItem } from './files/rules.ts';
 import { isLauncherApp } from './host/deprecated.ts';
@@ -160,6 +163,8 @@ export class Shell {
 
   private readonly handlers: Partial<Record<MethodName, Handler>>;
   readonly sync: SyncEngine;
+  /** Durable inter-app bus over core_events (API 1.8, ADR-024). */
+  private readonly bus: BusService;
   /** Today home (SA-2026-009): agenda, glances, focus. */
   readonly today: TodayService;
   readonly calendars: CalendarService;
@@ -220,6 +225,14 @@ export class Shell {
       deviceId: () => this.state.get().deviceId,
       onAuthError: () => void this.recoverAuth(),
     });
+    this.bus = new BusService({
+      data: this.sync.data,
+      logger: log,
+      deliver: (appId, topic, payload) => this.router.emit(appId, topic, payload),
+      refresh: (c) => void this.sync.refresh(c, { maxAgeMs: READ_REFRESH_MAX_AGE_MS }),
+    });
+    // Events that arrive from the server (or another device) reach mounted receivers live.
+    this.sync.watch(EVENTS_COLLECTION, () => void this.bus.pump().catch(() => undefined));
     this.inbox = new NotificationInbox({
       data: {
         create: (a, c, d, id) => this.sync.data.create(a, c, d, id),
@@ -270,6 +283,8 @@ export class Shell {
       deviceHandlers(this.broker.devicePort(), log),
       notifyHandlers({ port: this.broker.notify, inbox: this.inbox, appName: (id) => this.bundles.get(id)?.manifest.name ?? id, quietHours: () => this.quietHours.get(), logger: log }),
       foodHandlers({ barcode: (c) => this.server.foodBarcode(c), search: (q) => this.server.foodSearch(q) }, log),
+      recipesHandlers({ importUrl: (url) => this.server.importRecipeUrl(url) }, log),
+      this.bus.handlers(),
       filesHandlers(
         {
           // A file over the limit is not read at all (it is reported by size and held back by the handler).
@@ -311,6 +326,7 @@ export class Shell {
       handlers: this.handlers,
       onDetach: (appId) => {
         this.sync.dropApp(appId);
+        this.bus.dropApp(appId);
         this.grants.endSession(appId);
         this.dismissConsent(appId);
       },

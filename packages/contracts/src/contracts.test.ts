@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  API_VERSION,
   METHODS,
+  MAX_BUS_PAYLOAD_BYTES,
+  busPayloadError,
+  isImportableUrl,
   canEmit,
   declaredScopes,
   isHelloMessage,
@@ -257,6 +261,63 @@ describe('launcher.open target length (API 1.7)', () => {
     expect(open({ target: https(2048) })).toBe(true);
     expect(open({ target: https(2049) })).toBe(false);
     expect(open({ target: '' })).toBe(false);
+  });
+});
+
+// API 1.8 (ADR-024, T-101, T-102): recipes.importUrl and the durable bus.
+describe('API 1.8: recipes.importUrl and the durable bus', () => {
+  const v = compileParamValidators();
+  it('is version 1.8 and recipes declare the scope', () => {
+    expect(API_VERSION).toBe('1.8');
+    expect(isKnownScope('recipes.import')).toBe(true);
+    expect(isKnownScope('core.recipes.read')).toBe(true);
+    expect(isKnownScope('core.dietary_profile.write')).toBe(true);
+    expect(sdkSatisfies('1.8.0', '>=1.8 <2.0')).toBe(true);
+    expect(sdkSatisfies('1.7.0', '>=1.8 <2.0')).toBe(false);
+    expect(METHODS['recipes.importUrl'].scopes()).toEqual(['recipes.import']);
+  });
+
+  it('recipes.importUrl takes an https address up to 2048 characters', () => {
+    expect(v['recipes.importUrl']({ url: 'https://a.example/r' })).toBe(true);
+    expect(v['recipes.importUrl']({ url: 'http://a.example/r' })).toBe(false);
+    expect(v['recipes.importUrl']({ url: `https://a.example/${'x'.repeat(2040)}` })).toBe(false);
+    expect(v['recipes.importUrl']({ url: 'https://a.example/', extra: 1 })).toBe(false);
+    expect(isImportableUrl('https://user:pw@a.example/')).toBe(false);
+    expect(isImportableUrl('https://a.example/ x')).toBe(false);
+    expect(isImportableUrl('https://a.example/x?y=1')).toBe(true);
+  });
+
+  it('bus.emit needs a transferId and a payload object; poll and ack are shaped', () => {
+    const ok = { topic: 'recipes.menu.send', payload: {}, transferId: 'tx-1' };
+    expect(v['bus.emit'](ok)).toBe(true);
+    expect(v['bus.emit']({ ...ok, transferId: '' })).toBe(false);
+    expect(v['bus.emit']({ ...ok, transferId: 'x'.repeat(65) })).toBe(false);
+    expect(v['bus.emit']({ ...ok, transferId: 'a b' })).toBe(false);
+    expect(v['bus.emit']({ topic: ok.topic, payload: [], transferId: 'tx' })).toBe(false);
+    expect(v['bus.emit']({ topic: ok.topic, payload: {} })).toBe(false);
+    expect(v['bus.poll']({})).toBe(true);
+    expect(v['bus.poll']({ topic: 'recipes.menu.send', limit: 10 })).toBe(true);
+    expect(v['bus.poll']({ limit: 0 })).toBe(false);
+    expect(v['bus.ack']({ id: 'a'.repeat(15) })).toBe(true);
+    expect(v['bus.ack']({ id: 'nope' })).toBe(false);
+    expect(METHODS['bus.poll'].scopes({}, 'eatwell')).toEqual([]);
+    expect(METHODS['bus.poll'].scopes({ topic: 'recipes.menu.send' }, 'eatwell')).toEqual(['bus.listen:recipes.menu.send']);
+    expect(METHODS['bus.emit'].scopes({ topic: 'eatwell.menu.send' }, 'recipes')).toBeNull(); // T-101: no spoofing
+  });
+
+  it('busPayloadError enforces size and the per-topic caps (T-101)', () => {
+    const groc = (n: number) => ({ sourceLabel: 'Pasta', items: Array.from({ length: n }, (_, i) => ({ name: `item ${i}` })) });
+    expect(busPayloadError('recipes.groceries.send', groc(200), MAX_BUS_PAYLOAD_BYTES)).toBeNull();
+    expect(busPayloadError('recipes.groceries.send', groc(201), MAX_BUS_PAYLOAD_BYTES)).toMatch(/200/);
+    const menu = (n: number) => ({ targetDate: '2026-12-09', meal: 'dinner', items: Array.from({ length: n }, (_, i) => ({ recipeId: `r${i}`, name: 'x', servings: 2 })) });
+    expect(busPayloadError('recipes.menu.send', menu(50), MAX_BUS_PAYLOAD_BYTES)).toBeNull();
+    expect(busPayloadError('recipes.menu.send', menu(51), MAX_BUS_PAYLOAD_BYTES)).toMatch(/50/);
+    expect(busPayloadError('recipes.menu.send', { ...menu(1), evil: 1 }, MAX_BUS_PAYLOAD_BYTES)).toMatch(/not allowed/);
+    expect(busPayloadError('recipes.groceries.send', { sourceLabel: 'x', items: [{ name: 'a', qty: -1 }] }, MAX_BUS_PAYLOAD_BYTES)).toMatch(/qty/);
+    expect(busPayloadError('recipes.groceries.send', { sourceLabel: 'x' }, MAX_BUS_PAYLOAD_BYTES)).toMatch(/items/);
+    expect(busPayloadError('other.thing.happened', { blob: 'x'.repeat(70_000) }, MAX_BUS_PAYLOAD_BYTES)).toMatch(/over/);
+    expect(busPayloadError('other.thing.happened', { a: 1 }, MAX_BUS_PAYLOAD_BYTES)).toBeNull();
+    expect(busPayloadError('other.thing.happened', 'str', MAX_BUS_PAYLOAD_BYTES)).toMatch(/object/);
   });
 });
 

@@ -8,6 +8,8 @@
 import { parseTopic } from './topics.ts';
 import { HEALTH_READ_METRICS, HEALTH_WRITE_TYPES, MEAL_TYPES } from './health.ts';
 import { FILE_MAX_BASE64 } from './files.ts';
+import { BUS_POLL_MAX, BUS_TOPIC_MAX_LEN } from './bus.ts';
+import { RECIPE_URL_MAX_LEN } from './recipes.ts';
 
 /** `launcher.open` target length caps (API 1.7, I-3): `https:` URLs up to 2048, anything else up to 128. */
 export const LAUNCH_TARGET_MAX_LEN = 128;
@@ -32,6 +34,7 @@ const str = (maxLength = 256, extra: JsonSchema = {}): JsonSchema => ({ type: 's
 const COLLECTION = str(64, { pattern: '^[a-z][a-z0-9_]*$' });
 const RECORD_ID = str(15, { pattern: '^[a-z0-9]{15}$' });
 const TOPIC = str(128, { pattern: '^[a-z][a-z0-9]*\\.[a-z][a-z0-9_]*\\.[a-z][a-z0-9_]*$' });
+const BUS_TOPIC = str(BUS_TOPIC_MAX_LEN, { pattern: '^[a-z][a-z0-9]*\\.[a-z][a-z0-9_]*\\.[a-z][a-z0-9_]*$' });
 const DEVICE = str(15, { pattern: '^([a-z0-9]{15}|\\*)$' });
 const JSON_OBJECT: JsonSchema = { type: 'object' };
 
@@ -133,10 +136,23 @@ export const METHODS = {
   'data.subscribe': { params: obj({ collection: COLLECTION, filter: str(512) }, ['collection']), scopes: dataScope('read'), since: 'M3' },
   'data.unsubscribe': { params: obj({ subscriptionId: str(64) }, ['subscriptionId']), scopes: none, since: 'M3' },
 
-  // bus (M5)
-  'bus.emit': { params: obj({ topic: TOPIC, payload: {}, device: DEVICE, durable: { type: 'boolean' } }, ['topic']), scopes: busScope('emit'), since: 'M5' },
+  // bus (M5). API 1.8 (ADR-024 #7-#10, T-101): a durable bus over `core_events`. `emit` writes one event
+  // (own-prefix, declared topics only; per-topic shape and size caps are checked by the shell via
+  // busPayloadError); `poll` returns this app's un-acked events (catch-up on open); `ack` confirms one.
+  'bus.emit': {
+    params: obj({ topic: BUS_TOPIC, payload: { type: 'object' }, transferId: CLIENT_ID, targetApp: str(32, { pattern: '^[a-z][a-z0-9]{1,31}$' }) }, ['topic', 'payload', 'transferId']),
+    scopes: busScope('emit'),
+    since: 'M5',
+  },
   'bus.on': { params: obj({ topic: TOPIC }, ['topic']), scopes: busScope('listen'), since: 'M5' },
   'bus.off': { params: obj({ topic: TOPIC }, ['topic']), scopes: none, since: 'M5' },
+  // No topic = every topic the manifest declares in events.listens (the shell filters).
+  'bus.poll': {
+    params: obj({ topic: BUS_TOPIC, limit: { type: 'integer', minimum: 1, maximum: BUS_POLL_MAX } }),
+    scopes: (p, appId) => (p.topic === undefined ? [] : busScope('listen')(p, appId)),
+    since: 'M5',
+  },
+  'bus.ack': { params: obj({ id: RECORD_ID }, ['id']), scopes: none, since: 'M5' },
   'bus.request': {
     params: obj({ topic: TOPIC, payload: {}, device: DEVICE, timeoutMs: { type: 'integer', minimum: 100, maximum: 60_000 } }, ['topic']),
     scopes: busScope('emit'),
@@ -225,6 +241,10 @@ export const METHODS = {
   // food (API 1.5, ADR-017): packaged foods via the owner's server (Open Food Facts, cached there).
   'food.lookup': { params: obj({ barcode: str(14, { pattern: '^\\d{8,14}$' }) }, ['barcode']), scopes: fixed('food.lookup'), since: 'M6' },
   'food.search': { params: obj({ query: str(100, { minLength: 2 }) }, ['query']), scopes: fixed('food.lookup'), since: 'M6' },
+
+  // recipes (API 1.8, ADR-024 #1-#2): the shell proxies to the owner's server; the subapp never fetches.
+  // Errors: INVALID_PARAMS (not an https address), SCOPE_DENIED, RATE_LIMITED, NOT_FOUND (no recipe on the page), UNAVAILABLE (offline, site error).
+  'recipes.importUrl': { params: obj({ url: str(RECIPE_URL_MAX_LEN, { pattern: '^https://' }) }, ['url']), scopes: fixed('recipes.import'), since: 'M6' },
 
   // integrations (M6)
   'ha.states': { params: obj({ entityIds: { type: 'array', items: str(128), maxItems: 200 } }), scopes: fixed('home.read'), since: 'M6' },
