@@ -1245,18 +1245,27 @@ async function write(form: HTMLFormElement, fn: () => Promise<unknown>, ok: stri
 // ------------------------------------------------------------------ graph (full-screen overlay)
 let graph: { destroy(): void } | null = null;
 /** Discovery Graph v2 view state kept while the graph is re-mounted (hub toggle, link added) or left and re-entered. */
-const gstate: { hops: 1 | 2; trustedOnly: boolean; selectedId: string | null } = { hops: 1, trustedOnly: false, selectedId: null };
+const HIDE_HUBS_KEY = 'contacts.graph.hideCatchAll';
+const gstate: { hops: 1 | 2; trustedOnly: boolean; selectedId: string | null; hideCatchAll: boolean } = {
+  hops: 1,
+  trustedOnly: false,
+  selectedId: null,
+  hideCatchAll: readHideCatchAll(),
+};
 /** Entity whose graph selection Back from an opened card should restore (D03 C.3 "Open card"). */
 let graphReturn: string | null = null;
-const HIDE_HUBS_KEY = 'contacts.graph.hideCatchAll';
-function hideCatchAllPref(): boolean {
+function readHideCatchAll(): boolean {
   try {
     return localStorage.getItem(HIDE_HUBS_KEY) !== 'false';
   } catch {
-    return true;
+    return true; // sandboxed opaque-origin iframe: localStorage throws
   }
 }
+function hideCatchAllPref(): boolean {
+  return gstate.hideCatchAll;
+}
 function setHideCatchAllPref(on: boolean): void {
+  gstate.hideCatchAll = on; // in-memory so the choice sticks even when storage is unavailable
   try {
     localStorage.setItem(HIDE_HUBS_KEY, String(on));
   } catch {

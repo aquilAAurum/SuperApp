@@ -48,10 +48,15 @@ function mountSupraGraph(DATA, opts = {}) {
   const soon = new Date(Date.now() + 14 * 864e5).toISOString().slice(0, 10);
 
   // ------------------------------------------------------------------ persisted preferences
+  // In-memory fallback: sandbox="allow-scripts" srcdoc iframes have an opaque origin and localStorage throws.
+  const mem = new Map();
   const store = {
-    get(k, d) { try { const v = localStorage.getItem("supra-graph:" + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
-    set(k, v) { try { localStorage.setItem("supra-graph:" + k, JSON.stringify(v)); } catch { /* private mode */ } },
-    del(k) { try { localStorage.removeItem("supra-graph:" + k); } catch { /* ignore */ } },
+    get(k, d) {
+      if (mem.has(k)) return mem.get(k);
+      try { const v = localStorage.getItem("supra-graph:" + k); return v === null ? d : JSON.parse(v); } catch { return d; }
+    },
+    set(k, v) { mem.set(k, v); try { localStorage.setItem("supra-graph:" + k, JSON.stringify(v)); } catch { /* private mode / sandbox */ } },
+    del(k) { mem.delete(k); try { localStorage.removeItem("supra-graph:" + k); } catch { /* ignore */ } },
   };
   const big = N > 400;
   const st = Object.assign({
