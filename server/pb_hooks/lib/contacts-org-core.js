@@ -21,10 +21,70 @@ var NAME_MAX = 200;
 
 /** Plain UTF-8 text: script and style blocks dropped whole, then feed-core's tag, control and bidi stripping (T-94). */
 function cleanText(s, max) {
-  var t = String(s === undefined || s === null ? "" : s)
-    .replace(/<script\b[\s\S]*?<\/script\s*>/gi, " ")
-    .replace(/<style\b[\s\S]*?<\/style\s*>/gi, " ");
+  var t = String(s === undefined || s === null ? "" : s);
+  t = stripBlock(stripBlock(t, "script"), "style");
   return FEED.plainText(t, max);
+}
+
+/** Index just past the ">" that ends the closing tag starting at `from` ("</tag ...>"); -1 if unterminated. */
+function closeEnd(lower, from) {
+  var gt = lower.indexOf(">", from);
+  return gt < 0 ? -1 : gt + 1;
+}
+
+/** True when `lower` has a real `<tag` open at i (next char ends the tag name). */
+function isOpenAt(lower, i, tag) {
+  var c = lower.charAt(i + 1 + tag.length);
+  return c === "" || c === ">" || c === "/" || /\s/.test(c);
+}
+
+/**
+ * Drops every <tag ...>...</tag ...> block (case-insensitive, tolerant of junk inside the closing tag).
+ * Plain indexOf scanning, deliberately no HTML-filtering regex. An unterminated block is dropped to the end.
+ */
+function stripBlock(text, tag) {
+  var lower = text.toLowerCase();
+  var open = "<" + tag;
+  var close = "</" + tag;
+  var out = "";
+  var pos = 0;
+  while (pos < text.length) {
+    var i = lower.indexOf(open, pos);
+    while (i >= 0 && !isOpenAt(lower, i, tag)) i = lower.indexOf(open, i + 1);
+    if (i < 0) break;
+    out += text.slice(pos, i) + " ";
+    var c = lower.indexOf(close, i + open.length);
+    while (c >= 0 && !isOpenAt(lower, c + 1, tag)) c = lower.indexOf(close, c + 1);
+    if (c < 0) return out;
+    var end = closeEnd(lower, c);
+    if (end < 0) return out;
+    pos = end;
+  }
+  return out + text.slice(pos);
+}
+
+/** Bodies of <script type="application/ld+json"> blocks, found by indexOf scanning (no HTML-filtering regex). */
+function ldJsonBodies(s) {
+  var lower = s.toLowerCase();
+  var bodies = [];
+  var pos = 0;
+  for (;;) {
+    var i = lower.indexOf("<script", pos);
+    while (i >= 0 && !isOpenAt(lower, i, "script")) i = lower.indexOf("<script", i + 1);
+    if (i < 0) break;
+    var gt = lower.indexOf(">", i);
+    if (gt < 0) break;
+    var c = lower.indexOf("</script", gt);
+    while (c >= 0 && !isOpenAt(lower, c + 1, "script")) c = lower.indexOf("</script", c + 1);
+    if (attrOf(s.slice(i, gt + 1), "type").toLowerCase() === "application/ld+json") {
+      bodies.push(s.slice(gt + 1, c < 0 ? s.length : c));
+    }
+    if (c < 0) break;
+    var end = closeEnd(lower, c);
+    if (end < 0) break;
+    pos = end;
+  }
+  return bodies;
 }
 
 // ---- URLs (T-92, T-93) ----------------------------------------------------------------------------
@@ -99,14 +159,13 @@ function extractWebsiteMetadata(html, baseUrl) {
     var key = (attrOf(m[0], "name") || attrOf(m[0], "property")).toLowerCase();
     if ((key === "description" || key === "og:description") && !meta[key]) meta[key] = cleanText(attrOf(m[0], "content"), DESCRIPTION_MAX);
   }
-  var ld = /<script\b[^>]*type\s*=\s*["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script\s*>/gi;
   var ldDesc = "";
-  while ((m = ld.exec(s))) {
+  ldJsonBodies(s).forEach(function (body) {
     var data;
     try {
-      data = JSON.parse(m[1]);
+      data = JSON.parse(body);
     } catch (_) {
-      continue;
+      return;
     }
     ldNodes(data, []).forEach(function (n) {
       if (!isOrgType(n["@type"])) return;
@@ -114,7 +173,7 @@ function extractWebsiteMetadata(html, baseUrl) {
       if (!out.hq_location) out.hq_location = addressText(n.address || n.location);
       if (!out.industry && typeof n.industry === "string") out.industry = cleanText(n.industry, 200);
     });
-  }
+  });
   out.description = meta.description || meta["og:description"] || ldDesc || "";
   if (baseUrl) out.rss_url = DIGEST.discoverFeed(s, baseUrl) || "";
   if (out.rss_url.length > 500) out.rss_url = "";

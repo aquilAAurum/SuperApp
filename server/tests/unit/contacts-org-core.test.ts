@@ -155,10 +155,19 @@ describe('extractWebsiteMetadata (T-94)', () => {
     const meta = lib.extractWebsiteMetadata(page(`<meta name="description" content="${hostile.replace(/"/g, '&quot;')}">`), 'https://acme.com');
     // eslint-disable-next-line no-control-regex
     expect(meta.description).not.toMatch(/[<>\u0000-\u001f‪-‮⁦-⁩]/);
-    expect(meta.description).not.toMatch(/<script|onerror=.*>/);
+    expect(meta.description.toLowerCase()).not.toContain('script');
+    expect(meta.description.toLowerCase()).not.toContain('onerror');
     expect(meta.description).toContain('Hello');
     const ld = '<script type="application/ld+json">{"@type":"Organization","description":"<script>evil()<\\/script><img src=x onerror=evil()>Safe\\u202e"}</script>';
     expect(lib.extractWebsiteMetadata(page(ld), 'https://acme.com').description).toBe('Safe');
+  });
+  it('strips uppercase and malformed script/style blocks', () => {
+    expect(lib.cleanText('A<SCRIPT>evil()</SCRIPT>B')).toBe('A B');
+    expect(lib.cleanText('A<script>evil()</script\t\n bar>B')).toBe('A B');
+    expect(lib.cleanText('A<STYLE>p{}</Style x>B')).toBe('A B');
+    expect(lib.cleanText('A<script>unterminated()').toLowerCase()).not.toContain('unterminated');
+    const ld = '<SCRIPT TYPE="application/ld+json">{"@type":"Organization","description":"Upper LD"}</SCRIPT\t\n bar>';
+    expect(lib.extractWebsiteMetadata(page(ld), 'https://acme.com').description).toBe('Upper LD');
   });
   it('caps the description at 2000 characters', () => {
     expect(lib.extractWebsiteMetadata(page(`<meta name="description" content="${'a'.repeat(5000)}">`), 'https://acme.com').description).toHaveLength(2000);
