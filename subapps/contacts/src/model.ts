@@ -18,6 +18,8 @@ export const COLLECTIONS = {
   identities: 'contacts_identities',
   contexts: 'contacts_contexts',
   memberships: 'contacts_memberships',
+  enrichment: 'contacts_enrichment',
+  orgNews: 'contacts_org_news',
 } as const;
 export type CollectionKey = keyof typeof COLLECTIONS;
 
@@ -74,6 +76,36 @@ export interface Organization extends Base {
   relationship_tier?: string;
   /** Departments of this organization with their people's entity ids (migration 1765152000). */
   departments?: Department[] | null;
+  /** S4 (migration 1766600000): Mini PC enrichment and the company news switch. */
+  description?: string;
+  rss_url?: string;
+  enriched_at?: string;
+  enrich_requested_at?: string;
+  news_enabled?: boolean;
+}
+/** A fact the Mini PC proposed for an organization (contacts_enrichment); the owner accepts or rejects it. */
+export interface EnrichmentProposal extends Base {
+  entity: string;
+  field: string;
+  value: string;
+  mode?: string;
+  source: string;
+  confidence?: number;
+  observed_at?: string;
+  status: string;
+  deleted?: boolean;
+}
+/** A company headline (contacts_org_news): server-derived, read-only on the phone. All text is untrusted. */
+export interface OrgNewsItem extends Base {
+  org_entity: string;
+  title: string;
+  url: string;
+  source?: string;
+  via?: string;
+  published_at: string;
+  /** Display host (`www.` stripped, ≤ 30 chars); '' when the URL is not a valid https: URL. */
+  host?: string;
+  deleted?: boolean;
 }
 export interface Department {
   name: string;
@@ -180,9 +212,11 @@ export interface Raw {
   identities: Identity[];
   contexts: Context[];
   memberships: Membership[];
+  enrichment: EnrichmentProposal[];
+  orgNews: OrgNewsItem[];
 }
 
-export const emptyRaw = (): Raw => ({ entities: [], people: [], organizations: [], nodes: [], points: [], dates: [], interactions: [], edges: [], mentions: [], imports: [], identities: [], contexts: [], memberships: [] });
+export const emptyRaw = (): Raw => ({ entities: [], people: [], organizations: [], nodes: [], points: [], dates: [], interactions: [], edges: [], mentions: [], imports: [], identities: [], contexts: [], memberships: [], enrichment: [], orgNews: [] });
 
 export type Health = 'overdue' | 'due' | 'soon' | 'ok' | 'none';
 
@@ -215,6 +249,8 @@ export interface Model {
   contexts: Context[];
   /** Person entity id → memberships, primary first. */
   memberships: Map<string, Membership[]>;
+  enrichment: EnrichmentProposal[];
+  orgNews: OrgNewsItem[];
 }
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -282,6 +318,8 @@ export function buildModel(raw: Raw, today: string): Model {
       for (const l of g.values()) l.sort((a, b) => Number(!!b.primary) - Number(!!a.primary));
       return g;
     })(),
+    enrichment: raw.enrichment ?? [],
+    orgNews: raw.orgNews ?? [],
     identities: [...(raw.identities ?? [])].sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0) || a.label.localeCompare(b.label)),
   };
   for (const p of raw.people) {
@@ -1723,6 +1761,57 @@ export function formatRecency(lastTouch: string | null, today: string): { text: 
 export function executiveBadge(e: Entity): 'C-Suite' | 'VP' | 'Director' | null {
   const s = seniorityOf(e);
   return s === 'C-Suite' || s === 'VP' || s === 'Director' ? s : null;
+}
+
+// ------------------------------------------------------------------ org enrichment and news (P25-C8)
+/** Proposed (not yet decided) facts for an organization. */
+export function proposedFactsFor(m: Model, orgEntityId: string): EnrichmentProposal[] {
+  return m.enrichment.filter((x) => x.entity === orgEntityId && x.status === 'proposed' && !x.deleted);
+}
+
+/** Display host of an https: URL (`www.` stripped, ≤ 30 chars), or '' when the URL is not https. */
+export function newsHost(url: string): string {
+  try {
+    const u = new URL(url);
+    return u.protocol === 'https:' && !u.username && !u.password ? u.hostname.replace(/^www\./, '').slice(0, 30) : '';
+  } catch {
+    return '';
+  }
+}
+
+/** An organization's headlines, newest first. Only items with an https: URL get a host (and so a tap target). */
+export function orgNewsFor(m: Model, orgEntityId: string): OrgNewsItem[] {
+  return m.orgNews
+    .filter((n) => n.org_entity === orgEntityId && !n.deleted && typeof n.title === 'string' && n.title.trim())
+    .map((n) => ({ ...n, host: newsHost(String(n.url ?? '')) }))
+    .sort((a, b) => (a.published_at < b.published_at ? 1 : a.published_at > b.published_at ? -1 : 0));
+}
+
+export interface NewsSinceTouch {
+  items: OrgNewsItem[];
+  /** Fallback headlines (up to 5) for "Show latest headlines" when nothing is newer than the last touch. */
+  latest: OrgNewsItem[];
+  mode: 'since_touch' | 'latest' | 'caught_up' | 'disabled' | 'no_org';
+  lastTouch: string | null;
+  orgEntityId: string | null;
+  orgTitle: string | null;
+}
+
+/**
+ * "News since last touch" (D03 §D.2): every headline of the person's current org published strictly
+ * after their last touch (date granularity), or the latest 5 when no touch was ever logged.
+ */
+export function orgNewsSinceTouch(m: Model, personEntityId: string): NewsSinceTouch {
+  const lastTouch = m.reach.get(personEntityId)?.lastTouch ?? null;
+  const orgEntityId = m.personByEntity.get(personEntityId)?.current_org || null;
+  if (!orgEntityId) return { items: [], latest: [], mode: 'no_org', lastTouch, orgEntityId: null, orgTitle: null };
+  const orgTitle = m.entities.get(orgEntityId)?.title ?? m.orgByEntity.get(orgEntityId)?.name ?? null;
+  if (!m.orgByEntity.get(orgEntityId)?.news_enabled) return { items: [], latest: [], mode: 'disabled', lastTouch, orgEntityId, orgTitle };
+  const all = orgNewsFor(m, orgEntityId);
+  const latest = all.slice(0, 5);
+  if (!lastTouch) return { items: latest, latest, mode: latest.length ? 'latest' : 'caught_up', lastTouch, orgEntityId, orgTitle };
+  const items = all.filter((n) => String(n.published_at).slice(0, 10) > lastTouch);
+  return { items, latest, mode: items.length ? 'since_touch' : 'caught_up', lastTouch, orgEntityId, orgTitle };
 }
 
 // ------------------------------------------------------------------ catch-all hubs (P25-C3)
