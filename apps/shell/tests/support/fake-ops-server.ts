@@ -11,7 +11,7 @@ type Rec = Record<string, unknown> & { id: string; version: number; owner: strin
 type ApplyOp = (store: unknown, op: unknown, ctx: { userId: string; deviceId?: string }) => { status: number; body: Record<string, unknown> };
 
 const require = createRequire(import.meta.url);
-const { applyOp } = require('../../../../server/pb_hooks/lib/ops.js') as { applyOp: ApplyOp };
+const { applyOp, SERVER_DERIVED } = require('../../../../server/pb_hooks/lib/ops.js') as { applyOp: ApplyOp; SERVER_DERIVED: string[] };
 
 export class FakeOpsServer implements OpTransport {
   records = new Map<string, Rec>();
@@ -24,7 +24,7 @@ export class FakeOpsServer implements OpTransport {
 
   constructor(
     readonly userId = 'user00000000001',
-    readonly synced: (c: string) => boolean = (c) => c.startsWith('core_') || c.startsWith('hello_') || c.startsWith('contacts_') || c.startsWith('eatwell_') || c.startsWith('weather_') || c.startsWith('uat_'),
+    readonly synced: (c: string) => boolean = (c) => c.startsWith('core_') || c.startsWith('hello_') || c.startsWith('contacts_') || c.startsWith('eatwell_') || c.startsWith('weather_') || c.startsWith('uat_') || c.startsWith('aerie_'),
   ) {}
 
   private store() {
@@ -61,7 +61,23 @@ export class FakeOpsServer implements OpTransport {
     return this.store().update(collection, id, patch) as Rec;
   }
 
+  /**
+   * Seeds and "another device" writes. Server-derived collections (aerie_items, weather_snapshots, ...)
+   * are written by hooks on the real server, so a create here lands in them directly; every other
+   * collection goes through the real write path. Client traffic must use applyClient (which refuses them).
+   */
   apply(op: unknown): { status: number; body: Record<string, unknown> } {
+    const o = op as { collection?: string; op?: string; recordId?: string; payload?: Record<string, unknown> };
+    if (o.collection && SERVER_DERIVED.includes(o.collection) && o.op === 'create' && o.recordId) {
+      this.requests++;
+      const r = this.store().create(o.collection, { ...(o.payload ?? {}), id: o.recordId, owner: this.userId, deleted: false });
+      return { status: 200, body: { record: r, version: r.version } };
+    }
+    return this.applyClient(op);
+  }
+
+  /** What POST /api/sa/ops does for the owner: the real write path, server-derived collections refused. */
+  applyClient(op: unknown): { status: number; body: Record<string, unknown> } {
     this.requests++;
     return applyOp(this.store(), op, { userId: this.userId });
   }
@@ -73,7 +89,7 @@ export class FakeOpsServer implements OpTransport {
       this.requests++;
       return { kind: 'http', status: this.failNext.status, body: { message: 'injected failure' } };
     }
-    const { status, body } = this.apply({ opId: row.opId, collection: row.collection, recordId: row.recordId, op: row.op, payload: row.payload, baseVersion: row.baseVersion ?? undefined });
+    const { status, body } = this.applyClient({ opId: row.opId, collection: row.collection, recordId: row.recordId, op: row.op, payload: row.payload, baseVersion: row.baseVersion ?? undefined });
     return { kind: 'http', status, body };
   }
 

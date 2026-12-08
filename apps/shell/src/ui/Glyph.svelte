@@ -10,7 +10,7 @@
     <path d="M7 3v8M5 3v5a2 2 0 0 0 4 0V3M7 11v10" /><path d="M17 21V3c-2.2 1.2-3 3.6-3 6.5V13h3" />
   {:else if name === 'weather'}
     <path d="M7 18h10a4 4 0 0 0 .5-8 5.5 5.5 0 0 0-10.6 1.5A3.3 3.3 0 0 0 7 18Z" />
-  {:else if name === 'news'}
+  {:else if name === 'news' || name === 'aerie'}
     <path d="M5 5h11v14H6a1 1 0 0 1-1-1V5Z" /><path d="M16 9h3v9a1 1 0 0 1-1 1h-2" /><path d="M8 9h5M8 12h5M8 15h3" />
   {:else if name === 'activity'}
     <path d="M3 12h4l2.5-6 4 12 2.5-6H21" />
