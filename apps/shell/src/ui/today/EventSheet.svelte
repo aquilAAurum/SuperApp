@@ -43,7 +43,10 @@
     return `${day} · ${fmtClock(s.min)}${e && e.min !== null ? `–${fmtClock(e.min)}` : ''}`;
   });
 
+  let headingEl = $state<HTMLElement | null>(null);
+
   onMount(() => {
+    headingEl?.focus();
     void Promise.all([shell.calendars.attendees(item), shell.quickAddPeople()]).then(([a, people]) => {
       rows = matchAttendees(a, people, [shell.state.get().user?.email ?? '']);
     });
@@ -99,7 +102,7 @@
 <div class="scrim" role="presentation" onclick={close}></div>
 <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="ev-h" data-testid="event-sheet">
   <span class="grab" aria-hidden="true"></span>
-  <h2 id="ev-h">{item.title}</h2>
+  <h2 id="ev-h" tabindex="-1" bind:this={headingEl}>{item.title}</h2>
   <p class="muted">{when}{item.commitment === 'fyi' ? ' · FYI' : ''}</p>
 
   {#if wx}
