@@ -625,3 +625,304 @@ describe('0.7.0: calendar add or update', () => {
     expect(addEmailWrite(m, E.ben, 'ben@x.example')).toMatchObject({ is_primary: true });
   });
 });
+
+// ------------------------------------------------------------------ P2-5 S1: Model C health, circles, hubs, merge (P25-C1..C4, T-95)
+import { circleOf, healthModel, formatRecency, executiveBadge, isExcludedHub, findDuplicatePairs, findMissingDetails, findOrphanedOrgs, planMerge, cadenceNote, CIRCLE_CADENCE, type MergeWrite } from './model.ts';
+
+const T = '2026-12-08';
+function reachFor(relationship: string | undefined, lastTouch: string | undefined, extra: Record<string, unknown> = {}) {
+  const raw = emptyRaw();
+  raw.entities = [{ id: 'e1', kind: 'person', title: 'Pat Example', relationship }];
+  raw.people = [{ id: 'p1', entity: 'e1', display_name: 'Pat Example', last_touch: lastTouch, ...extra }];
+  const m = buildModel(raw, T);
+  return m.reach.get('e1')!;
+}
+
+describe('P25-C1 circles and Model C health', () => {
+  it('normalizes the circle and knows the defaults', () => {
+    const c = (relationship?: string) => circleOf({ id: 'x', kind: 'person', title: 'x', relationship });
+    expect(['Inner', ' acolyte ', 'ACTIVE', 'warm', 'Network circle', 'dormant', 'friend', undefined].map(c)).toEqual(['inner', 'acolyte', 'active', 'warm', 'network', 'dormant', null, null]);
+    expect(CIRCLE_CADENCE).toEqual({ inner: 21, acolyte: 180, active: 45, warm: 120, network: 365, dormant: null });
+  });
+
+  it('scores inner by ratio of days since touch to 21 days', () => {
+    const at = (days: number) => healthModel(reachFor('inner', addDays(T, -days)), T);
+    expect(at(16)).toMatchObject({ state: 'strong', cadenceDays: 21, isTrusted: true });
+    expect(at(17).state).toBe('cooling');
+    expect(at(24).state).toBe('cooling');
+    expect(at(25)).toMatchObject({ state: 'at-risk', overdueDays: 4, label: 'At Risk', detail: 'overdue by 4 days' });
+  });
+
+  it('gives acolytes a 180 day rhythm and a gentle 0.81-1.50 cooling band, with inner-level trust', () => {
+    const at = (days: number) => healthModel(reachFor('acolyte', addDays(T, -days)), T);
+    expect(at(144).state).toBe('strong');
+    expect(at(145)).toMatchObject({ state: 'cooling', isTrusted: true, detail: 'check-in due, no rush' });
+    expect(at(270).state).toBe('cooling');
+    expect(at(271).state).toBe('at-risk');
+    expect(healthModel(reachFor('warm', addDays(T, -271)), T).state).toBe('at-risk'); // warm is 120 d
+  });
+
+  it('uses 45 / 120 / 365 day defaults for active, warm and network; a set cadence wins', () => {
+    expect(healthModel(reachFor('active', addDays(T, -50)), T)).toMatchObject({ state: 'cooling', cadenceDays: 45, isTrusted: false });
+    expect(healthModel(reachFor('warm', addDays(T, -50)), T)).toMatchObject({ state: 'strong', cadenceDays: 120 });
+    expect(healthModel(reachFor('network', addDays(T, -300)), T)).toMatchObject({ state: 'cooling', cadenceDays: 365 });
+    const own = healthModel(reachFor('network', addDays(T, -20), { cadence_days: 14 }), T);
+    expect(own).toMatchObject({ state: 'at-risk', cadenceDays: 14 });
+    expect(cadenceNote(own, reachFor('network', addDays(T, -20), { cadence_days: 14 }))).toBe('Every 14 days, set by you');
+    expect(cadenceNote(healthModel(reachFor('acolyte', T), T), reachFor('acolyte', T))).toBe('Every 180 days, from Acolyte');
+  });
+
+  it('is unscheduled with no touch, no rhythm or reach-out off, and dormant is exempt', () => {
+    expect(healthModel(reachFor('inner', undefined), T).state).toBe('unscheduled');
+    expect(healthModel(reachFor(undefined, addDays(T, -5)), T).state).toBe('unscheduled'); // no circle, no cadence
+    expect(healthModel(reachFor('inner', addDays(T, -5), { no_reach_out: true }), T).state).toBe('unscheduled');
+    expect(healthModel(reachFor(undefined, addDays(T, -5), { cadence_days: 30 }), T).state).toBe('strong');
+    expect(healthModel(reachFor('dormant', undefined), T)).toMatchObject({ state: 'dormant', label: 'Dormant' });
+    expect(healthModel(reachFor('dormant', addDays(T, -900)), T).state).toBe('dormant');
+  });
+});
+
+describe('P25-C2 row indicators', () => {
+  it('formats time since last contact', () => {
+    expect(formatRecency(T, T)).toEqual({ text: 'Today', sr: 'Last contact today' });
+    expect(formatRecency('2027-01-01', T).text).toBe('Today'); // future clamps
+    expect(formatRecency(addDays(T, -12), T)).toEqual({ text: '12d ago', sr: 'Last contact 12 days ago' });
+    expect(formatRecency(addDays(T, -59), T).text).toBe('59d ago');
+    expect(formatRecency(addDays(T, -120), T).text).toBe('4mo ago');
+    expect(formatRecency(addDays(T, -364), T).text).toBe('11mo ago');
+    expect(formatRecency(addDays(T, -365), T).text).toBe('1y ago');
+    expect(formatRecency(addDays(T, -800), T).text).toBe('2y ago');
+    expect(formatRecency(null, T)).toEqual({ text: 'Never', sr: 'Never contacted' });
+  });
+
+  it('badges only C-Suite, VP and Director', () => {
+    const b = (seniority?: string, tier_raw?: string) => executiveBadge({ id: 'x', kind: 'person', title: 'x', seniority, tier_raw });
+    expect([b('c_suite'), b('CSuite'), b('vp'), b('director'), b('manager'), b('individual'), b(undefined, 'Tier 2'), b()]).toEqual(['C-Suite', 'C-Suite', 'VP', 'Director', null, null, null, null]);
+  });
+});
+
+describe('P25-C3 catch-all hubs', () => {
+  it('recognizes the LinkedIn and Baypath variants only', () => {
+    for (const t of ['LinkedIn', ' linkedin network ', 'LinkedIn Content', 'Baypath', 'BAYPATH  Content', 'Baypath Humane Society']) expect(isExcludedHub(t)).toBe(true);
+    for (const t of ['Baypath Elementary', 'LinkedIn Learning Co', 'Northwind', '']) expect(isExcludedHub(t)).toBe(false);
+  });
+
+  it('keeps LinkedIn and Baypath hubs out of shared background but keeps real shared places', () => {
+    const raw = emptyRaw();
+    raw.entities = [
+      { id: 'me', kind: 'person', title: 'Me Person' }, { id: 'li', kind: 'person', title: 'Li Friend' }, { id: 'bp', kind: 'person', title: 'Bay Friend' }, { id: 'nw', kind: 'person', title: 'Nora Work' },
+      { id: 'hubLi', kind: 'organization', title: 'LinkedIn Network' }, { id: 'hubBp', kind: 'organization', title: 'Baypath Humane Society' }, { id: 'northwind', kind: 'organization', title: 'Northwind' },
+      { id: 'proj', kind: 'project', title: 'Project Lark' }, { id: 'hubProj', kind: 'project', title: 'Baypath Content' },
+    ];
+    raw.people = ['me', 'li', 'bp', 'nw'].map((e) => ({ id: `p-${e}`, entity: e, display_name: e }));
+    raw.edges = [
+      ...['me', 'li'].map((s, i) => ({ id: `a${i}`, source: s, target: 'hubLi', relation: 'member_of' })),
+      ...['me', 'bp'].map((s, i) => ({ id: `b${i}`, source: s, target: 'hubBp', relation: 'member_of' })),
+      ...['me', 'bp'].map((s, i) => ({ id: `c${i}`, source: s, target: 'hubProj', relation: 'involved_in' })),
+      ...['me', 'nw'].map((s, i) => ({ id: `d${i}`, source: s, target: 'northwind', relation: 'works_at' })),
+      ...['me', 'nw'].map((s, i) => ({ id: `e${i}`, source: s, target: 'proj', relation: 'involved_in' })),
+    ];
+    const m = buildModel(raw, T);
+    const rows = sharedBackground(m, 'me');
+    expect(rows.map((r) => r.entity.id)).toEqual(['nw']); // li and bp only share excluded hubs
+    expect(rows[0]!.reasons.sort()).toEqual(['Northwind', 'Project Lark']);
+    // The explicit edges are untouched in the model.
+    expect(m.out.get('me')!.length).toBe(5);
+  });
+});
+
+describe('P25-C4 cleanup and lossless merge', () => {
+  function mergeFixture() {
+    const raw = emptyRaw();
+    raw.entities = [
+      { id: 'a', kind: 'person', title: 'Dana Whitfield', relationship: 'acolyte', aliases: ['D. Whitfield'], tags: ['finance'], body: 'Met in 2019.' },
+      { id: 'b', kind: 'person', title: 'Dana M. Whitfield', relationship: 'warm', seniority: 'c_suite', aliases: ['dana w'], tags: ['Finance', 'board'], body: 'Prefers calls.‮' },
+      { id: 'c', kind: 'person', title: 'Carl Other' },
+      { id: 'nw', kind: 'organization', title: 'Northwind Capital' },
+      { id: 'ctx', kind: 'project', title: 'Project Lark' },
+    ];
+    raw.people = [
+      { id: 'pa', entity: 'a', display_name: 'Dana Whitfield', job_title: 'CFO', last_touch: '2026-11-28', cadence_days: 180 },
+      { id: 'pb', entity: 'b', display_name: 'Dana M. Whitfield', job_title: 'Chief Financial Officer', current_org: 'nw', last_touch: '2026-10-29', location: 'Boston' },
+      { id: 'pc', entity: 'c', display_name: 'Carl Other', current_org: 'nw' },
+    ];
+    raw.organizations = [{ id: 'on', entity: 'nw', name: 'Northwind Capital' }];
+    raw.points = [
+      { id: 'k1', entity: 'a', channel: 'email', value: 'dana@nw.com', value_norm: 'dana@nw.com', is_primary: true },
+      { id: 'k2', entity: 'b', channel: 'email', value: 'Dana@NW.com', value_norm: 'dana@nw.com', is_primary: true },
+      { id: 'k3', entity: 'b', channel: 'email', value: 'dana@work.com', value_norm: 'dana@work.com', is_primary: true },
+    ];
+    raw.interactions = [{ id: 'i1', entity: 'b', occurred_on: '2026-10-29', kind: 'Call' }, { id: 'i2', entity: 'b', occurred_on: '2026-09-01', kind: 'Email' }];
+    raw.dates = [{ id: 'd1', entity: 'b', kind: 'birthday', month: 3, day: 4, recurring: true }];
+    raw.contexts = [{ id: 'c1', name: 'FMCG', network: 'professional' }, { id: 'c2', name: 'General', network: 'professional' }];
+    raw.memberships = [{ id: 'm1', person: 'a', context: 'c1', primary: true }, { id: 'm2', person: 'b', context: 'c1', primary: true }, { id: 'm3', person: 'b', context: 'c2' }];
+    raw.mentions = [{ id: 'mn1', entity: 'c', parent: 'b', text: 'Dana' }];
+    raw.edges = [
+      { id: 'g1', source: 'a', target: 'nw', relation: 'works_at' },
+      { id: 'g2', source: 'b', target: 'nw', relation: 'works_at' }, // duplicate once re-pointed
+      { id: 'g3', source: 'a', target: 'b', relation: 'knows' }, // self-loop once merged
+      { id: 'g4', source: 'c', target: 'b', relation: 'knows' },
+      { id: 'g5', source: 'b', target: 'ctx', relation: 'involved_in' },
+    ];
+    return buildModel(raw, T);
+  }
+  const applyWrites = (rows: Record<string, Map<string, Record<string, unknown>>>, writes: MergeWrite[]) => {
+    for (const w of writes) {
+      const col = (rows[w.collection.replace('contacts_', '').replace('contact_points', 'points')] ??= new Map());
+      if (w.op === 'delete') col.delete(w.id);
+      else if (w.op === 'create') col.set(w.id, { id: w.id, ...w.data });
+      else col.set(w.id, { ...col.get(w.id), ...w.data });
+    }
+  };
+
+  it('plans a person merge: scalars, re-points, dedupes, notes, soft delete', () => {
+    const m = mergeFixture();
+    const r = planMerge(m, 'a', 'b', T);
+    if (!r.ok) throw new Error(r.error);
+    const p = r.plan;
+    expect(p.counts).toMatchObject({ interactions: 2, dates: 1, points: 1, memberships: 1, mentions: 1, edges: 2, selfLoopsRemoved: 1, peopleMoved: 0 });
+    expect(p.dropped).toEqual({ points: 1, edges: 1, memberships: 1 });
+    const f = (k: string) => p.fields.find((x) => x.key === k)!;
+    expect(f('job_title')).toMatchObject({ outcome: 'kept', result: 'CFO', conflict: true });
+    expect(f('org')).toMatchObject({ outcome: 'added', result: 'Northwind Capital' });
+    expect(f('location')).toMatchObject({ outcome: 'added', result: 'Boston' });
+    expect(f('last_touch')).toMatchObject({ outcome: 'newer', result: '10d ago' });
+    expect(f('circle')).toMatchObject({ outcome: 'kept', result: 'acolyte' });
+    expect(f('seniority')).toMatchObject({ outcome: 'added', result: 'C-Suite' });
+    const entityUpdate = p.writes.find((w) => w.op === 'update' && w.collection === 'contacts_entities' && w.id === 'a') as Extract<MergeWrite, { op: 'update' }>;
+    expect(entityUpdate.data.aliases).toEqual(['D. Whitfield', 'dana w', 'Dana M. Whitfield']);
+    expect(entityUpdate.data.tags).toEqual(['finance', 'board']);
+    expect(entityUpdate.data.body).toBe('Met in 2019.\n\n--- Merged from Dana M. Whitfield, 2026-12-08 ---\n\nPrefers calls.');
+    expect(p.notesPreview).toBe(entityUpdate.data.body);
+    // Only the non-identical email moves and loses primary (A already has one); identical one is deleted.
+    expect(p.writes).toContainEqual({ op: 'update', collection: 'contacts_contact_points', id: 'k3', data: { entity: 'a', is_primary: false } });
+    expect(p.writes).toContainEqual({ op: 'delete', collection: 'contacts_contact_points', id: 'k2' });
+    expect(p.writes).toContainEqual({ op: 'delete', collection: 'contacts_memberships', id: 'm2' });
+    expect(p.writes).toContainEqual({ op: 'update', collection: 'contacts_memberships', id: 'm3', data: { person: 'a' } });
+    expect(p.writes).toContainEqual({ op: 'delete', collection: 'contacts_edges', id: 'g3' });
+    expect(p.writes).toContainEqual({ op: 'delete', collection: 'contacts_edges', id: 'g2' });
+    expect(p.writes).toContainEqual({ op: 'update', collection: 'contacts_edges', id: 'g4', data: { source: 'c', target: 'a' } });
+    expect(p.writes).toContainEqual({ op: 'update', collection: 'contacts_mentions', id: 'mn1', data: { parent: 'a' } });
+    expect(p.writes).toContainEqual({ op: 'delete', collection: 'contacts_entities', id: 'b' });
+    expect(p.writes).toContainEqual({ op: 'delete', collection: 'contacts_people', id: 'pb' });
+    // Nothing still points at the absorbed record.
+    for (const w of p.writes) if (w.op === 'update') expect(Object.values(w.data)).not.toContain('b');
+  });
+
+  it("honours 'Use B's value' and strips control and bidi characters from merged notes", () => {
+    const m = mergeFixture();
+    const r = planMerge(m, 'a', 'b', T, { job_title: true, circle: true });
+    if (!r.ok) throw new Error(r.error);
+    expect(r.plan.fields.find((x) => x.key === 'job_title')).toMatchObject({ outcome: 'b', result: 'Chief Financial Officer' });
+    expect(r.plan.fields.find((x) => x.key === 'circle')).toMatchObject({ outcome: 'b', result: 'warm' });
+    expect(r.plan.notesPreview).not.toMatch(/‮/);
+  });
+
+  it('undoWrites restores every record exactly', () => {
+    const m = mergeFixture();
+    const r = planMerge(m, 'a', 'b', T);
+    if (!r.ok) throw new Error(r.error);
+    const rows: Record<string, Map<string, Record<string, unknown>>> = {};
+    const raw = { entities: m.entities, edges: [...m.out.values()].flat(), points: [...m.points.values()].flat(), memberships: [...m.memberships.values()].flat(), interactions: [...m.interactions.values()].flat() };
+    rows.entities = new Map([...raw.entities].map(([k, v]) => [k, { ...v }]));
+    rows.edges = new Map(raw.edges.map((x) => [x.id, { ...x }]));
+    rows.points = new Map(raw.points.map((x) => [x.id, { ...x }]));
+    rows.memberships = new Map(raw.memberships.map((x) => [x.id, { ...x }]));
+    rows.interactions = new Map(raw.interactions.map((x) => [x.id, { ...x }]));
+    rows.people = new Map([...m.personByEntity.values()].map((x) => [x.id, { ...x }]));
+    const before = JSON.stringify(Object.fromEntries(Object.entries(rows).map(([k, v]) => [k, [...v.entries()].sort()])));
+    applyWrites(rows, r.plan.writes);
+    expect(rows.entities!.has('b')).toBe(false);
+    expect(rows.edges!.has('g3')).toBe(false);
+    expect(rows.interactions!.get('i1')!.entity).toBe('a');
+    applyWrites(rows, r.plan.undoWrites);
+    const tracked = new Set(Object.keys(JSON.parse(before) as object));
+    const after = JSON.stringify(Object.fromEntries(Object.entries(rows).filter(([k]) => tracked.has(k)).map(([k, v]) => [k, [...v.entries()].sort()])));
+    const norm = (s: string) => JSON.parse(s) as Record<string, [string, Record<string, unknown>][]>;
+    const strip = (o: Record<string, [string, Record<string, unknown>][]>) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, v.map(([id, rec]) => [id, Object.fromEntries(Object.entries(rec).filter(([, x]) => x !== '' && !(Array.isArray(x) && !x.length)))])]));
+    expect(strip(norm(after))).toEqual(strip(norm(before)));
+  });
+
+  it('merges organizations and moves their people', () => {
+    const raw = emptyRaw();
+    raw.entities = [
+      { id: 'o1', kind: 'organization', title: 'Northwind Capital' }, { id: 'o2', kind: 'organization', title: 'Northwind Capital Inc' },
+      { id: 'x', kind: 'person', title: 'Xi Lan' }, { id: 'y', kind: 'person', title: 'Yan Ma' },
+    ];
+    raw.organizations = [{ id: 'r1', entity: 'o1', name: 'Northwind Capital', website: 'https://nw.example' }, { id: 'r2', entity: 'o2', name: 'Northwind Capital Inc', industry: 'Finance', departments: [{ name: 'Ops', people: ['x'] }] }];
+    raw.people = [{ id: 'px', entity: 'x', display_name: 'Xi Lan', current_org: 'o2' }, { id: 'py', entity: 'y', display_name: 'Yan Ma', alma_mater: 'o2' }];
+    raw.edges = [{ id: 'e1', source: 'x', target: 'o2', relation: 'works_at' }, { id: 'e2', source: 'o2', target: 'o1', relation: 'related_to' }];
+    const m = buildModel(raw, T);
+    const r = planMerge(m, 'o1', 'o2', T);
+    if (!r.ok) throw new Error(r.error);
+    expect(r.plan.counts).toMatchObject({ peopleMoved: 1, edges: 1, selfLoopsRemoved: 1 });
+    expect(r.plan.peopleMoving).toEqual(['Xi Lan']);
+    expect(r.plan.fields.find((x) => x.key === 'industry')).toMatchObject({ outcome: 'added', result: 'Finance' });
+    expect(r.plan.writes).toContainEqual({ op: 'update', collection: 'contacts_people', id: 'px', data: { current_org: 'o1' } });
+    expect(r.plan.writes).toContainEqual({ op: 'update', collection: 'contacts_people', id: 'py', data: { alma_mater: 'o1' } });
+    expect(r.plan.writes).toContainEqual({ op: 'update', collection: 'contacts_organizations', id: 'r1', data: { industry: 'Finance' } });
+    expect(r.plan.writes).toContainEqual({ op: 'update', collection: 'contacts_organizations', id: 'r1', data: { departments: [{ name: 'Ops', people: ['x'] }] } });
+    expect(r.plan.writes).toContainEqual({ op: 'delete', collection: 'contacts_organizations', id: 'r2' });
+  });
+
+  it('rejects invalid merges', () => {
+    const m = mergeFixture();
+    expect(planMerge(m, 'a', 'a', T).ok).toBe(false);
+    expect(planMerge(m, 'a', 'nw', T).ok).toBe(false);
+    expect(planMerge(m, 'a', 'zzz', T).ok).toBe(false);
+    expect(planMerge(m, 'ctx', 'ctx', T).ok).toBe(false);
+  });
+
+  it('finds duplicate pairs, honours dismissals, and lists missing details and orphaned orgs', () => {
+    const m = mergeFixture();
+    const pairs = findDuplicatePairs(m);
+    const dana = pairs.find((x) => x.kind === 'person' && [x.a.id, x.b.id].sort().join() === 'a,b')!;
+    expect(dana.reason).toBe('Same email');
+    expect(findDuplicatePairs(m, new Set([dana.key])).some((x) => x.key === dana.key)).toBe(false);
+    const orgs = buildModel(Object.assign(emptyRaw(), {
+      entities: [{ id: 'o1', kind: 'organization', title: 'Acme, Inc.' }, { id: 'o2', kind: 'organization', title: 'ACME' }, { id: 'o3', kind: 'organization', title: 'Solo Co' }, { id: 'o4', kind: 'organization', title: 'Other' }, { id: 'p', kind: 'person', title: 'Pia Quo' }],
+      organizations: [{ id: 'r3', entity: 'o3', name: 'Solo Co', domain: 'solo.example' }, { id: 'r4', entity: 'o4', name: 'Other', domain: 'www.solo.example' }],
+      people: [{ id: 'pp', entity: 'p', display_name: 'Pia Quo', current_org: 'o3' }],
+    }), T);
+    expect(findDuplicatePairs(orgs).map((x) => [x.kind, x.reason])).toEqual([['organization', 'Same name'], ['organization', 'Same website']]);
+    expect(findOrphanedOrgs(orgs).map((e) => e.id)).toEqual(['o2', 'o1', 'o4']);
+    expect(findMissingDetails(orgs)).toEqual([{ entity: orgs.entities.get('p'), reason: 'No email or phone' }]);
+    expect(findMissingDetails(m).map((x) => x.entity.id)).toEqual(['c', 'a']);
+  });
+});
+
+import { extractWikilinks, planWikilinkSync, sanitizeNoteText } from './model.ts';
+
+describe('P25-C5 wikilinks and note safety', () => {
+  const T2 = '2026-12-08';
+  it('extracts unique targets in order, handling aliases and invalid names', () => {
+    expect(extractWikilinks('See [[Ben Okafor]], [[Project MARS|the project]], [[ben  okafor]], [[]], [[ ]], [[|x]] and [[a]b]].')).toEqual(['Ben Okafor', 'Project MARS']);
+    expect(extractWikilinks('multi [[line\nname]] none')).toEqual([]);
+    expect(extractWikilinks('[[Zo‮e]]')).toEqual(['Zoe']);
+  });
+  it('sanitizes control and bidi characters, keeping newline and tab', () => {
+    expect(sanitizeNoteText('a\u0000b\u0007\tc\nd‮e⁦f‏g\u009Fh\r\ni')).toBe('ab\tc\nde' + 'fgh\ni');
+    expect(sanitizeNoteText('<script>alert(1)</script>')).toBe('<script>alert(1)</script>');
+  });
+  it('plans edges: adds new mentions, creates stubs, removes only stale body edges', () => {
+    const raw = fixture();
+    const m = buildModel(raw, T2);
+    const plan = planWikilinkSync(m, E.ava, 'Lunch with [[Ben Okafor]] and [[Priya New]] at [[Northwind Foods]].');
+    expect(plan.resolved.map((r) => [r.name, r.targetId, r.kind])).toEqual([['Ben Okafor', E.ben, 'person'], ['Northwind Foods', E.nw, 'organization']]);
+    expect(plan.unresolved).toEqual(['Priya New']);
+    expect(plan.createStubs).toEqual([{ name: 'Priya New', kind: 'person', title: 'Priya New', title_key: 'priya new', is_ghost: true }]);
+    expect(plan.addEdges).toEqual([
+      { source: E.ava, target: E.ben, relation: 'mentions', origin: 'body' },
+      { source: E.ava, target: E.nw, relation: 'mentions', origin: 'body' },
+    ]);
+    // g6 (body, Ava → MARS) is no longer referenced; frontmatter/outline edges (g1, g3, g5) are never removed.
+    expect(plan.removeEdgeIds).toEqual([id('g6')]);
+  });
+  it('does not duplicate an existing mention or link to itself', () => {
+    const m = buildModel(fixture(), T2);
+    const plan = planWikilinkSync(m, E.ava, '[[Project MARS]] [[Ava Torres]]');
+    expect(plan.addEdges).toEqual([]);
+    expect(plan.removeEdgeIds).toEqual([]);
+    expect(planWikilinkSync(m, E.ava, '').removeEdgeIds).toEqual([id('g6')]);
+  });
+});
