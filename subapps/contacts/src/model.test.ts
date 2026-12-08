@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { scheduledLabel, profileRows, yamlText, editableYamlFields, planQuickEdit, planLinkedAdd, linkRelations, linkEdge, bulkCadencePatches, similarPeople, parsePersonRoute, addEmailWrite, nameFromEmail, personNameKey, type QuickEdit, suggestContext, inLens, primaryContext, matchPhoneContact, toE164, exportCsv, exportMarkdown, mdInline, entityWithEmail, newContactWrites, parseNewRoute, addDays, alumniOf, buildModel, cadenceLabel, reachTargets, launchUrl, identityFor, fromReminder, openerApp, departmentOf, withDepartment, sharedBackground, seniorityOf, vaultAttributes, cardView, consolidatedLinks, sharedWork, dueList, emptyRaw, graphData, healthOf, linkGroups, nextScheduled, search, sharedContext, touchWrites, upcomingDates, validatePersonEdit, type Raw } from './model.ts';
+import { scheduledLabel, profileRows, yamlText, editableYamlFields, planQuickEdit, planLinkedAdd, linkRelations, linkEdge, bulkCadencePatches, similarPeople, parsePersonRoute, addEmailWrite, nameFromEmail, personNameKey, type QuickEdit, suggestContext, inLens, primaryContext, matchPhoneContact, toE164, exportCsv, exportMarkdown, mdInline, entityWithEmail, newContactWrites, parseNewRoute, addDays, alumniOf, buildModel, cadenceLabel, reachTargets, launchUrl, identityFor, fromReminder, openerApp, departmentOf, withDepartment, sharedBackground, seniorityOf, vaultAttributes, cardView, consolidatedLinks, sharedWork, dueList, emptyRaw, graphData, healthOf, linkGroups, nextScheduled, search, sharedContext, touchWrites, upcomingDates, validatePersonEdit, proposedFactsFor, orgNewsFor, orgNewsSinceTouch, type Raw } from './model.ts';
 
 // Fictional people and organisations only (Supra---Contacts AGENTS.md rule 5).
 const id = (s: string) => s.padEnd(15, '0').slice(0, 15);
@@ -936,5 +936,151 @@ describe('scheduledLabel (CA-14c)', () => {
   it('prefers an upcoming meeting and words it with the 12-hour time', () => {
     expect(scheduledLabel({ next_touch: '' }, '2026-12-08', new Date(2026, 11, 10, 14, 30).getTime())).toBe('Scheduled · Thu 2:30 PM');
     expect(scheduledLabel({}, '2026-12-08', new Date(2026, 11, 7, 9, 0).getTime())).toBeNull();
+  });
+});
+
+// ------------------------------------------------------------------ P2-5 S3: Discovery Graph v2 (P25-C6)
+import { neighborhood } from './model.ts';
+
+function graphFixture(): Raw {
+  const raw = emptyRaw();
+  const ids = { inner: id('gin'), aco: id('gaco'), reg: id('greg'), far: id('gfar'), nw: id('gnw'), li: id('gli'), bp: id('gbp'), proj: id('gproj') };
+  raw.entities = [
+    { id: ids.inner, kind: 'person', title: 'Ines Inner', relationship: 'Inner' },
+    { id: ids.aco, kind: 'person', title: 'Aco Lyte', relationship: 'Acolyte' },
+    { id: ids.reg, kind: 'person', title: 'Rey Regular', relationship: 'warm' },
+    { id: ids.far, kind: 'person', title: 'Fay Faraway' },
+    { id: ids.nw, kind: 'organization', title: 'Northwind Foods' },
+    { id: ids.li, kind: 'organization', title: 'LinkedIn Network' },
+    { id: ids.bp, kind: 'organization', title: 'Baypath Humane Society' },
+    { id: ids.proj, kind: 'project', title: 'Project Lark' },
+  ];
+  raw.people = ['inner', 'aco', 'reg', 'far'].map((k) => ({ id: id(`p-${k}`), entity: ids[k as 'inner'], display_name: k, last_touch: '2026-11-20' }));
+  const e = (n: number, source: string, target: string, relation: string) => ({ id: id(`ge${n}`), source, target, relation, origin: 'frontmatter' });
+  raw.edges = [
+    e(1, ids.inner, ids.nw, 'works_at'),
+    e(2, ids.aco, ids.nw, 'works_at'),
+    e(3, ids.reg, ids.proj, 'involved_in'),
+    e(4, ids.inner, ids.reg, 'knows'),
+    e(5, ids.far, ids.reg, 'knows'),
+    e(6, ids.inner, ids.li, 'member_of'),
+    e(7, ids.reg, ids.li, 'member_of'),
+    e(8, ids.aco, ids.bp, 'member_of'),
+  ];
+  return raw;
+}
+
+describe('P25-C6 Discovery Graph v2 data', () => {
+  const m = buildModel(graphFixture(), T);
+  const titles = (g: ReturnType<typeof graphData>) => g.nodes.map((n) => n.t);
+
+  it('hides the LinkedIn and Baypath catch-all hubs by default and counts them', () => {
+    const g = graphData(m);
+    expect(titles(g)).not.toContain('LinkedIn Network');
+    expect(titles(g)).not.toContain('Baypath Humane Society');
+    expect(g.hiddenHubCount).toBe(2);
+    // people and real hubs stay; no link points at a dropped node
+    for (const t of ['Ines Inner', 'Aco Lyte', 'Rey Regular', 'Fay Faraway', 'Northwind Foods', 'Project Lark']) expect(titles(g)).toContain(t);
+    expect(g.links.every((l) => l.s < g.nodes.length && l.t < g.nodes.length)).toBe(true);
+    expect(g.links.length).toBe(5); // 8 edges minus the 3 incident to the hidden hubs
+    // the explicit edges are untouched in the model
+    expect(m.out.get(id('gin'))!.length).toBe(3);
+  });
+
+  it('keeps the hubs and reports 0 hidden when the toggle is off', () => {
+    const g = graphData(m, { hideCatchAll: false });
+    expect(titles(g)).toEqual(expect.arrayContaining(['LinkedIn Network', 'Baypath Humane Society']));
+    expect(g.hiddenHubCount).toBe(0);
+    expect(g.links.length).toBe(8);
+  });
+
+  it('spotlights Inner and Acolyte as trusted bridges and flags hubs', () => {
+    const g = graphData(m);
+    const n = (t: string) => g.nodes.find((x) => x.t === t)!;
+    expect(n('Ines Inner')).toMatchObject({ circle: 'inner', trusted: true });
+    expect(n('Aco Lyte')).toMatchObject({ circle: 'acolyte', trusted: true });
+    expect(n('Rey Regular')).toMatchObject({ circle: 'warm' });
+    expect(n('Rey Regular').trusted).toBe(false);
+    expect(n('Fay Faraway').circle).toBeUndefined();
+    expect(g.nodes.filter((x) => x.trusted).map((x) => x.t).sort()).toEqual(['Aco Lyte', 'Ines Inner']);
+    expect(n('Northwind Foods').hub).toBe(true);
+    expect(n('Project Lark').hub).toBe(true);
+    expect(n('Ines Inner').hub).toBeUndefined();
+    expect(n('Ines Inner').health).toBe('cooling'); // 18 of 21 days
+    expect(n('Northwind Foods').health).toBeUndefined();
+  });
+
+  it('neighborhood returns the 1-hop and 2-hop focus sets, centre included', () => {
+    const g = graphData(m);
+    const at = (t: string) => g.nodes.findIndex((x) => x.t === t);
+    const names = (s: Set<number>) => [...s].map((i) => g.nodes[i]!.t).sort();
+    expect(names(neighborhood(g, at('Ines Inner'), 1))).toEqual(['Ines Inner', 'Northwind Foods', 'Rey Regular']);
+    expect(names(neighborhood(g, at('Ines Inner'), 2))).toEqual(['Aco Lyte', 'Fay Faraway', 'Ines Inner', 'Northwind Foods', 'Project Lark', 'Rey Regular']);
+    expect(names(neighborhood(g, at('Fay Faraway'), 1))).toEqual(['Fay Faraway', 'Rey Regular']);
+    expect(neighborhood(g, -1, 1).size).toBe(0);
+    expect(neighborhood(g, 999, 2).size).toBe(0);
+  });
+});
+
+// ------------------------------------------------------------------ S4 org enrichment & news (P25-C8)
+describe('org enrichment and news (P25-C8)', () => {
+  const nw = id('northwind');
+  const news = (n: string, published_at: string, extra: Record<string, unknown> = {}) => ({ id: id(`news${n}`), org_entity: nw, title: `Headline ${n}`, url: `https://www.reuters.example/${n}`, via: 'google_news', published_at, ...extra });
+  function build(opts: { enabled?: boolean; lastTouch?: string | null; withOrg?: boolean; rows?: Raw['orgNews'] } = {}) {
+    const raw = emptyRaw();
+    raw.entities = [
+      { id: id('ava'), kind: 'person', title: 'Ava Torres' },
+      { id: nw, kind: 'organization', title: 'Northwind Foods' },
+    ];
+    raw.people = [{ id: id('pava'), entity: id('ava'), display_name: 'Ava Torres', ...(opts.withOrg === false ? {} : { current_org: nw }), ...(opts.lastTouch === null ? {} : { last_touch: opts.lastTouch ?? '2026-11-20' }) }];
+    raw.organizations = [{ id: id('onw'), entity: nw, name: 'Northwind Foods', news_enabled: opts.enabled ?? true }];
+    raw.orgNews = opts.rows ?? [news('1', '2026-11-10T08:00:00Z'), news('2', '2026-11-20T08:00:00Z'), news('3', '2026-11-25T08:00:00Z'), news('4', '2026-12-01T08:00:00Z')];
+    raw.enrichment = [
+      { id: id('e1'), entity: nw, field: 'description', value: 'Regional foods.', source: 'website', status: 'proposed' },
+      { id: id('e2'), entity: nw, field: 'hq_location', value: 'Ohio', source: 'wikipedia', status: 'accepted' },
+      { id: id('e3'), entity: nw, field: 'rss_url', value: 'https://nw.example/feed', source: 'website', status: 'proposed', deleted: true },
+      { id: id('e4'), entity: id('other'), field: 'description', value: 'x', source: 'website', status: 'proposed' },
+    ];
+    return buildModel(raw, '2026-12-08');
+  }
+
+  it('proposedFactsFor returns only live proposed rows for that org', () => {
+    expect(proposedFactsFor(build(), nw).map((x) => x.field)).toEqual(['description']);
+    expect(proposedFactsFor(buildModel(emptyRaw(), '2026-12-08'), nw)).toEqual([]);
+  });
+
+  it('orgNewsFor is newest first, strips www. for the host and gives non-https URLs no host', () => {
+    const m = build({ rows: [news('1', '2026-11-10'), news('2', '2026-11-25'), news('3', '2026-11-30', { url: 'http://plain.example/x' }), news('4', '2026-11-29', { url: 'javascript:alert(1)' }), { ...news('5', '2026-11-01'), org_entity: id('other') }] });
+    const items = orgNewsFor(m, nw);
+    expect(items.map((x) => x.title)).toEqual(['Headline 3', 'Headline 4', 'Headline 2', 'Headline 1']);
+    expect(items.map((x) => x.host)).toEqual(['', '', 'reuters.example', 'reuters.example']);
+  });
+
+  it('orgNewsSinceTouch returns every headline strictly after last_touch', () => {
+    const r = orgNewsSinceTouch(build({ lastTouch: '2026-11-20' }), id('ava'));
+    expect(r.mode).toBe('since_touch');
+    expect(r.items.map((x) => x.title)).toEqual(['Headline 4', 'Headline 3']); // the one published on the touch day is not new
+    expect(r.orgTitle).toBe('Northwind Foods');
+    expect(r.lastTouch).toBe('2026-11-20');
+  });
+
+  it('returns all of them when more than 5 are newer, and the latest 5 when no touch was ever logged', () => {
+    const many = Array.from({ length: 8 }, (_, i) => news(String(i), `2026-11-${String(10 + i).padStart(2, '0')}`));
+    expect(orgNewsSinceTouch(build({ lastTouch: '2026-11-01', rows: many }), id('ava')).items).toHaveLength(8);
+    const unset = orgNewsSinceTouch(build({ lastTouch: null, rows: many }), id('ava'));
+    expect(unset.mode).toBe('latest');
+    expect(unset.items.map((x) => x.title)).toEqual(['Headline 7', 'Headline 6', 'Headline 5', 'Headline 4', 'Headline 3']);
+  });
+
+  it('is caught up, with fallback headlines, when nothing is newer', () => {
+    const r = orgNewsSinceTouch(build({ lastTouch: '2026-12-05' }), id('ava'));
+    expect(r.mode).toBe('caught_up');
+    expect(r.items).toEqual([]);
+    expect(r.latest.map((x) => x.title)).toEqual(['Headline 4', 'Headline 3', 'Headline 2', 'Headline 1']);
+  });
+
+  it('reports disabled (news off) and no_org', () => {
+    expect(orgNewsSinceTouch(build({ enabled: false }), id('ava'))).toMatchObject({ mode: 'disabled', orgTitle: 'Northwind Foods', orgEntityId: nw, items: [] });
+    expect(orgNewsSinceTouch(build({ withOrg: false }), id('ava'))).toMatchObject({ mode: 'no_org', orgEntityId: null });
   });
 });

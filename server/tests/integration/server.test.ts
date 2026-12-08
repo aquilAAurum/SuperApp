@@ -813,6 +813,21 @@ describe('The Aerie server archive (SA-2026-014 §8, ADR-023, AE-05, AE-06, AE-1
     expect((await api(`/api/collections/aerie_items/records/${id}`, { token: owner })).body.title).toBe('Real');
   });
 
+  it('P25-C7: contacts_org_news (migration 1766600000) refuses client writes directly and through ops; org gains enrichment fields', async () => {
+    const cols = await api('/api/collections/contacts_organizations', { token: su });
+    const names = (cols.body.fields as { name: string }[]).map((f) => f.name);
+    for (const f of ['description', 'rss_url', 'enriched_at', 'enrich_requested_at', 'news_enabled']) expect(names, f).toContain(f);
+    const news = await api('/api/collections/contacts_org_news', { token: su });
+    expect(news.status).toBe(200);
+    expect([news.body.createRule, news.body.updateRule, news.body.deleteRule]).toEqual([null, null, null]);
+    expect((await api('/api/collections/contacts_org_news/records', { token: owner, body: { owner: ownerId, version: 1, title: 'Fake' } })).status).toBe(403);
+    for (const op of ['create', 'update', 'delete'] as const) {
+      const r = await post(owner, 'contacts_org_news', 'abcdefghij12345', op, { title: 'Fake headline' }, op === 'create' ? undefined : 1);
+      expect(r.status, op).toBe(403);
+      expect(r.body.code).toBe('SCOPE_DENIED');
+    }
+  });
+
   it('AE-06: reads are owner-only', async () => {
     const made = await api('/api/collections/aerie_items/records', { token: su, body: item({ title: 'Mine' }) });
     expect(made.status).toBe(200);

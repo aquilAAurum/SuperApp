@@ -18,6 +18,8 @@ export const COLLECTIONS = {
   identities: 'contacts_identities',
   contexts: 'contacts_contexts',
   memberships: 'contacts_memberships',
+  enrichment: 'contacts_enrichment',
+  orgNews: 'contacts_org_news',
 } as const;
 export type CollectionKey = keyof typeof COLLECTIONS;
 
@@ -74,6 +76,36 @@ export interface Organization extends Base {
   relationship_tier?: string;
   /** Departments of this organization with their people's entity ids (migration 1765152000). */
   departments?: Department[] | null;
+  /** S4 (migration 1766600000): Mini PC enrichment and the company news switch. */
+  description?: string;
+  rss_url?: string;
+  enriched_at?: string;
+  enrich_requested_at?: string;
+  news_enabled?: boolean;
+}
+/** A fact the Mini PC proposed for an organization (contacts_enrichment); the owner accepts or rejects it. */
+export interface EnrichmentProposal extends Base {
+  entity: string;
+  field: string;
+  value: string;
+  mode?: string;
+  source: string;
+  confidence?: number;
+  observed_at?: string;
+  status: string;
+  deleted?: boolean;
+}
+/** A company headline (contacts_org_news): server-derived, read-only on the phone. All text is untrusted. */
+export interface OrgNewsItem extends Base {
+  org_entity: string;
+  title: string;
+  url: string;
+  source?: string;
+  via?: string;
+  published_at: string;
+  /** Display host (`www.` stripped, ≤ 30 chars); '' when the URL is not a valid https: URL. */
+  host?: string;
+  deleted?: boolean;
 }
 export interface Department {
   name: string;
@@ -180,9 +212,11 @@ export interface Raw {
   identities: Identity[];
   contexts: Context[];
   memberships: Membership[];
+  enrichment: EnrichmentProposal[];
+  orgNews: OrgNewsItem[];
 }
 
-export const emptyRaw = (): Raw => ({ entities: [], people: [], organizations: [], nodes: [], points: [], dates: [], interactions: [], edges: [], mentions: [], imports: [], identities: [], contexts: [], memberships: [] });
+export const emptyRaw = (): Raw => ({ entities: [], people: [], organizations: [], nodes: [], points: [], dates: [], interactions: [], edges: [], mentions: [], imports: [], identities: [], contexts: [], memberships: [], enrichment: [], orgNews: [] });
 
 export type Health = 'overdue' | 'due' | 'soon' | 'ok' | 'none';
 
@@ -215,6 +249,8 @@ export interface Model {
   contexts: Context[];
   /** Person entity id → memberships, primary first. */
   memberships: Map<string, Membership[]>;
+  enrichment: EnrichmentProposal[];
+  orgNews: OrgNewsItem[];
 }
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -282,6 +318,8 @@ export function buildModel(raw: Raw, today: string): Model {
       for (const l of g.values()) l.sort((a, b) => Number(!!b.primary) - Number(!!a.primary));
       return g;
     })(),
+    enrichment: raw.enrichment ?? [],
+    orgNews: raw.orgNews ?? [],
     identities: [...(raw.identities ?? [])].sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0) || a.label.localeCompare(b.label)),
   };
   for (const p of raw.people) {
@@ -517,6 +555,11 @@ export interface GraphNode {
   due?: string;
   /** Profile rows for the side panel (0.7.0): the card's YAML fields with live values. */
   info?: [string, string][];
+  /** Discovery Graph v2 (P25-C6): circle, trusted bridge (Inner / Acolyte), health state and hub silhouette. */
+  circle?: Circle | null;
+  trusted?: boolean;
+  health?: HealthState;
+  hub?: boolean;
 }
 export interface GraphLink {
   s: number;
@@ -528,7 +571,11 @@ export interface GraphData {
   generated: string;
   nodes: GraphNode[];
   links: GraphLink[];
+  /** Catch-all hubs (LinkedIn, Baypath) left out of this graph; 0 when `hideCatchAll` is off. */
+  hiddenHubCount: number;
 }
+/** Kinds drawn as a hub (rounded square): places and groups rather than people. Schools are organizations. */
+export const HUB_KINDS: readonly string[] = ['organization', 'role', 'project', 'event', 'group'];
 
 function primaryPoint(m: Model, entityId: string, channels: string[]): string | undefined {
   const list = (m.points.get(entityId) ?? []).filter((c) => channels.includes(c.channel) && c.is_valid !== false);
@@ -537,13 +584,17 @@ function primaryPoint(m: Model, entityId: string, channels: string[]): string | 
 }
 const mentionKey = (s: string) => fold(s).replace(/\s+/g, ' ').trim();
 
-export function graphData(m: Model, opts: { contactInfo?: boolean } = {}): GraphData {
+export function graphData(m: Model, opts: { contactInfo?: boolean; hideCatchAll?: boolean } = {}): GraphData {
   const contactInfo = opts.contactInfo ?? true;
+  // Catch-all hubs (LinkedIn / Baypath) leave the graph only: people and explicit edges stay in the data and on cards.
+  const hidden = new Set<string>();
+  if (opts.hideCatchAll ?? true) for (const e of m.entities.values()) if (isExcludedHub(e.title)) hidden.add(e.id);
   const degree = new Map<string, Set<string>>();
   const pairs = new Map<string, { a: string; b: string; w: number; r: Set<string> }>();
   for (const list of m.out.values()) {
     for (const e of list) {
       if (e.source === e.target || !m.entities.has(e.source) || !m.entities.has(e.target)) continue;
+      if (hidden.has(e.source) || hidden.has(e.target)) continue;
       const [a, b] = e.source < e.target ? [e.source, e.target] : [e.target, e.source];
       const k = `${a}|${b}`;
       const p = pairs.get(k);
@@ -558,7 +609,7 @@ export function graphData(m: Model, opts: { contactInfo?: boolean } = {}): Graph
       }
     }
   }
-  const ents = [...m.entities.values()].map((e) => ({ e, d: degree.get(e.id)?.size ?? 0 }));
+  const ents = [...m.entities.values()].filter((e) => !hidden.has(e.id)).map((e) => ({ e, d: degree.get(e.id)?.size ?? 0 }));
   ents.sort((x, y) => y.d - x.d || x.e.title.localeCompare(y.e.title));
   const nodes: GraphNode[] = [];
   const index = new Map<string, number>();
@@ -566,7 +617,14 @@ export function graphData(m: Model, opts: { contactInfo?: boolean } = {}): Graph
     const n: GraphNode = { id: e.id, t: e.title, k: e.kind, g: e.is_ghost ? 1 : 0, d };
     if (e.seniority) n.sen = e.seniority;
     if (e.relationship) n.rel = e.relationship;
+    if (HUB_KINDS.includes(e.kind)) n.hub = true;
+    const circle = e.kind === 'person' ? circleOf(e) : null;
+    if (circle) {
+      n.circle = circle;
+      n.trusted = circle === 'inner' || circle === 'acolyte';
+    }
     const r = m.reach.get(e.id);
+    if (r && e.kind === 'person') n.health = healthModel(r, m.today).state;
     if (r) {
       if (r.org) n.org = r.org;
       if (r.person.job_title) n.job = r.person.job_title;
@@ -604,7 +662,7 @@ export function graphData(m: Model, opts: { contactInfo?: boolean } = {}): Graph
   for (const p of pairs.values()) link(index.get(p.a)!, index.get(p.b)!, p.w, [...p.r].sort());
 
   // Unlinked names as lightweight nodes, as in the desktop export (hidden in the viewer until enabled).
-  const byTitle = new Map([...m.entities.values()].map((e) => [mentionKey(e.title), e.id]));
+  const byTitle = new Map([...m.entities.values()].filter((e) => !hidden.has(e.id)).map((e) => [mentionKey(e.title), e.id]));
   const mentionDeg = new Map<number, number>();
   for (const mn of [...m.mentions].sort((a, b) => a.entity.localeCompare(b.entity) || a.text.localeCompare(b.text))) {
     const host = index.get(mn.parent ?? mn.entity) ?? index.get(mn.entity);
@@ -626,7 +684,37 @@ export function graphData(m: Model, opts: { contactInfo?: boolean } = {}): Graph
   }
   for (const l of links) for (const i of [l.s, l.t]) if (nodes[i]!.k === 'mention') mentionDeg.set(i, (mentionDeg.get(i) ?? 0) + 1);
   for (const [i, d] of mentionDeg) nodes[i]!.d = d;
-  return { generated: new Date().toISOString(), nodes, links };
+  return { generated: new Date().toISOString(), nodes, links, hiddenHubCount: hidden.size };
+}
+
+/** Node indexes within `hops` steps of `centerIdx` (1 or 2), the centre included: the focus set for the drawer. */
+export function neighborhood(data: GraphData, centerIdx: number, hops: 1 | 2): Set<number> {
+  const out = new Set<number>();
+  if (centerIdx < 0 || centerIdx >= data.nodes.length) return out;
+  const adj = new Map<number, number[]>();
+  const push = (a: number, b: number) => {
+    const list = adj.get(a);
+    if (list) list.push(b);
+    else adj.set(a, [b]);
+  };
+  for (const l of data.links) {
+    push(l.s, l.t);
+    push(l.t, l.s);
+  }
+  out.add(centerIdx);
+  let frontier = [centerIdx];
+  for (let d = 0; d < hops; d++) {
+    const next: number[] = [];
+    for (const a of frontier) {
+      for (const b of adj.get(a) ?? []) {
+        if (out.has(b)) continue;
+        out.add(b);
+        next.push(b);
+      }
+    }
+    frontier = next;
+  }
+  return out;
 }
 
 // ------------------------------------------------------------------ edits (validated before they reach data.*)
@@ -1690,6 +1778,57 @@ export function formatRecency(lastTouch: string | null, today: string): { text: 
 export function executiveBadge(e: Entity): 'C-Suite' | 'VP' | 'Director' | null {
   const s = seniorityOf(e);
   return s === 'C-Suite' || s === 'VP' || s === 'Director' ? s : null;
+}
+
+// ------------------------------------------------------------------ org enrichment and news (P25-C8)
+/** Proposed (not yet decided) facts for an organization. */
+export function proposedFactsFor(m: Model, orgEntityId: string): EnrichmentProposal[] {
+  return m.enrichment.filter((x) => x.entity === orgEntityId && x.status === 'proposed' && !x.deleted);
+}
+
+/** Display host of an https: URL (`www.` stripped, ≤ 30 chars), or '' when the URL is not https. */
+export function newsHost(url: string): string {
+  try {
+    const u = new URL(url);
+    return u.protocol === 'https:' && !u.username && !u.password ? u.hostname.replace(/^www\./, '').slice(0, 30) : '';
+  } catch {
+    return '';
+  }
+}
+
+/** An organization's headlines, newest first. Only items with an https: URL get a host (and so a tap target). */
+export function orgNewsFor(m: Model, orgEntityId: string): OrgNewsItem[] {
+  return m.orgNews
+    .filter((n) => n.org_entity === orgEntityId && !n.deleted && typeof n.title === 'string' && n.title.trim())
+    .map((n) => ({ ...n, host: newsHost(String(n.url ?? '')) }))
+    .sort((a, b) => (a.published_at < b.published_at ? 1 : a.published_at > b.published_at ? -1 : 0));
+}
+
+export interface NewsSinceTouch {
+  items: OrgNewsItem[];
+  /** Fallback headlines (up to 5) for "Show latest headlines" when nothing is newer than the last touch. */
+  latest: OrgNewsItem[];
+  mode: 'since_touch' | 'latest' | 'caught_up' | 'disabled' | 'no_org';
+  lastTouch: string | null;
+  orgEntityId: string | null;
+  orgTitle: string | null;
+}
+
+/**
+ * "News since last touch" (D03 §D.2): every headline of the person's current org published strictly
+ * after their last touch (date granularity), or the latest 5 when no touch was ever logged.
+ */
+export function orgNewsSinceTouch(m: Model, personEntityId: string): NewsSinceTouch {
+  const lastTouch = m.reach.get(personEntityId)?.lastTouch ?? null;
+  const orgEntityId = m.personByEntity.get(personEntityId)?.current_org || null;
+  if (!orgEntityId) return { items: [], latest: [], mode: 'no_org', lastTouch, orgEntityId: null, orgTitle: null };
+  const orgTitle = m.entities.get(orgEntityId)?.title ?? m.orgByEntity.get(orgEntityId)?.name ?? null;
+  if (!m.orgByEntity.get(orgEntityId)?.news_enabled) return { items: [], latest: [], mode: 'disabled', lastTouch, orgEntityId, orgTitle };
+  const all = orgNewsFor(m, orgEntityId);
+  const latest = all.slice(0, 5);
+  if (!lastTouch) return { items: latest, latest, mode: latest.length ? 'latest' : 'caught_up', lastTouch, orgEntityId, orgTitle };
+  const items = all.filter((n) => String(n.published_at).slice(0, 10) > lastTouch);
+  return { items, latest, mode: items.length ? 'since_touch' : 'caught_up', lastTouch, orgEntityId, orgTitle };
 }
 
 // ------------------------------------------------------------------ catch-all hubs (P25-C3)
