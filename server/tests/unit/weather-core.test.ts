@@ -275,3 +275,48 @@ describe('place (§3.3, WX-11)', () => {
     expect(w.resolvePlace({ ...fresh, source: 'fallback' }, NOW).fallback).toBe(true);
   });
 });
+
+describe('aurora (CA-19, T-108)', () => {
+  const header = ['time_tag', 'kp', 'observed', 'noaa_scale'];
+  const t0 = Date.parse('2026-12-09T00:00:00Z'); // 7 pm EST on 8 Dec
+
+  it('keeps only predicted integer Kp >= 5 slots with a valid time, in order', () => {
+    const slots = w.parseKpForecast([
+      header,
+      ['2026-12-09 03:00:00', '6.33', 'predicted', 'G2'],
+      ['2026-12-09 00:00:00', '5.00', 'predicted', 'G1'],
+      ['2026-12-09 06:00:00', '4.67', 'predicted', 'None'],
+      ['2026-12-08 21:00:00', '7.00', 'observed', 'G3'],
+      ['not a time', '8.00', 'predicted', 'G4'],
+      ['2026-12-09 09:00:00', '99', 'predicted', 'G5'],
+    ]);
+    expect(slots).toEqual([
+      { start: t0, kp: 5 },
+      { start: t0 + 3 * HOUR, kp: 6 },
+    ]);
+  });
+
+  it('rejects malformed feeds and drops any feed text', () => {
+    expect(w.parseKpForecast({ not: 'an array' })).toEqual([]);
+    expect(w.parseKpForecast([['a', 'b']])).toEqual([]);
+    expect(w.parseKpForecast([{ time_tag: '2026-12-09T00:00:00', kp: 6, observed: 'predicted', evil: '<b>x</b>' }])).toEqual([{ start: t0, kp: 6 }]);
+  });
+
+  it('joins contiguous dark slots into one window and skips daylight and past slots', () => {
+    const slots = [
+      { start: t0 - 12 * HOUR, kp: 6 }, // 7 am EST: daylight
+      { start: t0, kp: 5 },
+      { start: t0 + 3 * HOUR, kp: 7 },
+      { start: t0 + 15 * HOUR, kp: 6 }, // 10 am EST next day: daylight
+    ];
+    expect(w.auroraWindows(slots, t0 - HOUR, EST)).toEqual([{ start: t0, end: t0 + 6 * HOUR, kp: 7 }]);
+    expect(w.auroraWindows(slots, t0 + 7 * HOUR, EST)).toEqual([]); // the window already ended
+  });
+
+  it('uses the fixed SWPC host, a 256 KB cap, and marks aurora records apart from NWS alerts', () => {
+    expect(new URL(w.KP_URL as unknown as string).hostname).toBe('services.swpc.noaa.gov');
+    expect(w.KP_MAX_BYTES).toBe(256 * 1024);
+    expect(w.isAurora({ cap_id: 'aurora:2026-12-09T00:00:00.000Z' })).toBe(true);
+    expect(w.isAurora({ cap_id: 'urn:oid:1' })).toBe(false);
+  });
+});

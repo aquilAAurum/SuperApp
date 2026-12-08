@@ -1,7 +1,7 @@
 {
   "id": "contacts",
   "name": "Contacts",
-  "version": "0.7.0",
+  "version": "0.9.0",
   "sdk": ">=1.6 <2.0",
   "entry": "index.html",
   "formFactors": [
@@ -35,7 +35,8 @@
     "contacts_imports",
     "contacts_identities",
     "contacts_contexts",
-    "contacts_memberships"
+    "contacts_memberships",
+    "contacts_org_news"
   ],
   "events": {
     "emits": [],
@@ -43,9 +44,17 @@
   },
   "deepLinks": [
     "/person/:id?add_email",
-    "/new?name&email"
+    "/new?name&email",
+    "/org/:id"
   ],
-  "intents": [],
+  "intents": [
+    {
+      "action": "share.receive",
+      "types": [
+        "text/plain"
+      ]
+    }
+  ],
   "car": null,
   "background": {
     "tasks": []

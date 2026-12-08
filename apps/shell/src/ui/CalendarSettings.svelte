@@ -11,6 +11,7 @@
   import { hexColor, type DeviceCalendar } from '../calendar/device.ts';
   import { DEFAULT_LABELS, EDITABLE, MAX_LABEL, catLabel, duplicateMessage, labelNames, type EditableCategory } from '../today/labels.ts';
   import { showToast } from './store.ts';
+  import EyeToggle from './EyeToggle.svelte';
 
   const { shell }: { shell: Shell } = $props();
   // svelte-ignore state_referenced_locally
@@ -38,19 +39,15 @@
     }
   }
 
-  // --- Show / Hide (D03 §C.6): shown calendars first, then a "Hidden (N)" group; DOM order matches. ---
+  // --- Show / Hide (CA-5, CA-6): one list in a fixed order; hiding collapses the row in place, never re-sorts. ---
   const isHidden = (id: string) => ($settings.map[id] ?? 'you') === 'hidden';
-  const shown = $derived($calendars.filter((c) => !isHidden(c.id)));
-  const hidden = $derived($calendars.filter((c) => isHidden(c.id)));
 
   async function setShown(c: DeviceCalendar, on: boolean) {
     const now = await shell.calendars.setCalendarShown(c.id, on);
-    const text = now === 'hidden' ? `${c.name} hidden.` : `${c.name} shown as ${catLabel(now, $labelNames)}.`;
-    showToast(text);
-    announce = now === 'hidden' ? `${c.name} hidden. Moved to the Hidden group.` : `${c.name} shown. Moved to the shown calendars.`;
-    // The row moves between groups and is re-created: put focus back on the same switch.
+    announce = now === 'hidden' ? `${c.name} hidden` : `${c.name} shown`;
+    // The same button stays in the same place; keep focus on it regardless.
     await tick();
-    document.getElementById(`cal-sw-${c.id}`)?.focus();
+    document.getElementById(`cal-eye-${c.id}`)?.focus();
   }
 
   // --- Names (D03 §C.5) ---
@@ -105,26 +102,16 @@
     {#if $calState === 'on' && $calendars.length}
       <div data-testid="calendar-list">
         {#snippet row(c: DeviceCalendar, isShown: boolean)}
-          <li data-cal={c.id} data-shown={isShown}>
+          <li data-cal={c.id} data-shown={isShown} class:collapsed={!isShown}>
             <div class="head">
               <div class="who">
-                <span class="cname">{c.name}</span>
-                {#if c.account && c.account !== c.name}<span class="acct">{c.account}</span>{/if}
+                <span class="cname" class:dim={!isShown}>{c.name}{#if !isShown} · Hidden{/if}</span>
+                {#if isShown && c.account && c.account !== c.name}<span class="acct">{c.account}</span>{/if}
               </div>
-              <div class="swbox">
-                <input
-                  id={`cal-sw-${c.id}`}
-                  class="sw"
-                  type="checkbox"
-                  role="switch"
-                  checked={isShown}
-                  aria-label={`Show ${c.name} on Today and Week`}
-                  onchange={(e) => setShown(c, (e.currentTarget as HTMLInputElement).checked)}
-                />
-                <span class="state" aria-hidden="true">{isShown ? 'Shown' : 'Hidden'}</span>
-              </div>
+              <EyeToggle id={`cal-eye-${c.id}`} testid={`cal-eye-${c.id}`} name={c.name} hidden={!isShown} onToggle={() => setShown(c, !isShown)} />
             </div>
-            {#if isShown}
+            <div class="more" inert={!isShown}>
+             <div class="moreinner">
               <div class="pick">
                 <label for={`cal-${c.id}`}>Events are</label>
                 <select id={`cal-${c.id}`} value={$settings.map[c.id] ?? 'you'} onchange={(e) => shell.calendars.setChoice(c.id, (e.currentTarget as HTMLSelectElement).value as never)}>
@@ -145,20 +132,13 @@
                   </div>
                 {/each}
               {/if}
-            {/if}
+             </div>
+            </div>
           </li>
         {/snippet}
-        {#if shown.length}
-          <ul class="cals" aria-label="Shown calendars">
-            {#each shown as c (c.id)}{@render row(c, true)}{/each}
-          </ul>
-        {/if}
-        {#if hidden.length}
-          <h3 id="cal-hidden-h" data-testid="cal-hidden-h">Hidden ({hidden.length})</h3>
-          <ul class="cals" aria-labelledby="cal-hidden-h">
-            {#each hidden as c (c.id)}{@render row(c, false)}{/each}
-          </ul>
-        {/if}
+        <ul class="cals" aria-label="Calendars">
+          {#each $calendars as c (c.id)}{@render row(c, !isHidden(c.id))}{/each}
+        </ul>
         <p class="visually-hidden" role="status" aria-live="polite" data-testid="cal-announce">{announce}</p>
       </div>
     {/if}
@@ -199,12 +179,6 @@
     font-weight: var(--weight-semibold);
     color: var(--color-text-muted);
     margin: 0 0 var(--space-3);
-  }
-  h3 {
-    margin: var(--space-4) 0 var(--space-1);
-    font-size: var(--font-size-sm);
-    font-weight: var(--weight-semibold);
-    color: var(--color-text-muted);
   }
   .muted {
     color: var(--color-text-muted);
@@ -270,14 +244,40 @@
   .cals li {
     display: flex;
     flex-direction: column;
-    padding: var(--space-3) 0;
+    min-height: 56px;
+    padding: var(--space-1) 0;
     border-bottom: 1px solid var(--color-border);
+  }
+  .cals li.collapsed {
+    min-height: var(--tap-target);
   }
   .head {
     display: flex;
-    align-items: flex-start;
+    align-items: center;
     justify-content: space-between;
     gap: var(--space-3);
+  }
+  .dim {
+    color: var(--color-text-muted);
+    font-size: var(--font-size-sm);
+    font-weight: var(--weight-regular);
+  }
+  /* CA-6: the secondary content collapses in place (180 ms, 0s under reduced motion); the row keeps its index. */
+  .more {
+    display: grid;
+    grid-template-rows: 1fr;
+    opacity: 1;
+    transition:
+      grid-template-rows var(--motion-duration-slide) var(--motion-ease-slide),
+      opacity var(--motion-duration-slide) var(--motion-ease-slide);
+  }
+  .collapsed .more {
+    grid-template-rows: 0fr;
+    opacity: 0;
+  }
+  .moreinner {
+    min-height: 0;
+    overflow: hidden;
   }
   .who {
     display: flex;
@@ -287,58 +287,6 @@
   .cname {
     font-weight: var(--weight-semibold);
     overflow-wrap: anywhere;
-  }
-  /* The switch: a real checkbox drawn as a 48 × 32 track inside a 48 px hit area. */
-  .swbox {
-    flex: none;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    min-width: var(--tap-target);
-  }
-  .sw {
-    appearance: none;
-    position: relative;
-    width: 48px;
-    height: 32px;
-    min-height: 32px;
-    margin: var(--space-2) 0 0;
-    padding: 0;
-    border: 2px solid var(--color-text-muted);
-    border-radius: var(--radius-pill);
-    background: var(--color-surface);
-    cursor: pointer;
-    transition: background var(--motion-duration) var(--motion-ease);
-  }
-  /* Extend the touch target to 48 px tall without changing the drawn track. */
-  .sw::after {
-    content: '';
-    position: absolute;
-    inset: -8px 0;
-  }
-  .sw::before {
-    content: '';
-    position: absolute;
-    top: 50%;
-    left: 4px;
-    width: 18px;
-    height: 18px;
-    margin-top: -9px;
-    border-radius: 50%;
-    background: var(--color-text-muted);
-    transition: transform var(--motion-duration) var(--motion-ease);
-  }
-  .sw:checked {
-    background: var(--color-accent-fill);
-    border-color: var(--color-accent-fill);
-  }
-  .sw:checked::before {
-    transform: translateX(16px);
-    background: var(--color-accent-text);
-  }
-  .state {
-    font-size: var(--font-size-xs);
-    color: var(--color-text-muted);
   }
   .name {
     display: grid;

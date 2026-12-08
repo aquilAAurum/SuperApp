@@ -6,13 +6,21 @@
 // archive (lib/digest-core.js). Logic: lib/feed-core.js (pure) and lib/aerie-adapter.js (PocketBase).
 // Handlers cannot see top-level functions here, so everything lives in the libraries.
 
-// The owner's first save of The Aerie's settings adds the Milford catalogue (no fetch: the cron does that).
+// The owner's first save of The Aerie's settings adds the Milford catalogue and polls once right away,
+// so the first open already has stories (the cron keeps them fresh). Both steps are non-fatal.
 onRecordAfterCreateSuccess((e) => {
   e.next();
+  const owner = e.record.getString("owner");
+  const lib = require(`${__hooks}/lib/aerie-adapter.js`);
   try {
-    require(`${__hooks}/lib/aerie-adapter.js`).seedStarters(e.app, e.record.getString("owner"));
+    lib.seedStarters(e.app, owner);
   } catch (err) {
     console.log(JSON.stringify({ level: "error", msg: "aerie.seed_failed", error: String(err).slice(0, 200) }));
+  }
+  try {
+    lib.runOwner(e.app, (x) => $security.md5(x), owner, Date.now(), {});
+  } catch (err) {
+    console.log(JSON.stringify({ level: "error", msg: "aerie.first_poll_failed", error: String(err).slice(0, 200) }));
   }
 }, "aerie_settings");
 

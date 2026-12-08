@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { profileRows, yamlText, editableYamlFields, planQuickEdit, planLinkedAdd, linkRelations, linkEdge, bulkCadencePatches, similarPeople, parsePersonRoute, addEmailWrite, nameFromEmail, personNameKey, type QuickEdit, suggestContext, inLens, primaryContext, matchPhoneContact, toE164, exportCsv, exportMarkdown, mdInline, entityWithEmail, newContactWrites, parseNewRoute, addDays, alumniOf, buildModel, cadenceLabel, reachTargets, launchUrl, identityFor, fromReminder, openerApp, departmentOf, withDepartment, sharedBackground, seniorityOf, vaultAttributes, cardView, consolidatedLinks, sharedWork, dueList, emptyRaw, graphData, healthOf, linkGroups, nextScheduled, search, sharedContext, touchWrites, upcomingDates, validatePersonEdit, type Raw } from './model.ts';
+import { scheduledLabel, profileRows, yamlText, editableYamlFields, planQuickEdit, planLinkedAdd, linkRelations, linkEdge, bulkCadencePatches, similarPeople, parsePersonRoute, addEmailWrite, nameFromEmail, personNameKey, type QuickEdit, suggestContext, inLens, primaryContext, matchPhoneContact, toE164, exportCsv, exportMarkdown, mdInline, entityWithEmail, newContactWrites, parseNewRoute, addDays, alumniOf, buildModel, cadenceLabel, reachTargets, launchUrl, identityFor, fromReminder, openerApp, departmentOf, withDepartment, sharedBackground, seniorityOf, vaultAttributes, cardView, consolidatedLinks, sharedWork, dueList, emptyRaw, graphData, healthOf, linkGroups, nextScheduled, search, sharedContext, touchWrites, upcomingDates, validatePersonEdit, proposedFactsFor, orgNewsFor, orgNewsSinceTouch, planOrgMentionAssociation, normalizeInterest, interestsRoster, interestConnections, enrichmentAchievements, nextTrailSuggestion, parseLinkedInShare, matchLinkedInShare, type Raw } from './model.ts';
 
 // Fictional people and organisations only (Supra---Contacts AGENTS.md rule 5).
 const id = (s: string) => s.padEnd(15, '0').slice(0, 15);
@@ -924,5 +924,317 @@ describe('P25-C5 wikilinks and note safety', () => {
     expect(plan.addEdges).toEqual([]);
     expect(plan.removeEdgeIds).toEqual([]);
     expect(planWikilinkSync(m, E.ava, '').removeEdgeIds).toEqual([id('g6')]);
+  });
+});
+
+describe('scheduledLabel (CA-14c)', () => {
+  it('reads a future next_touch as Scheduled · Day and never touches last_touch', () => {
+    expect(scheduledLabel({ next_touch: '2026-12-09' }, '2026-12-08')).toBe('Scheduled · Wed');
+    expect(scheduledLabel({ next_touch: '2026-12-08' }, '2026-12-08')).toBeNull();
+    expect(scheduledLabel({}, '2026-12-08')).toBeNull();
+  });
+  it('prefers an upcoming meeting and words it with the 12-hour time', () => {
+    expect(scheduledLabel({ next_touch: '' }, '2026-12-08', new Date(2026, 11, 10, 14, 30).getTime())).toBe('Scheduled · Thu 2:30 PM');
+    expect(scheduledLabel({}, '2026-12-08', new Date(2026, 11, 7, 9, 0).getTime())).toBeNull();
+  });
+});
+
+// ------------------------------------------------------------------ P2-5 S3: Discovery Graph v2 (P25-C6)
+import { neighborhood } from './model.ts';
+
+function graphFixture(): Raw {
+  const raw = emptyRaw();
+  const ids = { inner: id('gin'), aco: id('gaco'), reg: id('greg'), far: id('gfar'), nw: id('gnw'), li: id('gli'), bp: id('gbp'), proj: id('gproj') };
+  raw.entities = [
+    { id: ids.inner, kind: 'person', title: 'Ines Inner', relationship: 'Inner' },
+    { id: ids.aco, kind: 'person', title: 'Aco Lyte', relationship: 'Acolyte' },
+    { id: ids.reg, kind: 'person', title: 'Rey Regular', relationship: 'warm' },
+    { id: ids.far, kind: 'person', title: 'Fay Faraway' },
+    { id: ids.nw, kind: 'organization', title: 'Northwind Foods' },
+    { id: ids.li, kind: 'organization', title: 'LinkedIn Network' },
+    { id: ids.bp, kind: 'organization', title: 'Baypath Humane Society' },
+    { id: ids.proj, kind: 'project', title: 'Project Lark' },
+  ];
+  raw.people = ['inner', 'aco', 'reg', 'far'].map((k) => ({ id: id(`p-${k}`), entity: ids[k as 'inner'], display_name: k, last_touch: '2026-11-20' }));
+  const e = (n: number, source: string, target: string, relation: string) => ({ id: id(`ge${n}`), source, target, relation, origin: 'frontmatter' });
+  raw.edges = [
+    e(1, ids.inner, ids.nw, 'works_at'),
+    e(2, ids.aco, ids.nw, 'works_at'),
+    e(3, ids.reg, ids.proj, 'involved_in'),
+    e(4, ids.inner, ids.reg, 'knows'),
+    e(5, ids.far, ids.reg, 'knows'),
+    e(6, ids.inner, ids.li, 'member_of'),
+    e(7, ids.reg, ids.li, 'member_of'),
+    e(8, ids.aco, ids.bp, 'member_of'),
+  ];
+  return raw;
+}
+
+describe('P25-C6 Discovery Graph v2 data', () => {
+  const m = buildModel(graphFixture(), T);
+  const titles = (g: ReturnType<typeof graphData>) => g.nodes.map((n) => n.t);
+
+  it('hides the LinkedIn and Baypath catch-all hubs by default and counts them', () => {
+    const g = graphData(m);
+    expect(titles(g)).not.toContain('LinkedIn Network');
+    expect(titles(g)).not.toContain('Baypath Humane Society');
+    expect(g.hiddenHubCount).toBe(2);
+    // people and real hubs stay; no link points at a dropped node
+    for (const t of ['Ines Inner', 'Aco Lyte', 'Rey Regular', 'Fay Faraway', 'Northwind Foods', 'Project Lark']) expect(titles(g)).toContain(t);
+    expect(g.links.every((l) => l.s < g.nodes.length && l.t < g.nodes.length)).toBe(true);
+    expect(g.links.length).toBe(5); // 8 edges minus the 3 incident to the hidden hubs
+    // the explicit edges are untouched in the model
+    expect(m.out.get(id('gin'))!.length).toBe(3);
+  });
+
+  it('keeps the hubs and reports 0 hidden when the toggle is off', () => {
+    const g = graphData(m, { hideCatchAll: false });
+    expect(titles(g)).toEqual(expect.arrayContaining(['LinkedIn Network', 'Baypath Humane Society']));
+    expect(g.hiddenHubCount).toBe(0);
+    expect(g.links.length).toBe(8);
+  });
+
+  it('spotlights Inner and Acolyte as trusted bridges and flags hubs', () => {
+    const g = graphData(m);
+    const n = (t: string) => g.nodes.find((x) => x.t === t)!;
+    expect(n('Ines Inner')).toMatchObject({ circle: 'inner', trusted: true });
+    expect(n('Aco Lyte')).toMatchObject({ circle: 'acolyte', trusted: true });
+    expect(n('Rey Regular')).toMatchObject({ circle: 'warm' });
+    expect(n('Rey Regular').trusted).toBe(false);
+    expect(n('Fay Faraway').circle).toBeUndefined();
+    expect(g.nodes.filter((x) => x.trusted).map((x) => x.t).sort()).toEqual(['Aco Lyte', 'Ines Inner']);
+    expect(n('Northwind Foods').hub).toBe(true);
+    expect(n('Project Lark').hub).toBe(true);
+    expect(n('Ines Inner').hub).toBeUndefined();
+    expect(n('Ines Inner').health).toBe('cooling'); // 18 of 21 days
+    expect(n('Northwind Foods').health).toBeUndefined();
+  });
+
+  it('neighborhood returns the 1-hop and 2-hop focus sets, centre included', () => {
+    const g = graphData(m);
+    const at = (t: string) => g.nodes.findIndex((x) => x.t === t);
+    const names = (s: Set<number>) => [...s].map((i) => g.nodes[i]!.t).sort();
+    expect(names(neighborhood(g, at('Ines Inner'), 1))).toEqual(['Ines Inner', 'Northwind Foods', 'Rey Regular']);
+    expect(names(neighborhood(g, at('Ines Inner'), 2))).toEqual(['Aco Lyte', 'Fay Faraway', 'Ines Inner', 'Northwind Foods', 'Project Lark', 'Rey Regular']);
+    expect(names(neighborhood(g, at('Fay Faraway'), 1))).toEqual(['Fay Faraway', 'Rey Regular']);
+    expect(neighborhood(g, -1, 1).size).toBe(0);
+    expect(neighborhood(g, 999, 2).size).toBe(0);
+  });
+});
+
+// ------------------------------------------------------------------ S4 org enrichment & news (P25-C8)
+describe('org enrichment and news (P25-C8)', () => {
+  const nw = id('northwind');
+  const news = (n: string, published_at: string, extra: Record<string, unknown> = {}) => ({ id: id(`news${n}`), org_entity: nw, title: `Headline ${n}`, url: `https://www.reuters.example/${n}`, via: 'google_news', published_at, ...extra });
+  function build(opts: { enabled?: boolean; lastTouch?: string | null; withOrg?: boolean; rows?: Raw['orgNews'] } = {}) {
+    const raw = emptyRaw();
+    raw.entities = [
+      { id: id('ava'), kind: 'person', title: 'Ava Torres' },
+      { id: nw, kind: 'organization', title: 'Northwind Foods' },
+    ];
+    raw.people = [{ id: id('pava'), entity: id('ava'), display_name: 'Ava Torres', ...(opts.withOrg === false ? {} : { current_org: nw }), ...(opts.lastTouch === null ? {} : { last_touch: opts.lastTouch ?? '2026-11-20' }) }];
+    raw.organizations = [{ id: id('onw'), entity: nw, name: 'Northwind Foods', news_enabled: opts.enabled ?? true }];
+    raw.orgNews = opts.rows ?? [news('1', '2026-11-10T08:00:00Z'), news('2', '2026-11-20T08:00:00Z'), news('3', '2026-11-25T08:00:00Z'), news('4', '2026-12-01T08:00:00Z')];
+    raw.enrichment = [
+      { id: id('e1'), entity: nw, field: 'description', value: 'Regional foods.', source: 'website', status: 'proposed' },
+      { id: id('e2'), entity: nw, field: 'hq_location', value: 'Ohio', source: 'wikipedia', status: 'accepted' },
+      { id: id('e3'), entity: nw, field: 'rss_url', value: 'https://nw.example/feed', source: 'website', status: 'proposed', deleted: true },
+      { id: id('e4'), entity: id('other'), field: 'description', value: 'x', source: 'website', status: 'proposed' },
+    ];
+    return buildModel(raw, '2026-12-08');
+  }
+
+  it('proposedFactsFor returns only live proposed rows for that org', () => {
+    expect(proposedFactsFor(build(), nw).map((x) => x.field)).toEqual(['description']);
+    expect(proposedFactsFor(buildModel(emptyRaw(), '2026-12-08'), nw)).toEqual([]);
+  });
+
+  it('orgNewsFor is newest first, strips www. for the host and gives non-https URLs no host', () => {
+    const m = build({ rows: [news('1', '2026-11-10'), news('2', '2026-11-25'), news('3', '2026-11-30', { url: 'http://plain.example/x' }), news('4', '2026-11-29', { url: 'javascript:alert(1)' }), { ...news('5', '2026-11-01'), org_entity: id('other') }] });
+    const items = orgNewsFor(m, nw);
+    expect(items.map((x) => x.title)).toEqual(['Headline 3', 'Headline 4', 'Headline 2', 'Headline 1']);
+    expect(items.map((x) => x.host)).toEqual(['', '', 'reuters.example', 'reuters.example']);
+  });
+
+  it('orgNewsSinceTouch returns every headline strictly after last_touch', () => {
+    const r = orgNewsSinceTouch(build({ lastTouch: '2026-11-20' }), id('ava'));
+    expect(r.mode).toBe('since_touch');
+    expect(r.items.map((x) => x.title)).toEqual(['Headline 4', 'Headline 3']); // the one published on the touch day is not new
+    expect(r.orgTitle).toBe('Northwind Foods');
+    expect(r.lastTouch).toBe('2026-11-20');
+  });
+
+  it('returns all of them when more than 5 are newer, and the latest 5 when no touch was ever logged', () => {
+    const many = Array.from({ length: 8 }, (_, i) => news(String(i), `2026-11-${String(10 + i).padStart(2, '0')}`));
+    expect(orgNewsSinceTouch(build({ lastTouch: '2026-11-01', rows: many }), id('ava')).items).toHaveLength(8);
+    const unset = orgNewsSinceTouch(build({ lastTouch: null, rows: many }), id('ava'));
+    expect(unset.mode).toBe('latest');
+    expect(unset.items.map((x) => x.title)).toEqual(['Headline 7', 'Headline 6', 'Headline 5', 'Headline 4', 'Headline 3']);
+  });
+
+  it('is caught up, with fallback headlines, when nothing is newer', () => {
+    const r = orgNewsSinceTouch(build({ lastTouch: '2026-12-05' }), id('ava'));
+    expect(r.mode).toBe('caught_up');
+    expect(r.items).toEqual([]);
+    expect(r.latest.map((x) => x.title)).toEqual(['Headline 4', 'Headline 3', 'Headline 2', 'Headline 1']);
+  });
+
+  it('reports disabled (news off) and no_org', () => {
+    expect(orgNewsSinceTouch(build({ enabled: false }), id('ava'))).toMatchObject({ mode: 'disabled', orgTitle: 'Northwind Foods', orgEntityId: nw, items: [] });
+    expect(orgNewsSinceTouch(build({ withOrg: false }), id('ava'))).toMatchObject({ mode: 'no_org', orgEntityId: null });
+  });
+});
+
+describe('Contacts v2.1 (P2-5c)', () => {
+  const edit = (f: (raw: Raw) => void) => {
+    const raw = fixture();
+    f(raw);
+    return buildModel(raw, TODAY);
+  };
+  const person = (raw: Raw, entity: string) => raw.people.find((p) => p.entity === entity)!;
+
+  describe('C21-1 mentioned-by-org promotion', () => {
+    it('shows an org that mentions a person (edge) under their Organizations and on the org roster', () => {
+      const m = edit((raw) => raw.edges.push({ id: id('g-ment'), source: E.nw, target: E.dee, relation: 'mentions', origin: 'body' }));
+      expect(cardView(m, E.dee).sections.find((s) => s.key === 'orgs')?.items.map((i) => i.entity.id)).toEqual([E.nw]);
+      expect(cardView(m, E.nw).sections.find((s) => s.key === 'people')?.items.map((i) => i.entity.id)).toContain(E.dee);
+    });
+    it('resolves contacts_mentions by name; an ambiguous name resolves to nobody', () => {
+      const m = edit((raw) => raw.mentions.push({ id: id('m-dee'), entity: E.nw, text: 'dee marsh' }));
+      expect(consolidatedLinks(m, E.dee).map((r) => r.entity.id)).toEqual([E.nw]);
+      const amb = edit((raw) => {
+        raw.entities.push({ id: id('dee2'), kind: 'person', title: 'Dee Marsh' });
+        raw.mentions.push({ id: id('m-dee'), entity: E.nw, text: 'Dee Marsh' });
+      });
+      expect(consolidatedLinks(amb, E.dee)).toEqual([]);
+    });
+    it('plans current_org only when the person has none, never overwriting', () => {
+      const m = buildModel(fixture(), TODAY);
+      expect(planOrgMentionAssociation(m, E.nw, E.dee)).toMatchObject({ ok: true, patch: { current_org: E.nw }, undo: { current_org: null } });
+      expect(planOrgMentionAssociation(m, E.nw, E.ava)).toEqual({ ok: false, reason: 'already-current' });
+      const other = edit((raw) => (person(raw, E.dee).current_org = E.uni));
+      expect(planOrgMentionAssociation(other, E.nw, E.dee)).toEqual({ ok: false, reason: 'has-other-org' });
+      expect(planOrgMentionAssociation(m, E.mars, E.dee)).toEqual({ ok: false, reason: 'not-organization' });
+      expect(planOrgMentionAssociation(m, E.nw, E.mars)).toEqual({ ok: false, reason: 'not-person' });
+    });
+  });
+
+  describe('C21-2 prior organizations', () => {
+    it('surfaces former colleagues through prior_orgs in sharedBackground', () => {
+      const m = edit((raw) => {
+        person(raw, E.dee).prior_orgs = [E.nw];
+      });
+      const row = sharedBackground(m, E.dee).find((r) => r.entity.id === E.ava);
+      expect(row).toMatchObject({ tier: 2, reasons: ['Northwind Foods'] });
+      expect(sharedBackground(m, E.ava).find((r) => r.entity.id === E.dee)).toBeTruthy();
+      expect(consolidatedLinks(m, E.dee)[0]!.labels).toEqual(['former']);
+    });
+    it('still excludes the LinkedIn and Baypath hubs', () => {
+      const m = edit((raw) => {
+        raw.entities.push({ id: id('li'), kind: 'organization', title: 'LinkedIn' });
+        person(raw, E.dee).prior_orgs = [id('li')];
+        person(raw, E.ben).prior_orgs = [id('li')];
+      });
+      expect(sharedBackground(m, E.dee)).toEqual([]);
+    });
+  });
+
+  describe('C21-4 interests', () => {
+    const withInterests = (raw: Raw) => {
+      person(raw, E.ben).interests = ['Trail  Running', '#Chess'];
+      person(raw, E.dee).interests = ['trail running'];
+      person(raw, E.cy).interests = ['chess', 'trail running'];
+    };
+    it('normalizes tags', () => {
+      expect(normalizeInterest('  #Trail   Running ')).toBe('trail running');
+      expect(normalizeInterest('x'.repeat(80))).toHaveLength(40);
+    });
+    it('rosters by count desc then A–Z', () => {
+      const r = interestsRoster(edit(withInterests));
+      expect(r.map((x) => [x.interest, x.people.map((p) => p.title)])).toEqual([
+        ['trail running', ['Ben Okafor', 'Cy Lund', 'Dee Marsh']],
+        ['chess', ['Ben Okafor', 'Cy Lund']],
+      ]);
+    });
+    it('pairs only people with no direct link, deterministically', () => {
+      const m = edit((raw) => {
+        withInterests(raw);
+        raw.edges.push({ id: id('g-bc'), source: E.ben, target: E.cy, relation: 'knows' });
+      });
+      const pairs = interestConnections(m, 'Trail Running').map((x) => [x.a.title, x.b.title]);
+      expect(pairs).toEqual([['Ben Okafor', 'Dee Marsh'], ['Cy Lund', 'Dee Marsh']]);
+      expect(interestConnections(m, 'chess')).toEqual([]);
+      expect(interestConnections(m, 'trail running', 1)).toHaveLength(1);
+    });
+    it('NEVER feeds sharedBackground: two people sharing only an interest produce zero rows', () => {
+      const m = edit((raw) => {
+        person(raw, E.ben).interests = ['trail running'];
+        person(raw, E.dee).interests = ['trail running'];
+      });
+      expect(interestConnections(m, 'trail running')).toHaveLength(1);
+      expect(sharedBackground(m, E.dee)).toEqual([]);
+      expect(sharedBackground(m, E.ben).map((r) => r.entity.id)).not.toContain(E.dee);
+    });
+  });
+
+  describe('C21-6 enrichment achievements', () => {
+    it('computes milestone progress from the graph', () => {
+      const m = edit((raw) => {
+        person(raw, E.ben).interests = ['chess'];
+        person(raw, E.dee).prior_orgs = [E.nw];
+      });
+      const a = Object.fromEntries(enrichmentAchievements(m).map((x) => [x.key, x]));
+      expect(Object.keys(a)).toEqual(['context-builder', 'connector', 'career-mapper', 'interest-scout', 'bridge-finder']);
+      expect(a['interest-scout']).toMatchObject({ count: 1, target: 5, done: false });
+      expect(a['career-mapper']).toMatchObject({ count: 1, done: false });
+      expect(a['bridge-finder']!.count).toBe(0);
+    });
+    it('suggests one calm next hop', () => {
+      const m = buildModel(fixture(), TODAY);
+      expect(nextTrailSuggestion(m, E.ava)).toBe('Next on the trail: add 1 interest');
+      expect(nextTrailSuggestion(m, E.dee)).toBe('Next on the trail: add 1 interest');
+      expect(nextTrailSuggestion(m, 'nope')).toBeNull();
+      const withTag = edit((raw) => {
+        person(raw, E.dee).interests = ['chess'];
+      });
+      expect(nextTrailSuggestion(withTag, E.dee)).toBe('Next on the trail: add a current organization');
+    });
+  });
+
+  describe('C21-7 / T-95b LinkedIn share parser', () => {
+    it('accepts a profile link, strips tracking params and infers a clean name from the share text', () => {
+      const r = parseLinkedInShare('Check out Jane Doe’s profile https://www.linkedin.com/in/jane-doe-4a1b2c3?utm_source=share&utm_medium=android#frag');
+      expect(r).toEqual({ ok: true, url: 'https://www.linkedin.com/in/jane-doe-4a1b2c3', kind: 'person', slug: 'jane-doe-4a1b2c3', inferredName: 'Jane Doe' });
+    });
+    it('falls back to the slug for the name, drops a trailing id, accepts country subdomains and companies', () => {
+      expect(parseLinkedInShare('https://uk.linkedin.com/in/ana-maria-lopez-9b8a7c6d/')).toMatchObject({ ok: true, url: 'https://www.linkedin.com/in/ana-maria-lopez-9b8a7c6d', inferredName: 'Ana Maria Lopez' });
+      expect(parseLinkedInShare('https://linkedin.com/company/northwind-foods?trk=x')).toMatchObject({ ok: true, kind: 'organization', slug: 'northwind-foods', inferredName: 'Northwind Foods' });
+    });
+    it('rejects hostile or malformed input', () => {
+      const bad = [
+        '',
+        'no link here',
+        'javascript:alert(1)',
+        'http://www.linkedin.com/in/jane',
+        'https://evil.example/in/jane',
+        'https://linkedin.com.evil.example/in/jane',
+        'https://evil-linkedin.com/in/jane',
+        'https://user:pw@www.linkedin.com/in/jane',
+        'https://www.linkedin.com@evil.example/in/jane',
+        'https://www.linkedin.com:8443/in/jane',
+        'https://www.linkedin.com/feed/update/123',
+        'https://www.linkedin.com/in/',
+        'https://www.linkedin.com/in/jane/overlay/photo',
+      ];
+      for (const t of bad) expect(parseLinkedInShare(t), t).toMatchObject({ ok: false });
+    });
+    it('matches an existing contact by LinkedIn URL, then by unique normalized name', () => {
+      const m = edit((raw) => raw.points.push({ id: id('cp-li'), entity: E.ben, channel: 'linkedin', value: 'https://www.linkedin.com/in/ben-okafor-123?trk=1', value_norm: 'https://www.linkedin.com/in/ben-okafor-123', is_valid: true }));
+      expect(matchLinkedInShare(m, parseLinkedInShare('https://www.linkedin.com/in/ben-okafor-123?utm=a'))).toEqual({ entityId: E.ben, by: 'url' });
+      expect(matchLinkedInShare(m, parseLinkedInShare('https://www.linkedin.com/in/ava-torres-77'))).toEqual({ entityId: E.ava, by: 'name' });
+      expect(matchLinkedInShare(m, parseLinkedInShare('https://www.linkedin.com/company/northwind-foods'))).toEqual({ entityId: E.nw, by: 'name' });
+      expect(matchLinkedInShare(m, parseLinkedInShare('https://www.linkedin.com/in/zed-nobody'))).toBeNull();
+      expect(matchLinkedInShare(m, { ok: false, reason: 'x' })).toBeNull();
+    });
   });
 });

@@ -46,7 +46,7 @@ routerAdd(
       rec.set("occurred_on", t.day);
       rec.set("kind", t.kind);
       rec.set("summary", t.note);
-      rec.set("source", "supra-today");
+      rec.set("source", t.source);
       rec.set("deleted", false);
       tx.save(rec);
       const patch = lib.personPatch({ last_touch: person.getString("last_touch"), next_touch: person.getString("next_touch") }, t.day);

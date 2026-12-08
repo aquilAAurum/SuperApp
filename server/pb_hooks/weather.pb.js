@@ -4,7 +4,8 @@
 // slots; pushes go through ntfy (ADR-015). Logic: lib/weather-core.js. Handlers cannot see top-level
 // functions here, so everything lives in the library.
 
-// Every 15 min (Nick, 2026-12-02): forecast, observation, alerts, glance, slots, outlook changes.
+// Every 15 min (Nick, 2026-12-02): forecast, observation, alerts, glance, slots, outlook changes, and
+// (CA-19, T-108) the NOAA SWPC Kp forecast: fixed host, 10 s, <= 256 KB, no key, no owner data, cached 30 min.
 cronAdd("weather_refresh", "*/15 * * * *", () => {
   const lib = require(`${__hooks}/lib/weather-core.js`);
   for (const owner of lib.owners($app)) {

@@ -85,6 +85,11 @@ import {
   findOrphanedOrgs,
   planMerge,
   defaultSurvivor,
+  proposedFactsFor,
+  orgNewsFor,
+  orgNewsSinceTouch,
+  type OrgNewsItem,
+  type EnrichmentProposal,
   type Circle,
   type HealthModel,
   type MergeOverrides,
@@ -96,6 +101,14 @@ import {
   type Raw,
   type CardSection,
   type ReachOut,
+  interestsRoster,
+  interestConnections,
+  normalizeInterest,
+  enrichmentAchievements,
+  nextTrailSuggestion,
+  parseLinkedInShare,
+  matchLinkedInShare,
+  planOrgMentionAssociation,
 } from './model.ts';
 import viewerCss from './viewer/graph-viewer.css?raw';
 import './viewer/graph-viewer.js';
@@ -122,14 +135,35 @@ const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as 
 
 // ------------------------------------------------------------------ state
 type CardMode = 'edit' | 'log' | 'departments' | 'contexts' | 'phone';
-type View = { name: 'today' } | { name: 'people' } | { name: 'settings' } | { name: 'new'; prefill: NewContactPrefill } | { name: 'card'; id: string; mode?: CardMode } | { name: 'link'; from: string | null; back: 'graph' | 'app' };
+type SharedProfile = Extract<ReturnType<typeof parseLinkedInShare>, { ok: true }>;
+type View = { name: 'today' } | { name: 'people' } | { name: 'settings' } | { name: 'share'; parsed: SharedProfile; match: string | null } | { name: 'new'; prefill: NewContactPrefill } | { name: 'card'; id: string; mode?: CardMode } | { name: 'link'; from: string | null; back: 'graph' | 'app' };
 /** Touch kind to preselect in the log form (set after launching a call, message or email). */
 let logKind: string | null = null;
 let model: Model | null = null;
 let view: View = { name: 'today' };
 const history: View[] = [];
 let query = '';
-let kindFilter: 'person' | 'organization' | 'other' | 'all' = 'person';
+type Segment = 'person' | 'organization' | 'projects' | 'interests' | 'other';
+let kindFilter: Segment = 'person';
+/** C21-6: "Enrichment milestones" (opt-in, on by default). In memory, with best-effort storage (a sandboxed srcdoc frame may refuse it). */
+const MILESTONES_KEY = 'contacts.milestones';
+let milestonesOn = ((): boolean => {
+  try {
+    return localStorage.getItem(MILESTONES_KEY) !== 'false';
+  } catch {
+    return true;
+  }
+})();
+function setMilestones(on: boolean): void {
+  milestonesOn = on;
+  try {
+    localStorage.setItem(MILESTONES_KEY, String(on));
+  } catch {
+    /* in-memory only */
+  }
+}
+/** The "Follow the trail" hop shown once after a link, prior organization or interest was added. */
+let trailFor: string | null = null;
 /** People › Select (0.7.0): entity ids picked for a bulk cadence change; null when not selecting. */
 let selecting: Set<string> | null = null;
 let cadenceFilter = 'any';
@@ -169,12 +203,17 @@ function say(text: string): void {
 
 function go(next: View, push = true): void {
   if (push && !(view.name === next.name && view.name !== 'card')) history.push(view);
+  if (!(next.name === 'card' && view.name === 'card' && next.id === view.id)) graphReturn = null;
+  if (!(next.name === 'card' && next.id === trailFor)) trailFor = null;
   view = next;
   render(true);
 }
 function back(): void {
+  const ret = view.name === 'card' ? graphReturn : null;
+  graphReturn = null;
   view = history.pop() ?? { name: 'today' };
   render(true);
+  if (ret && model) openGraph(ret); // "Open card" from the graph: Back returns to the same selection
 }
 
 /*
@@ -254,6 +293,8 @@ const GLYPH: Record<string, () => SVGSVGElement> = {
   dormant: () => glyph([['path', { d: 'M11 2.5a6 6 0 1 0 2.5 8A5 5 0 0 1 11 2.5z' }]]),
   executive: () => glyph([['path', { d: 'M3 11.5 8 5l5 6.5z', ...SOLID }]]),
   check: () => glyph([['path', { d: 'M3 8.5 6.5 12 13 4.5', 'stroke-width': '2' }]]),
+  sparkle: () => glyph([['path', { d: 'M8 1.5 9.8 6.2 14.5 8 9.8 9.8 8 14.5 6.2 9.8 1.5 8 6.2 6.2z', ...SOLID }]]),
+  external: () => glyph([['path', { d: 'M9 2.5h4.5V7M13.5 2.5 7.5 8.5M12 9.5v3.5H3V4h3.5' }]]),
 };
 const CIRCLE_NAME: Record<Circle, string> = {
   inner: 'Circle: Inner, close contact',
@@ -374,6 +415,7 @@ function renderToday(m: Model): Node[] {
         }),
       ),
     );
+  out.push(...milestonesCard(m));
   return out;
 }
 
@@ -430,13 +472,452 @@ async function bulkCadence(m: Model, ids: string[], days: number, btn: HTMLButto
   return !failed;
 }
 
+// ------------------------------------------------------------------ Rolodex A–Z rail (C21-5)
+let railCleanup: (() => void) | null = null;
+function releaseRail(): void {
+  railCleanup?.();
+  railCleanup = null;
+}
+
+/**
+ * Sticky right-edge index rail. Tap or slide a finger down it: the page follows at once (instant, so
+ * `prefers-reduced-motion` needs no special case) and a preview pill names the letter. Lifting the
+ * finger leaves the list where it is. Plain scrolling moves the highlighted letter (IntersectionObserver).
+ * Each letter is also a real button, so the keyboard works without the pointer code.
+ */
+function mountRail(rail: HTMLElement, order: string[]): void {
+  releaseRail();
+  const headingOf = (l: string) => document.getElementById(`letter-${l}`);
+  const pill = h('div', { class: 'c-rail-pill', 'aria-hidden': 'true', hidden: true, 'data-testid': 'rail-pill' });
+  let current = '';
+  const paint = (l: string) => {
+    if (l === current) return;
+    current = l;
+    for (const b of buttons) b.setAttribute('aria-current', String(b.dataset.letter === l));
+  };
+  const jump = (l: string, focus: boolean) => {
+    const t = headingOf(l);
+    if (!t) return;
+    t.scrollIntoView({ block: 'start' });
+    paint(l);
+    if (focus) t.focus({ preventScroll: true });
+  };
+  const buttons = order.map((l) =>
+    h('button', { type: 'button', class: 'c-rail-btn', 'data-letter': l, 'aria-label': `Jump to ${l === '#' ? 'other' : l}`, 'aria-current': 'false', onclick: (ev: Event) => { if ((ev as MouseEvent).detail === 0) jump(l, true); } }, l),
+  );
+  rail.replaceChildren(...buttons, pill);
+
+  const letterAt = (y: number): string => {
+    const r = rail.getBoundingClientRect();
+    const i = Math.floor(((y - r.top) / Math.max(1, r.height)) * order.length);
+    return order[Math.min(order.length - 1, Math.max(0, i))]!;
+  };
+  let scrubbing = false;
+  let shown = '';
+  const scrub = (y: number) => {
+    const l = letterAt(y);
+    if (l === shown) return;
+    shown = l;
+    pill.textContent = l === '#' ? '#' : l;
+    pill.hidden = false;
+    jump(l, false);
+  };
+  const end = (ev: PointerEvent) => {
+    if (!scrubbing) return;
+    scrubbing = false;
+    pill.hidden = true;
+    try {
+      rail.releasePointerCapture(ev.pointerId);
+    } catch {
+      /* capture already gone */
+    }
+    if (shown) headingOf(shown)?.focus({ preventScroll: true }); // lift = stay put: no scroll, just keyboard position
+    shown = '';
+  };
+  rail.onpointerdown = (ev: PointerEvent) => {
+    if (ev.pointerType === 'mouse' && ev.button !== 0) return;
+    ev.preventDefault();
+    scrubbing = true;
+    shown = '';
+    try {
+      rail.setPointerCapture(ev.pointerId);
+    } catch {
+      /* synthetic pointers cannot be captured */
+    }
+    scrub(ev.clientY);
+  };
+  rail.onpointermove = (ev: PointerEvent) => {
+    if (scrubbing) scrub(ev.clientY);
+  };
+  rail.onpointerup = end;
+  rail.onpointercancel = end;
+
+  let io: IntersectionObserver | null = null;
+  const sync = () => {
+    if (scrubbing) return;
+    let cur = order[0]!;
+    for (const l of order) {
+      const t = headingOf(l);
+      if (t && t.getBoundingClientRect().top <= 150) cur = l;
+      else break;
+    }
+    paint(cur);
+  };
+  const raf = requestAnimationFrame(() => {
+    if (!rail.isConnected || typeof IntersectionObserver === 'undefined') return;
+    io = new IntersectionObserver(sync, { rootMargin: '-140px 0px 0px 0px', threshold: [0, 1] });
+    for (const l of order) {
+      const t = headingOf(l);
+      if (t) io.observe(t);
+    }
+    sync();
+  });
+  railCleanup = () => {
+    cancelAnimationFrame(raf);
+    io?.disconnect();
+  };
+}
+
+// ------------------------------------------------------------------ Interests section (C21-4)
+/** Roster of each interest plus "Interesting / Potential Connections". */
+function interestsView(m: Model, q: string): Node[] {
+  const needle = normalizeInterest(q);
+  const roster = interestsRoster(m).filter((r) => !needle || r.interest.includes(needle));
+  const out: Node[] = [h('h3', { text: 'Roster' })];
+  if (!roster.length) {
+    out.push(h('p', { class: 'c-empty', 'data-testid': 'interests-empty', text: needle ? `No interest matches “${q.trim()}”.` : 'No interests yet. Add some on a person’s card.' }));
+    return out;
+  }
+  out.push(
+    h('ul', { class: 'c-list', 'data-testid': 'interest-roster' },
+      ...roster.map((r) =>
+        h('li', null,
+          h('details', { class: 'c-more', 'data-interest': r.interest },
+            h('summary', { text: `${r.interest} · ${r.people.length}` }),
+            h('ul', { class: 'c-list' }, ...r.people.map((e) => cardButton(e, subtitle(m, e)))))))),
+  );
+  out.push(h('h3', { text: 'Interesting / Potential Connections' }));
+  const seen = new Set<string>();
+  const pairs: { a: Entity; b: Entity; reason: string; interest: string }[] = [];
+  for (const r of roster) {
+    if (r.people.length < 2) continue;
+    for (const c of interestConnections(m, r.interest, 5)) {
+      const key = [c.a.id, c.b.id].sort().join('|');
+      if (seen.has(key)) continue;
+      seen.add(key);
+      pairs.push({ ...c, interest: r.interest });
+    }
+  }
+  if (!pairs.length) {
+    out.push(h('p', { class: 'c-empty', 'data-testid': 'connections-empty', text: 'No potential connections yet. They appear when two people who share an interest are not linked.' }));
+    return out;
+  }
+  out.push(
+    h('ul', { class: 'c-list', 'data-testid': 'interest-connections' },
+      ...pairs.slice(0, 20).map((c) =>
+        h('li', null,
+          h('div', { class: 'c-pair-card', 'data-testid': 'connection' },
+            h('strong', { text: `${c.a.title} ↔ ${c.b.title}` }),
+            h('span', { class: 'c-row-sub', text: c.reason }),
+            h('div', { class: 'c-actions' },
+              h('button', { type: 'button', 'aria-label': `Open card: ${c.a.title}`, onclick: () => go({ name: 'card', id: c.a.id }) }, 'Open card'),
+              h('button', { type: 'button', 'aria-label': `Open card: ${c.b.title}`, onclick: () => go({ name: 'card', id: c.b.id }) }, 'Open card'),
+              h('button', { type: 'button', class: 'c-primary', 'aria-label': `Log intro: ${c.a.title} and ${c.b.title}`, onclick: (ev: Event) => void logIntro(c.a, c.b, c.interest, ev.currentTarget as HTMLButtonElement) }, 'Log intro')))))),
+  );
+  return out;
+}
+
+/** An introduction between two people: one timeline entry on each and a `knows` link, so the pair leaves the list. Undo reverses it. */
+async function logIntro(a: Entity, b: Entity, interest: string, btn: HTMLButtonElement): Promise<void> {
+  btn.disabled = true;
+  const made: MergeWrite[] = [];
+  try {
+    const today = localToday();
+    const summary = `Intro: ${a.title} and ${b.title} (both into ${interest})`.slice(0, 5000);
+    for (const e of [a, b]) {
+      const rec = (await sa.data.create<Record<string, unknown>>(COLLECTIONS.interactions, { entity: e.id, occurred_on: today, kind: 'Intro', summary, source: 'contacts-app' })).record;
+      applyLocal({ interaction: rec });
+      made.push({ op: 'delete', collection: COLLECTIONS.interactions, id: String(rec.id) });
+    }
+    const edge = (await sa.data.create<Record<string, unknown>>(COLLECTIONS.edges, { source: a.id, target: b.id, relation: 'knows', origin: 'body', field: 'supra-app' })).record;
+    applyLocal({ newEdge: edge });
+    made.push({ op: 'delete', collection: COLLECTIONS.edges, id: String(edge.id) });
+    trailFor = a.id;
+    toast(`Intro logged for ${a.title} and ${b.title}.`, 'ok', { label: 'Undo', run: () => void runWrites(made.slice().reverse()).then(() => render(false)).catch(() => toast("Couldn't undo.", 'error')) });
+    render(false);
+  } catch (err) {
+    btn.disabled = false;
+    toast(`Couldn't log the intro (${err instanceof BridgeError ? err.code : 'UNKNOWN'}).`, 'error');
+  }
+}
+
+// ------------------------------------------------------------------ prior organizations, interests, trail (C21-2, C21-4, C21-6)
+const idList = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
+
+/** Save `prior_orgs` and keep the person's `worked_at` links in step. Undo restores both. */
+async function changePriorOrgs(id: string, next: string[], change: { add?: string; remove?: string }): Promise<void> {
+  const live = model;
+  const p = live?.personByEntity.get(id);
+  if (!live || !p) return;
+  const was = idList(p.prior_orgs);
+  const undo: MergeWrite[] = [{ op: 'update', collection: COLLECTIONS.people, id: p.id, data: { prior_orgs: was } }];
+  try {
+    await sa.data.update(COLLECTIONS.people, p.id, { prior_orgs: next });
+    applyLocal({ person: { id: p.id, patch: { prior_orgs: next } } });
+    const edges = (live.out.get(id) ?? []).filter((x) => x.relation === 'worked_at');
+    if (change.add && !edges.some((x) => x.target === change.add)) {
+      const rec = (await sa.data.create<Record<string, unknown>>(COLLECTIONS.edges, { source: id, target: change.add, relation: 'worked_at', origin: 'body', field: 'supra-app' })).record;
+      applyLocal({ newEdge: rec });
+      undo.unshift({ op: 'delete', collection: COLLECTIONS.edges, id: String(rec.id) });
+    }
+    const gone = change.remove ? edges.find((x) => x.target === change.remove && x.field === 'supra-app') : undefined;
+    if (gone) {
+      await runWrites([{ op: 'delete', collection: COLLECTIONS.edges, id: gone.id }]);
+      undo.unshift({ op: 'create', collection: COLLECTIONS.edges, id: gone.id, data: recData(gone) });
+    }
+    if (change.add) trailFor = id;
+    toast(change.add ? 'Prior organization added.' : 'Prior organization removed.', 'ok', { label: 'Undo', run: () => void runWrites(undo).then(() => render(false)).catch(() => toast("Couldn't undo.", 'error')) });
+    render(false);
+    document.querySelector<HTMLElement>('[data-testid="prior-org-input"]')?.focus();
+  } catch (err) {
+    toast(`Couldn't save (${err instanceof BridgeError ? err.code : 'UNKNOWN'}). Try again.`, 'error');
+  }
+}
+
+async function changeInterests(id: string, next: string[], added: boolean): Promise<void> {
+  const p = model?.personByEntity.get(id);
+  if (!p) return;
+  const was = idList(p.interests);
+  try {
+    await sa.data.update(COLLECTIONS.people, p.id, { interests: next });
+    applyLocal({ person: { id: p.id, patch: { interests: next } } });
+    if (added) trailFor = id;
+    toast(added ? 'Interest added.' : 'Interest removed.', 'ok', { label: 'Undo', run: () => void runWrites([{ op: 'update', collection: COLLECTIONS.people, id: p.id, data: { interests: was } }]).then(() => render(false)).catch(() => toast("Couldn't undo.", 'error')) });
+    render(false);
+    document.querySelector<HTMLElement>('[data-testid="interest-input"]')?.focus();
+  } catch (err) {
+    toast(`Couldn't save (${err instanceof BridgeError ? err.code : 'UNKNOWN'}). Try again.`, 'error');
+  }
+}
+
+/** A chip row (each chip removable) plus an input with autocomplete and an Add button. */
+function chipEditor(opts: { label: string; testid: string; items: { key: string; text: string }[]; listId: string; placeholder: string; removeLabel: (t: string) => string; onAdd: (typed: string) => boolean | Promise<boolean>; onRemove: (key: string) => void }): HTMLElement {
+  const chips = h('div', { class: 'c-ichips', role: 'group', 'aria-label': opts.label, 'data-testid': `${opts.testid}-chips` },
+    ...opts.items.map((it) => h('span', { class: 'c-ichip', 'data-key': it.key }, it.text, h('button', { type: 'button', 'aria-label': opts.removeLabel(it.text), onclick: () => opts.onRemove(it.key) }, '×'))));
+  const input = h('input', { class: 'c-dc', 'aria-label': `Add: ${opts.label}`, maxLength: 200, autocomplete: 'off', placeholder: opts.placeholder, list: opts.listId, 'data-testid': `${opts.testid}-input` });
+  const add = async () => {
+    const t = input.value.trim();
+    if (!t) return;
+    if (await opts.onAdd(t)) input.value = '';
+  };
+  input.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') {
+      ev.preventDefault();
+      void add();
+    }
+  });
+  return h('div', { class: 'c-sf c-sf-wide', 'data-testid': opts.testid },
+    h('span', { class: 'c-sf-pre', text: opts.label }),
+    chips,
+    h('div', { class: 'c-phone-search' }, input, h('button', { type: 'button', 'data-testid': `${opts.testid}-add`, 'aria-label': `Add to ${opts.label}`, onclick: () => void add() }, 'Add')));
+}
+
+/** Editable prior organizations: right under Current organization on a Person card (C21-2). */
+function priorOrgsPicker(m: Model, id: string): HTMLElement {
+  const p = m.personByEntity.get(id)!;
+  const cur = idList(p.prior_orgs).filter((o) => m.entities.get(o)?.kind === 'organization');
+  return chipEditor({
+    label: 'Prior organizations',
+    testid: 'prior-org',
+    items: cur.map((o) => ({ key: o, text: m.entities.get(o)!.title })),
+    listId: 'doc-org-list',
+    placeholder: 'Add a former organization',
+    removeLabel: (t) => `Remove ${t} from prior organizations`,
+    onAdd: async (typed) => {
+      const live = model ?? m;
+      const want = typed.toLowerCase();
+      const org = [...live.entities.values()].find((x) => x.kind === 'organization' && !x.is_ghost && x.title.trim().toLowerCase() === want);
+      const now = idList(live.personByEntity.get(id)?.prior_orgs);
+      if (!org) {
+        toast('Pick an organization that is already in Contacts. Add new ones with “+ Add” on People.', 'error');
+        return false;
+      }
+      if (now.includes(org.id)) {
+        toast(`${org.title} is already a prior organization.`, 'error');
+        return false;
+      }
+      await changePriorOrgs(id, [...now, org.id], { add: org.id });
+      return true;
+    },
+    onRemove: (key) => void changePriorOrgs(id, idList(model?.personByEntity.get(id)?.prior_orgs).filter((o) => o !== key), { remove: key }),
+  });
+}
+
+/** Interest chips with autocomplete from every interest already in use. */
+function interestsEditor(m: Model, id: string): HTMLElement {
+  const p = m.personByEntity.get(id)!;
+  const cur = [...new Set(idList(p.interests).map(normalizeInterest).filter(Boolean))];
+  const known = interestsRoster(m).map((r) => r.interest);
+  return h('div', { class: 'c-sf c-sf-wide' },
+    h('datalist', { id: 'interest-list' }, ...known.slice(0, 500).map((t) => h('option', { value: t }))),
+    chipEditor({
+      label: 'Interests',
+      testid: 'interest',
+      items: cur.map((t) => ({ key: t, text: t })),
+      listId: 'interest-list',
+      placeholder: 'e.g. trail running',
+      removeLabel: (t) => `Remove interest ${t}`,
+      onAdd: async (typed) => {
+        const t = normalizeInterest(typed);
+        if (!t) return false;
+        const now = [...new Set(idList(model?.personByEntity.get(id)?.interests).map(normalizeInterest).filter(Boolean))];
+        if (now.includes(t)) {
+          toast(`${t} is already listed.`, 'error');
+          return false;
+        }
+        await changeInterests(id, [...now, t], true);
+        return true;
+      },
+      onRemove: (key) => void changeInterests(id, idList(model?.personByEntity.get(id)?.interests).map(normalizeInterest).filter((t) => t && t !== key), false),
+    }));
+}
+
+/** "Follow the trail": one calm next hop, shown only while Enrichment milestones is on. */
+function trailNotice(m: Model, id: string): HTMLElement | null {
+  if (!milestonesOn || trailFor !== id) return null;
+  const s = nextTrailSuggestion(m, id);
+  if (!s) return null;
+  const act = () => {
+    const focus = (sel: string) => document.querySelector<HTMLElement>(sel)?.focus();
+    if (/add 1 interest/.test(s)) focus('[data-testid="interest-input"]');
+    else if (/prior organization/.test(s)) focus('[data-testid="prior-org-input"]');
+    else if (/current organization/.test(s)) focus('.c-strip input[aria-label="Organization"]');
+    else go({ name: 'link', from: id, back: 'app' });
+  };
+  return h('div', { class: 'c-trail', 'data-testid': 'trail' }, h('span', { text: s }), h('button', { type: 'button', 'data-testid': 'trail-follow', onclick: act }, 'Follow the trail'));
+}
+
+/** Calm progress card for Today and Settings (null when the setting is off). */
+function milestonesCard(m: Model): Node[] {
+  if (!milestonesOn) return [];
+  const list = enrichmentAchievements(m);
+  return [
+    h('h3', { text: 'Milestones' }),
+    h('div', { class: 'c-ms', 'data-testid': 'milestones' },
+      h('ul', null, ...list.map((a) => h('li', { 'data-key': a.key, title: a.hint },
+        h('span', { text: a.label }),
+        h('span', { class: a.done ? 'c-done' : 'c-ms-n', text: a.done ? 'Done' : `${a.count} / ${a.target}` }))))),
+  ];
+}
+
+// ------------------------------------------------------------------ LinkedIn share-in (C21-7, T-95b)
+let pendingShare: string | null = null;
+
+/** Shared text arrives from Android's share sheet: validate it, then open the confirmation or the creation card. */
+function openShare(text: string): boolean {
+  const parsed = parseLinkedInShare(text);
+  if (!parsed.ok) {
+    toast(`${parsed.reason}. Share a linkedin.com/in/… or /company/… link to add it.`, 'error');
+    return false;
+  }
+  const match = model ? matchLinkedInShare(model, parsed)?.entityId ?? null : null;
+  history.length = 0;
+  history.push({ name: 'today' });
+  view = { name: 'share', parsed, match };
+  render(true);
+  return true;
+}
+function drainShare(): void {
+  if (!pendingShare || loadState.phase !== 'ready' || graph) return;
+  const t = pendingShare;
+  pendingShare = null;
+  openShare(t);
+}
+
+function linkedInPoint(entityId: string, url: string): Record<string, unknown> {
+  return { entity: entityId, channel: 'linkedin', value: url, value_norm: url, is_primary: false, is_valid: true, source: 'contacts-app' };
+}
+
+function renderShare(m: Model, parsed: SharedProfile, matchId: string | null): Node[] {
+  const isPerson = parsed.kind === 'person';
+  const existing = matchId ? m.entities.get(matchId) : undefined;
+  const cancel = h('button', { type: 'button', onclick: () => back() }, 'Cancel');
+  const urlLine = h('p', { class: 'c-sub', 'data-testid': 'share-url', text: parsed.url });
+  if (existing) {
+    const has = (m.points.get(existing.id) ?? []).some((c) => c.channel === 'linkedin' && parseLinkedInShare(c.value_norm || c.value).ok && (parseLinkedInShare(c.value_norm || c.value) as SharedProfile).slug.toLowerCase() === parsed.slug.toLowerCase());
+    const form = h('form', { class: 'c-form', 'data-testid': 'share-form', 'aria-label': `Add LinkedIn to ${existing.title}` },
+      h('p', { class: 'c-label', text: has ? `${existing.title} already has this LinkedIn.` : `Add this LinkedIn to ${existing.title}?` }), urlLine,
+      h('div', { class: 'c-actions' }, has ? null : h('button', { type: 'submit', class: 'c-primary' }, 'Add LinkedIn'), h('button', { type: 'button', onclick: () => go({ name: 'card', id: existing.id }, false) }, 'Open card'), cancel));
+    form.addEventListener('submit', (ev) => {
+      ev.preventDefault();
+      void write(form, async () => {
+        applyLocal({ newPoint: (await sa.data.create<Record<string, unknown>>(COLLECTIONS.points, linkedInPoint(existing.id, parsed.url))).record });
+      }, 'LinkedIn added.').then((ok) => {
+        if (!ok) return;
+        go({ name: 'card', id: existing.id }, false);
+        trailFor = existing.id;
+        render(false);
+      });
+    });
+    return [h('button', { type: 'button', class: 'c-back', onclick: () => back() }, '← Back'), heading(`Add LinkedIn to ${existing.title}`), form];
+  }
+  // Unmatched: a pre-filled creation card; org / prior org / interest are optional extras.
+  const name = h('input', { name: 'name', maxLength: 200, autocomplete: 'off', value: parsed.inferredName });
+  const org = isPerson ? h('input', { name: 'org', maxLength: 200, autocomplete: 'off', list: 'share-org-list', placeholder: 'Optional' }) : null;
+  const prior = isPerson ? h('input', { name: 'prior', maxLength: 200, autocomplete: 'off', list: 'share-org-list', placeholder: 'Optional' }) : null;
+  const interest = isPerson ? h('input', { name: 'interest', maxLength: 60, autocomplete: 'off', placeholder: 'Optional' }) : null;
+  const orgList = h('datalist', { id: 'share-org-list' }, ...[...m.entities.values()].filter((x) => x.kind === 'organization' && !x.is_ghost).map((x) => x.title).sort((a, b) => a.localeCompare(b)).slice(0, 3000).map((t) => h('option', { value: t })));
+  const form = h('form', { class: 'c-form', 'data-testid': 'share-new-form', 'aria-label': isPerson ? 'New contact from LinkedIn' : 'New organization from LinkedIn' },
+    field('s-name', 'Name', name), urlLine,
+    org ? field('s-org', 'Current organization (optional)', org) : null,
+    prior ? field('s-prior', 'Prior organization (optional)', prior) : null,
+    interest ? field('s-interest', 'Interest (optional)', interest) : null,
+    orgList,
+    h('div', { class: 'c-actions' }, h('button', { type: 'submit', class: 'c-primary' }, 'Save'), cancel));
+  form.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    const title = name.value.trim().replace(/\s+/g, ' ').slice(0, 200);
+    if (!title) return toast('Enter a name.', 'error');
+    const live = model ?? m;
+    const find = (v: string) => {
+      const k = v.trim().toLowerCase();
+      return k ? [...live.entities.values()].find((x) => x.kind === 'organization' && !x.is_ghost && x.title.trim().toLowerCase() === k) : undefined;
+    };
+    const curOrg = org ? find(org.value) : undefined;
+    const priorOrg = prior ? find(prior.value) : undefined;
+    const tag = interest ? normalizeInterest(interest.value) : '';
+    let entityId = '';
+    void write(form, async () => {
+      const ent = (await sa.data.create<Record<string, unknown>>(COLLECTIONS.entities, { kind: parsed.kind, kind_source: 'default', title, title_key: title.toLowerCase() })).record;
+      entityId = String(ent.id);
+      applyLocal({ newEntity: ent });
+      if (isPerson) {
+        const person = (await sa.data.create<Record<string, unknown>>(COLLECTIONS.people, { entity: entityId, display_name: title, ...(curOrg ? { current_org: curOrg.id } : {}), ...(priorOrg ? { prior_orgs: [priorOrg.id] } : {}), ...(tag ? { interests: [tag] } : {}) })).record;
+        applyLocal({ newPerson: person });
+        if (priorOrg) applyLocal({ newEdge: (await sa.data.create<Record<string, unknown>>(COLLECTIONS.edges, { source: entityId, target: priorOrg.id, relation: 'worked_at', origin: 'body', field: 'supra-app' })).record });
+      } else {
+        applyLocal({ newOrg: (await sa.data.create<Record<string, unknown>>(COLLECTIONS.organizations, { entity: entityId, name: title })).record });
+      }
+      applyLocal({ newPoint: (await sa.data.create<Record<string, unknown>>(COLLECTIONS.points, linkedInPoint(entityId, parsed.url))).record });
+    }, isPerson ? 'Contact added.' : 'Organization added.').then((ok) => {
+      if (!ok) return;
+      go({ name: 'card', id: entityId }, false);
+      trailFor = entityId;
+      render(false);
+    });
+  });
+  queueMicrotask(() => name.focus());
+  return [h('button', { type: 'button', class: 'c-back', onclick: () => back() }, '← Back'), heading(isPerson ? 'New Contact from LinkedIn' : 'New Organization from LinkedIn'), form];
+}
+
 function renderPeople(m: Model, focusSearch: boolean): Node[] {
-  const KINDS: Record<typeof kindFilter, string[] | undefined> = { person: ['person'], organization: ['organization'], other: ['role', 'project', 'event', 'group', 'note'], all: undefined };
+  const KINDS: Record<Segment, string[] | undefined> = { person: ['person'], organization: ['organization'], projects: ['project', 'event'], interests: [], other: ['role', 'group', 'note'] };
   const kinds = KINDS[kindFilter];
+  releaseRail();
   const input = h('input', { id: 'search', type: 'search', value: query, placeholder: 'Name, org, title, email…', autocomplete: 'off', 'aria-describedby': 'result-count' });
   const results = h('div', { 'data-testid': 'search-results' });
   const count = h('p', { id: 'result-count', class: 'c-summary', 'aria-live': 'polite' });
-  const letters = h('nav', { class: 'c-letters', 'aria-label': 'Jump to letter', 'data-testid': 'letters' });
+  const letters = h('nav', { class: 'c-rail', 'aria-label': 'Jump to letter', 'data-testid': 'letters' });
   const letterOf = (t: string) => {
     const c = t.normalize('NFKD').replace(/[̀-ͯ]/g, '').charAt(0).toUpperCase();
     return /[A-Z]/.test(c) ? c : '#';
@@ -450,12 +931,31 @@ function renderPeople(m: Model, focusSearch: boolean): Node[] {
       return;
     }
     const t0 = performance.now();
-    // No cap: browsing shows everyone (with an A–Z bar); a search shows every match, best first.
+    if (kindFilter === 'interests' && !selecting) {
+      shownIds = [];
+      results.replaceChildren(...interestsView(m, query));
+      letters.replaceChildren();
+      letters.hidden = true;
+      count.textContent = '';
+      return;
+    }
+    // No cap: browsing shows everyone (with an A–Z rail); a search shows every match, best first.
     const hits = search(m, query, { kinds: selecting ? ['person'] : kinds, limit: Number.MAX_SAFE_INTEGER }).filter((x) => inLens(m, x.entity, lens) && (!selecting || cadenceFilter === 'any' || cadenceKey(m, x.entity.id) === cadenceFilter));
     shownIds = hits.map((x) => x.entity.id);
     const row = (x: (typeof hits)[number]) => (selecting ? selectRow(m, x.entity, x.subtitle, paintBar) : x.entity.kind === 'person' ? personRow(m, x.entity, x.subtitle) : cardButton(x.entity, x.subtitle));
     if (query.trim()) {
       results.replaceChildren(h('ul', { class: 'c-list' }, ...hits.map(row)));
+      letters.replaceChildren();
+      letters.hidden = true;
+    } else if (kindFilter === 'projects' && !selecting) {
+      // C21-3: Projects & Events, grouped cleanly into Projects and Events.
+      const sections: [string, string][] = [['project', 'Projects'], ['event', 'Events']];
+      results.replaceChildren(
+        ...sections.flatMap(([k, label]) => {
+          const part = hits.filter((x) => x.entity.kind === k);
+          return part.length ? [h('h3', { class: 'c-group-h', text: `${label} (${part.length})`, 'data-testid': `group-${k}` }), h('ul', { class: 'c-list' }, ...part.map(row))] : [];
+        }),
+      );
       letters.replaceChildren();
       letters.hidden = true;
     } else {
@@ -471,15 +971,7 @@ function renderPeople(m: Model, focusSearch: boolean): Node[] {
           h('ul', { class: 'c-list' }, ...groups.get(l)!.map(row)),
         ]),
       );
-      letters.replaceChildren(
-        ...order.map((l) =>
-          h('button', { type: 'button', class: 'c-letter-btn', 'aria-label': `Jump to ${l === '#' ? 'other' : l}`, onclick: () => {
-            const target = document.getElementById(`letter-${l}`);
-            target?.scrollIntoView({ block: 'start' });
-            target?.focus({ preventScroll: true });
-          } }, l),
-        ),
-      );
+      mountRail(letters, order);
       letters.hidden = order.length < 2;
     }
     count.textContent = hits.length ? `${hits.length} ${hits.length === 1 ? 'result' : 'results'}` : query ? `No one matches “${query}”.` : 'Nothing here yet.';
@@ -488,6 +980,7 @@ function renderPeople(m: Model, focusSearch: boolean): Node[] {
   input.addEventListener('input', () => {
     query = input.value;
     fill();
+    syncRailPadding();
   });
   let shownIds: string[] = [];
   const bar = h('div', { class: 'c-bulk', 'data-testid': 'bulk-bar', role: 'region', 'aria-label': 'Change cadence' });
@@ -505,13 +998,14 @@ function renderPeople(m: Model, focusSearch: boolean): Node[] {
       chips,
     );
   };
-  const n = (k: typeof kindFilter) => {
+  const n = (k: Segment) => {
+    if (k === 'interests') return interestsRoster(m).length;
     const ks = KINDS[k];
     let c = 0;
     for (const e of m.entities.values()) if (!ks || ks.includes(e.kind)) c++;
     return c;
   };
-  const seg = (k: typeof kindFilter, label: string) =>
+  const seg = (k: Segment, label: string) =>
     h('button', { type: 'button', class: 'c-seg-btn', 'aria-pressed': String(kindFilter === k), onclick: () => ((kindFilter = k), render(false)) }, h('span', { text: label }), h('span', { class: 'c-seg-n', text: String(n(k)) }));
   fill();
   if (focusSearch) queueMicrotask(() => input.focus());
@@ -527,10 +1021,10 @@ function renderPeople(m: Model, focusSearch: boolean): Node[] {
             h('select', { id: 'cad-filter', class: 'c-inline-select', 'data-testid': 'cadence-filter', onchange: (ev: Event) => { cadenceFilter = (ev.target as HTMLSelectElement).value; fill(); paintBar(); } },
               ...CADENCE_FILTERS.map(([v, l]) => h('option', { value: v, text: l, selected: v === cadenceFilter }))),
             h('button', { type: 'button', class: 'c-link', onclick: () => { selecting = null; render(false); } }, 'Done'))
-        : h('div', { class: 'c-seg', role: 'group', 'aria-label': 'Show' }, seg('person', 'People'), seg('organization', 'Orgs'), seg('other', 'Projects & more'), seg('all', 'All')),
+        : h('div', { class: 'c-seg', role: 'group', 'aria-label': 'Show' }, seg('person', 'People'), seg('organization', 'Orgs'), seg('projects', 'Projects & Events'), seg('interests', 'Interests'), seg('other', 'Other')),
       cleanupData ? cleanupDisclosure(cleanupData) : null,
-      letters,
     ),
+    letters,
     selecting ? null : h('div', { class: 'c-actions c-people-actions' },
       h('button', { type: 'button', 'data-testid': 'people-add', onclick: () => go({ name: 'link', from: null, back: 'app' }) }, '+ Add'),
       h('button', { type: 'button', 'data-testid': 'people-select', onclick: () => { selecting = new Set(); cadenceFilter = 'any'; render(false); } }, 'Select to change cadence')),
@@ -558,6 +1052,10 @@ function renderCard(m: Model, id: string, mode?: CardMode): Node[] {
   const doc = !mode && (e.kind === 'person' || e.kind === 'organization') ? docCard(m, id) : null;
   const crm: Node[] = [];
   const out: Node[] = doc ? [backBtn, doc.title, doc.strip] : [backBtn, heading(e.title)];
+  if (doc && !mode) {
+    const trail = trailNotice(m, id);
+    if (trail) out.push(trail);
+  }
   const level = e.kind === 'person' ? seniorityOf(e) : null;
   if (level && !executiveBadge(e)) out.push(h('span', { class: 'c-badge', 'data-testid': 'seniority', text: level }));
   const sub = subtitle(m, e);
@@ -588,6 +1086,8 @@ function renderCard(m: Model, id: string, mode?: CardMode): Node[] {
     );
   }
   if (doc) out.push(...doc.note);
+  if (doc && e.kind === 'organization' && o) out.push(orgExtras(id));
+  if (doc && e.kind === 'person') out.push(...(newsSinceTouchSection(m, id) ?? []));
   if (pendingAddEmail?.id === id && !mode) out.push(addEmailNotice(m, id, pendingAddEmail.email));
   if (e.kind === 'person' && !mode) out.push(...contextNotice(m, id));
   if (e.kind === 'person' && mode === 'contexts') out.push(contextsForm(m, id));
@@ -785,6 +1285,17 @@ async function saveDoc(id: string, d: Draft, was: Draft): Promise<{ structured: 
       undoStack.push({ op: 'delete', collection: COLLECTIONS.edges, id: String(edge.id) });
       structured = true;
     }
+    // C21-1: [[Person]] in an organization's note sets that person's organization when they have none (Undo reverses it).
+    if (e.kind === 'organization') {
+      for (const a of wp.addEdges) {
+        const plan = planOrgMentionAssociation(model!, id, a.target);
+        if (!plan.ok) continue;
+        await sa.data.update(COLLECTIONS.people, plan.personId, plan.patch);
+        applyLocal({ person: { id: plan.personId, patch: plan.patch } });
+        undoStack.push({ op: 'update', collection: COLLECTIONS.people, id: plan.personId, data: plan.undo });
+        structured = true;
+      }
+    }
     for (const edgeId of wp.removeEdgeIds) {
       const edge = (m.out.get(id) ?? []).find((x) => x.id === edgeId);
       if (!edge) continue;
@@ -829,11 +1340,13 @@ function docCard(m: Model, id: string): { title: HTMLElement; strip: HTMLElement
     roleIn ? field2('Role', roleIn) : null,
     orgIn ? field2('Org', orgIn) : null,
     orgs,
+    p ? priorOrgsPicker(m, id) : null,
     circleSel ? field2('Circle', circleSel) : null,
     levelSel ? field2('Level', levelSel) : null,
     everySel ? field2('Every', everySel) : null,
     industryIn ? field2('Kind', industryIn) : null,
     websiteIn ? field2('Site', websiteIn) : null,
+    p ? interestsEditor(m, id) : null,
   );
 
   const ta = ctl(h('textarea', {
@@ -1198,6 +1711,8 @@ function logForm(m: Model, id: string): HTMLElement {
       if (!ok) return;
       applyLocal({ interaction: created ?? { ...w.interaction, id: `local${Date.now()}` }, ...(p && w.personPatch ? { person: { id: p.id, patch: w.personPatch } } : {}) });
       go({ name: 'card', id }, false);
+      const news = model ? orgNewsSinceTouch(model, id) : null;
+      if (news?.mode === 'caught_up' && news.orgTitle) say(`Caught up on ${news.orgTitle} news`);
     });
   });
   queueMicrotask(() => group.querySelector('button')?.focus());
@@ -1229,54 +1744,159 @@ async function write(form: HTMLFormElement, fn: () => Promise<unknown>, ok: stri
 
 // ------------------------------------------------------------------ graph (full-screen overlay)
 let graph: { destroy(): void } | null = null;
-function openGraph(focusId?: string): void {
+/** Discovery Graph v2 view state kept while the graph is re-mounted (hub toggle, link added) or left and re-entered. */
+const HIDE_HUBS_KEY = 'contacts.graph.hideCatchAll';
+const gstate: { hops: 1 | 2; trustedOnly: boolean; selectedId: string | null; hideCatchAll: boolean } = {
+  hops: 1,
+  trustedOnly: false,
+  selectedId: null,
+  hideCatchAll: readHideCatchAll(),
+};
+/** Entity whose graph selection Back from an opened card should restore (D03 C.3 "Open card"). */
+let graphReturn: string | null = null;
+function readHideCatchAll(): boolean {
+  try {
+    return localStorage.getItem(HIDE_HUBS_KEY) !== 'false';
+  } catch {
+    return true; // sandboxed opaque-origin iframe: localStorage throws
+  }
+}
+function hideCatchAllPref(): boolean {
+  return gstate.hideCatchAll;
+}
+function setHideCatchAllPref(on: boolean): void {
+  gstate.hideCatchAll = on; // in-memory so the choice sticks even when storage is unavailable
+  try {
+    localStorage.setItem(HIDE_HUBS_KEY, String(on));
+  } catch {
+    /* private mode: the choice lasts for this session only */
+  }
+}
+/** Re-draw the graph in place from the current model, keeping selection, focus and positions. */
+function remountGraph(selectId: string | null, highlightId?: string): void {
+  graph?.destroy();
+  graph = null;
+  openGraph(selectId ?? undefined, highlightId);
+}
+/** "+ Link … here" from the graph drawer: reuse or create the entity, add the edge, offer Undo. */
+async function graphAddLink(req: { fromId: string; name: string; kind: string; relation: string }): Promise<{ ok: boolean; error?: string }> {
+  const m = model;
+  if (!m) return { ok: false, error: "Contacts isn't ready yet." };
+  const kind = req.kind as AddKind;
+  const plan = planLinkedAdd(m, req.fromId, req.name, kind, req.relation);
+  if (!plan.ok) return { ok: false, error: /already linked/.test(plan.error) ? 'Those two are already linked.' : plan.error };
+  const from = m.entities.get(req.fromId);
+  if (!from) return { ok: false, error: 'That node is no longer in Contacts.' };
+  const undo: MergeWrite[] = [];
+  let target = plan.existing ?? '';
+  try {
+    if (!target) {
+      const ent = (await sa.data.create<Record<string, unknown>>(COLLECTIONS.entities, { kind, kind_source: 'default', title: plan.title, title_key: plan.title.toLowerCase() })).record;
+      target = String(ent.id);
+      undo.push({ op: 'delete', collection: COLLECTIONS.entities, id: target });
+      applyLocal({ newEntity: ent });
+      if (kind === 'person') {
+        const p = (await sa.data.create<Record<string, unknown>>(COLLECTIONS.people, { entity: target, display_name: plan.title })).record;
+        undo.push({ op: 'delete', collection: COLLECTIONS.people, id: String(p.id) });
+        applyLocal({ newPerson: p });
+      }
+      if (kind === 'organization') {
+        const o = (await sa.data.create<Record<string, unknown>>(COLLECTIONS.organizations, { entity: target, name: plan.title })).record;
+        undo.push({ op: 'delete', collection: COLLECTIONS.organizations, id: String(o.id) });
+        applyLocal({ newOrg: o });
+      }
+    }
+    if (plan.edge) {
+      const edge = plan.edge(target);
+      const rec = (await sa.data.create<Record<string, unknown>>(COLLECTIONS.edges, edge)).record;
+      undo.push({ op: 'delete', collection: COLLECTIONS.edges, id: String(rec.id) });
+      applyLocal({ newEdge: rec });
+      // A first "works at" also sets the person's current organization.
+      const personId = kind === 'organization' && from.kind === 'person' ? from.id : kind === 'person' && from.kind === 'organization' ? target : '';
+      const orgId = personId === from.id ? target : from.id;
+      if (edge.relation === 'works_at' && personId) {
+        const p = model!.personByEntity.get(personId);
+        if (p && !p.current_org) {
+          await sa.data.update(COLLECTIONS.people, p.id, { current_org: orgId });
+          undo.push({ op: 'update', collection: COLLECTIONS.people, id: p.id, data: { current_org: '' } });
+          applyLocal({ person: { id: p.id, patch: { current_org: orgId } } });
+        }
+      }
+    }
+  } catch (err) {
+    await runWrites(undo.slice().reverse(), true, true).catch(() => undefined); // atomic: put back whatever was written
+    const code = err instanceof BridgeError ? err.code : 'UNKNOWN';
+    return { ok: false, error: `Couldn't add the link (${code}). Nothing changed.` };
+  }
+  remountGraph(req.fromId, target);
+  toast(`Linked ${from.title} → ${plan.title}.`, 'ok', {
+    label: 'Undo',
+    run: () => void runWrites(undo.slice().reverse()).then(() => graph && remountGraph(req.fromId)).catch(() => toast("Couldn't undo the link.", 'error')),
+  });
+  return { ok: true };
+}
+function openGraph(focusId?: string, highlightId?: string): void {
   if (!model) return;
   const m = model;
   $('app').hidden = true;
+  $('graph-css')?.remove();
   const style = h('style', { id: 'graph-css', text: viewerCss });
   document.head.append(style);
   const root = $('graph');
   const closeBtn = h('button', { type: 'button', class: 'btn', id: 'graph-back', onclick: () => closeGraph() }, '← Contacts');
   root.replaceChildren(
-    h('canvas', { id: 'c', 'aria-label': 'Contact graph. Use search to find a person, organization, role or project.' }),
+    h('canvas', { id: 'c', 'aria-label': 'Contacts graph. Arrow keys move between connected nodes. Enter selects. L shows as list.' }),
     h(
       'div',
       { class: 'bar' },
       closeBtn,
       h('div', { class: 'search' }, h('input', { id: 'q', type: 'search', placeholder: 'Search', 'aria-label': 'Search the graph', role: 'combobox', 'aria-controls': 'res', 'aria-expanded': 'false', autocomplete: 'off' }), h('ul', { id: 'res', class: 'res', role: 'listbox', 'aria-label': 'Matches' })),
       h('button', { class: 'btn', id: 'filters', type: 'button', 'aria-expanded': 'false', 'aria-controls': 'drawer' }, 'Filters'),
-      h(
-        'select',
-        { class: 'btn', id: 'color', 'aria-label': 'Colour by' },
-        ...[
-          ['kind', 'Colour: type'],
-          ['community', 'Colour: cluster'],
-          ['reach', 'Colour: reach-out'],
-          ['seniority', 'Colour: seniority'],
-          ['relationship', 'Colour: relationship'],
-        ].map(([v, t]) => h('option', { value: v, text: t })),
-      ),
       h('button', { class: 'btn', id: 'fit', type: 'button' }, 'Fit'),
     ),
     h('aside', { class: 'drawer', id: 'drawer', 'aria-label': 'Filters' }),
-    h('aside', { class: 'panel', id: 'panel', 'aria-live': 'polite' }),
-    h('div', { class: 'legend', id: 'legend' }),
+    h('aside', { class: 'panel', id: 'panel' }),
     h('div', { class: 'stats', id: 'stats' }),
   );
   root.hidden = false;
-  const mount = (globalThis as unknown as { mountSupraGraph: (d: unknown, o: Record<string, (id: string) => void>) => { destroy(): void; select?: (id: string) => void } }).mountSupraGraph;
-  graph = mount(graphData(m), {
-    onOpen: (eid) => (closeGraph(), go({ name: 'card', id: eid })),
-    onEdit: (eid) => (closeGraph(), go({ name: 'card', id: eid, mode: 'edit' })),
-    onAdd: (eid) => (closeGraph(), go({ name: 'link', from: eid, back: 'graph' })),
+  const hide = hideCatchAllPref();
+  const mount = (globalThis as unknown as { mountSupraGraph: (d: unknown, o: Record<string, unknown>) => { destroy(): void } }).mountSupraGraph;
+  graph = mount(graphData(m, { hideCatchAll: hide }), {
+    v2: true,
+    hideCatchAll: hide,
+    hops: gstate.hops,
+    trustedOnly: gstate.trustedOnly,
+    selectId: focusId,
+    highlightId,
+    onState: (s: { selectedId: string | null; hops: 1 | 2; trustedOnly: boolean }) => Object.assign(gstate, s),
+    onHideCatchAll: (on: boolean) => {
+      setHideCatchAllPref(on);
+      remountGraph(gstate.selectedId);
+      say(on ? 'Catch-all hubs hidden' : 'Catch-all hubs shown');
+    },
+    onNotify: (text: string) => toast(text, 'error'),
+    suggest: (kind: string, text: string, fromId: string) =>
+      search(model ?? m, text, { kinds: kind === 'organization' ? ['organization', 'group'] : [kind], limit: 7 })
+        .filter((x) => x.entity.id !== fromId)
+        .map((x) => ({ id: x.entity.id, title: x.entity.title })),
+    relations: (fromId: string, kind: string) => linkRelations((model ?? m).entities.get(fromId)?.kind ?? null, kind as AddKind).map((r) => [r, RELATION_LABEL[r] ?? r.replace(/_/g, ' ')]),
+    onAddLink: graphAddLink,
+    // Open card keeps the graph selection: Back from the card re-enters the graph on the same node.
+    onOpen: (eid: string) => {
+      closeGraph();
+      go({ name: 'card', id: eid });
+      graphReturn = eid;
+    },
+    onEdit: (eid: string) => (closeGraph(), go({ name: 'card', id: eid, mode: 'edit' })),
+    onAdd: (eid: string) => (closeGraph(), go({ name: 'link', from: eid, back: 'graph' })),
   });
-  if (focusId) (window as unknown as { __supraGraph?: { select(id: string): void } }).__supraGraph?.select(focusId);
   closeBtn.focus();
   syncBack();
 }
 function closeGraph(): void {
   graph?.destroy();
   graph = null;
+  gstate.selectedId = null;
   $('graph').replaceChildren();
   $('graph').hidden = true;
   $('graph-css')?.remove();
@@ -1586,7 +2206,9 @@ function reachBar(m: Model, id: string): Node[] {
 }
 
 async function launch(m: Model, id: string, t: ReachTarget, identity: Identity | null): Promise<void> {
-  const url = launchUrl(t, identity);
+  // C21-7: LinkedIn always opens the canonical https://www.linkedin.com/in|company/<slug> link.
+  const li = t.channel === 'linkedin' ? parseLinkedInShare(t.value) : null;
+  const url = launchUrl(li?.ok ? { ...t, value: li.url } : t, identity);
   const reminder = t.channel === 'email' ? fromReminder(identity) : null;
   if (reminder) toast(reminder);
   try {
@@ -1605,6 +2227,290 @@ async function launch(m: Model, id: string, t: ReachTarget, identity: Identity |
       : (err as Error).message;
     toast(`Couldn't open ${t.label} (${code}). ${why}`, 'error');
   }
+}
+
+// ------------------------------------------------------------------ S4: enrichment review and company news (P25-C8, D03 §D.1-D.2)
+// The client never fetches anything: "Enrich org" only stamps enrich_requested_at and the Mini PC does the lookup.
+// Every server-originated string (descriptions, headlines, sources) is untrusted and shown with textContent only.
+const FACT_LABEL: Record<string, string> = { description: 'Description', hq_location: 'HQ', website: 'Website', domain: 'Domain', industry: 'Industry', rss_url: 'RSS feed' };
+const QUEUED_MS = 10 * 60_000;
+/** Review panel and headline count survive the card re-drawing itself after a write. */
+let reviewOpen = false;
+let newsShown = 10;
+
+const newsAge = (iso: string, today: string): string => formatRecency(String(iso).slice(0, 10), today).text;
+const sinceText = (lastTouch: string | null, today: string): string => {
+  const t = formatRecency(lastTouch, today).text;
+  return t === 'Today' ? 'today' : t;
+};
+
+/** Opens a headline through the shell (launcher.open); Contacts never navigates itself. */
+async function openExternal(url: string): Promise<void> {
+  try {
+    await sa.call('launcher.open', { target: url }, { timeoutMs: 60_000 });
+  } catch (err) {
+    const code = err instanceof BridgeError ? err.code : 'UNKNOWN';
+    toast(`Couldn't open the link (${code}).`, 'error');
+  }
+}
+
+/** One headline: a 56 px+ button that opens the https: link; anything else is a non-interactive title. */
+function newsRow(m: Model, n: OrgNewsItem): HTMLLIElement {
+  const via = n.via === 'google_news' ? 'via Google News' : 'company feed';
+  const age = newsAge(n.published_at, m.today);
+  if (!n.host || !/^https:\/\//i.test(String(n.url))) {
+    return h('li', null, h('div', { class: 'c-row c-static', 'data-testid': 'news-row' }, h('span', { class: 'c-row-title c-news-title', text: n.title }), h('span', { class: 'c-row-sub', text: `${age} · ${via}` })));
+  }
+  return h(
+    'li',
+    null,
+    h(
+      'button',
+      { type: 'button', class: 'c-row', 'data-testid': 'news-row', onclick: () => void openExternal(n.url) },
+      h('span', { class: 'c-row-title c-news-title', text: n.title }),
+      h('span', { class: 'c-row-sub', text: `${n.host} · ${age} · ${via}` }),
+      h('span', { class: 'c-ext' }, GLYPH.external!()),
+      h('span', { class: 'c-sr', text: ' Opens in your browser.' }),
+    ),
+  );
+}
+
+function newsList(m: Model, items: OrgNewsItem[]): HTMLElement {
+  return h('ul', { class: 'c-list', 'data-testid': 'news-list' }, ...items.map((n) => newsRow(m, n)));
+}
+
+/** The company news switch: word + glyph + state, never colour alone. */
+function newsSwitch(on: boolean, onToggle: () => void): HTMLButtonElement {
+  return h('button', { type: 'button', class: 'c-switch', role: 'switch', 'aria-checked': String(on), 'data-testid': 'news-switch', onclick: onToggle },
+    h('span', { class: 'c-switch-state' }, on ? GLYPH.check!() : null, on ? 'On' : 'Off'),
+    h('span', { class: 'c-switch-label', text: 'Show company news' }));
+}
+
+function proposalCurrent(o: Raw['organizations'][number], field: string): string {
+  const v = (o as unknown as Record<string, unknown>)[field];
+  return typeof v === 'string' ? v.trim() : '';
+}
+
+/** Org card extras (D03 §D.1): description, Enrich org, review banner, news switch, RSS feed, company news. */
+function orgExtras(id: string): HTMLElement {
+  const root = h('div', { class: 'c-orgx', 'data-testid': 'org-extras' });
+  newsShown = 10;
+  const redrawCard = (field: string) => {
+    // The property strip shows industry and website; redraw the card so it shows the accepted value.
+    if ((field === 'industry' || field === 'website') && !docBusy()) render(false);
+  };
+  const decide = async (ps: EnrichmentProposal[], accept: boolean): Promise<void> => {
+    const m = model!;
+    const o = m.orgByEntity.get(id);
+    if (!o || !ps.length) return;
+    const now = new Date().toISOString();
+    const ws: MergeWrite[] = [];
+    const undo: MergeWrite[] = [];
+    const orgPatch: Record<string, unknown> = {};
+    const orgBack: Record<string, unknown> = {};
+    for (const p of ps) {
+      const known = p.field in FACT_LABEL;
+      if (accept && known) {
+        orgPatch[p.field] = p.value;
+        orgBack[p.field] = proposalCurrent(o, p.field);
+      }
+      ws.push({ op: 'update', collection: COLLECTIONS.enrichment, id: p.id, data: accept ? { status: known ? 'applied' : 'accepted', decided_at: now, ...(known ? { applied_at: now } : {}) } : { status: 'rejected', decided_at: now } });
+      undo.push({ op: 'update', collection: COLLECTIONS.enrichment, id: p.id, data: { status: 'proposed', decided_at: '', applied_at: '' } });
+    }
+    if (Object.keys(orgPatch).length) {
+      ws.unshift({ op: 'update', collection: COLLECTIONS.organizations, id: o.id, data: orgPatch });
+      undo.unshift({ op: 'update', collection: COLLECTIONS.organizations, id: o.id, data: orgBack });
+    }
+    const what = ps.length === 1 ? (FACT_LABEL[ps[0]!.field] ?? ps[0]!.field).toLowerCase() : `${ps.length} facts`;
+    try {
+      await runWrites(ws);
+    } catch (err) {
+      toast(`Couldn't save (${err instanceof BridgeError ? err.code : 'UNKNOWN'}). Nothing changed.`, 'error');
+      return;
+    }
+    paint('review');
+    for (const f of Object.keys(orgPatch)) redrawCard(f);
+    toast(accept ? `Accepted ${what}.` : `Rejected ${what}.`, 'ok', {
+      label: 'Undo',
+      run: () => void runWrites(undo).then(() => (paint('review'), Object.keys(orgPatch).forEach(redrawCard))).catch(() => toast("Couldn't undo.", 'error')),
+    });
+  };
+
+  function paint(focusKey?: string): void {
+    const m = model!;
+    const e = m.entities.get(id);
+    const o = m.orgByEntity.get(id);
+    root.replaceChildren();
+    if (!e || !o) return;
+    const out: Node[] = [];
+    if (o.description?.trim()) out.push(h('p', { class: 'c-notes', 'data-testid': 'org-description', text: o.description.trim() }));
+
+    // Enrich org (writes a request stamp; the Mini PC does the lookup, ADR-003)
+    const requested = o.enrich_requested_at ? Date.parse(o.enrich_requested_at) : NaN;
+    const queued = Number.isFinite(requested) && Date.now() - requested < QUEUED_MS && (!o.enriched_at || o.enrich_requested_at! > o.enriched_at);
+    const enrich = h('button', { type: 'button', 'data-testid': 'enrich-org', 'data-k': 'enrich', disabled: queued, 'aria-busy': queued ? 'true' : null }, GLYPH.sparkle!(), queued ? ' Enriching…' : ' Enrich org');
+    enrich.addEventListener('click', () => {
+      enrich.disabled = true;
+      const stamp = new Date().toISOString();
+      void runWrites([{ op: 'update', collection: COLLECTIONS.organizations, id: o.id, data: { enrich_requested_at: stamp } }])
+        .then(() => {
+          say('Looking up public sources');
+          paint('enrich');
+        })
+        .catch((err) => {
+          enrich.disabled = false;
+          toast(`Couldn't ask for a refresh (${err instanceof BridgeError ? err.code : 'UNKNOWN'}).`, 'error');
+        });
+    });
+    const enrichedNote = queued ? 'Queued for Mini PC refresh' : o.enriched_at ? `Last enriched ${sinceText(String(o.enriched_at).slice(0, 10), m.today)}` : '';
+    out.push(h('div', { class: 'c-actions' }, enrich));
+    if (enrichedNote) out.push(h('p', { class: 'c-sub', 'data-testid': 'enrich-status', text: enrichedNote }));
+
+    // Review banner
+    const proposals = proposedFactsFor(m, id);
+    if (proposals.length) {
+      const toggle = h('button', { type: 'button', 'data-k': 'review', 'aria-expanded': String(reviewOpen), 'aria-controls': reviewOpen ? 'enrich-review' : null, 'data-testid': 'enrich-review-toggle', onclick: () => ((reviewOpen = !reviewOpen), paint('review')) }, reviewOpen ? 'Hide' : 'Review');
+      out.push(h('div', { class: 'c-notice c-enrich', role: 'group', 'aria-label': 'New facts', 'data-testid': 'enrich-banner' }, h('span', { class: 'c-spark' }, GLYPH.sparkle!()), h('strong', { text: ` New facts found for ${e.title} (${proposals.length}) ` }), toggle));
+      if (reviewOpen) {
+        const emptyOnes = proposals.filter((p) => p.field in FACT_LABEL && !proposalCurrent(o, p.field));
+        const list = h('ul', { class: 'c-list c-props', id: 'enrich-review', 'data-testid': 'enrich-list' });
+        for (const p of proposals) {
+          const label = FACT_LABEL[p.field] ?? p.field;
+          const cur = proposalCurrent(o, p.field);
+          const known = p.field in FACT_LABEL;
+          const value = h('p', { class: 'c-prop-val', text: p.value });
+          const longText = p.value.length > 160;
+          const more = longText ? h('button', { type: 'button', class: 'c-link' }, 'Show more') : null;
+          if (longText) value.classList.add('c-clamp4');
+          more?.addEventListener('click', () => {
+            const clamped = value.classList.toggle('c-clamp4');
+            more.textContent = clamped ? 'Show more' : 'Show less';
+          });
+          list.append(
+            h('li', { class: 'c-prop', 'data-field': p.field },
+              h('strong', { text: label }),
+              known ? h('p', { class: 'c-sub', text: `Current: ${cur || 'Empty'}` }) : null,
+              h('p', { class: 'c-sub c-prop-lab', text: 'Proposed:' }),
+              value,
+              more,
+              known && cur && cur !== p.value ? h('p', { class: 'c-warn' }, h('span', { 'aria-hidden': 'true', text: '▲ ' }), 'Replaces your value') : null,
+              h('p', { class: 'c-sub', text: `from ${p.source}` }),
+              h('div', { class: 'c-actions' },
+                h('button', { type: 'button', class: 'c-primary', 'aria-label': `Accept ${label.toLowerCase()}`, onclick: () => void decide([p], true) }, 'Accept'),
+                h('button', { type: 'button', 'aria-label': `Reject ${label.toLowerCase()}`, onclick: () => void decide([p], false) }, 'Reject'))),
+          );
+        }
+        out.push(list);
+        if (proposals.length >= 3 && emptyOnes.length)
+          out.push(h('div', { class: 'c-actions' }, h('button', { type: 'button', 'data-testid': 'accept-all-facts', 'aria-label': `Accept all ${emptyOnes.length} facts that fill empty fields`, onclick: () => void decide(emptyOnes, true) }, 'Accept all')));
+      }
+    }
+
+    // Company news switch and RSS feed
+    out.push(
+      newsSwitch(!!o.news_enabled, () => {
+        void runWrites([{ op: 'update', collection: COLLECTIONS.organizations, id: o.id, data: { news_enabled: !o.news_enabled } }])
+          .then(() => {
+            say(o.news_enabled ? 'Company news is off' : 'Company news is on');
+            paint('switch');
+          })
+          .catch((err) => toast(`Couldn't save (${err instanceof BridgeError ? err.code : 'UNKNOWN'}).`, 'error'));
+      }),
+    );
+    const rss = h('input', { id: 'org-rss', value: o.rss_url ?? '', maxLength: 500, autocomplete: 'off', inputMode: 'url', placeholder: 'https://example.com/feed.xml', 'data-testid': 'rss-input' });
+    const rssErr = h('p', { class: 'c-error', hidden: true });
+    const rssHost = (): string => {
+      try {
+        return new URL(rss.value).hostname;
+      } catch {
+        return '';
+      }
+    };
+    const rssNote = h('p', { class: 'c-sub', text: rssHost() ? `Feed host: ${rssHost()}` : '' });
+    rss.addEventListener('change', () => {
+      const v = rss.value.trim();
+      if (v && !/^https:\/\//i.test(v)) {
+        rssErr.textContent = 'Use an https:// address.';
+        rssErr.hidden = false;
+        return;
+      }
+      rssErr.hidden = true;
+      if (v === (o.rss_url ?? '')) return;
+      void runWrites([{ op: 'update', collection: COLLECTIONS.organizations, id: o.id, data: { rss_url: v } }])
+        .then(() => {
+          rssNote.textContent = rssHost() ? `Feed host: ${rssHost()}` : '';
+          say('RSS feed saved');
+        })
+        .catch((err) => toast(`Couldn't save (${err instanceof BridgeError ? err.code : 'UNKNOWN'}).`, 'error'));
+    });
+    out.push(h('div', { class: 'c-field' }, h('label', { class: 'c-label', for: 'org-rss', text: 'RSS feed' }), rss, rssErr, rssNote));
+
+    // Company news
+    if (o.news_enabled) {
+      const items = orgNewsFor(m, id).slice(0, 50);
+      const sec = h('section', { 'aria-labelledby': 'org-news-h', 'data-testid': 'org-news' }, h('h3', { id: 'org-news-h', text: 'Company news' }));
+      if (!items.length) sec.append(h('p', { class: 'c-empty', text: "No headlines yet. We'll look again soon." }));
+      else {
+        sec.append(newsList(m, items.slice(0, newsShown)));
+        if (items.length > newsShown) sec.append(h('button', { type: 'button', 'data-k': 'more', onclick: () => ((newsShown = 50), paint('more')) }, 'Show more'));
+      }
+      out.push(sec);
+    }
+    root.append(...out);
+    if (focusKey) {
+      const key = focusKey === 'switch' ? '.c-switch' : `[data-k="${focusKey}"]`;
+      (root.querySelector<HTMLElement>(key) ?? root.querySelector<HTMLElement>('[data-k="enrich"]'))?.focus();
+    }
+  }
+  paint();
+  return root;
+}
+
+/** "News since last touch" on a person's card, directly after the note and Links line (D03 §D.2). */
+function newsSinceTouchSection(m: Model, personId: string): Node[] | null {
+  const r = orgNewsSinceTouch(m, personId);
+  if (r.mode === 'no_org') return null;
+  const org = r.orgTitle ?? 'this organization';
+  const count = r.items.length;
+  const listing = r.mode === 'since_touch' || r.mode === 'latest';
+  const summary = h('summary', { text: `News since last touch${listing && count ? ` · ${count}` : ''}`, 'aria-label': listing && count ? `News since last touch, ${count} new ${count === 1 ? 'headline' : 'headlines'}` : null });
+  const details = h('details', { class: 'c-more c-news', 'data-testid': 'news-since-touch', open: listing && count > 0 }, summary);
+  if (listing && count) {
+    details.append(
+      h('p', { class: 'c-sub', text: r.mode === 'since_touch' ? `Since your last touch, ${sinceText(r.lastTouch, m.today)}` : 'Latest headlines (no touch logged yet)' }),
+      newsList(m, r.items),
+    );
+  } else if (r.mode === 'caught_up') {
+    details.append(h('p', { class: 'c-sub c-caught', 'data-testid': 'news-caught-up' }, h('span', { 'aria-hidden': 'true', text: '✓ ' }), r.lastTouch ? `You're all caught up. Nothing new at ${org} since ${sinceText(r.lastTouch, m.today)}.` : `No headlines yet at ${org}. We'll look again soon.`));
+    if (r.latest.length) {
+      const slot = h('div', { 'data-testid': 'news-latest' });
+      const btn = h('button', { type: 'button', 'data-testid': 'show-latest' }, 'Show latest headlines');
+      btn.addEventListener('click', () => {
+        slot.replaceChildren(newsList(m, r.latest));
+        btn.remove();
+      });
+      details.append(btn, slot);
+    }
+  } else if (r.mode === 'disabled' && r.orgEntityId) {
+    const o = m.orgByEntity.get(r.orgEntityId);
+    details.append(h('p', { class: 'c-sub', text: `Turn on company news for ${org} to see headlines here.` }));
+    if (o) {
+      details.append(
+        h('button', { type: 'button', class: 'c-primary', 'data-testid': 'news-turn-on', onclick: () => {
+          void runWrites([{ op: 'update', collection: COLLECTIONS.organizations, id: o.id, data: { news_enabled: true } }])
+            .then(() => {
+              if (!docBusy()) render(false);
+              toast(`Company news is on for ${org}.`, 'ok', {
+                label: 'Undo',
+                run: () => void runWrites([{ op: 'update', collection: COLLECTIONS.organizations, id: o.id, data: { news_enabled: false } }]).then(() => !docBusy() && render(false)).catch(() => toast("Couldn't undo.", 'error')),
+              });
+            })
+            .catch((err) => toast(`Couldn't save (${err instanceof BridgeError ? err.code : 'UNKNOWN'}).`, 'error'));
+        } }, 'Turn on'),
+      );
+    }
+  }
+  return [details];
 }
 
 // ------------------------------------------------------------------ settings: sending accounts (0.4.0)
@@ -1747,7 +2653,13 @@ function renderLink(m: Model, fromId: string | null, backTo: 'graph' | 'app'): N
     }, plan.existing ? 'Linked.' : 'Added.').then((ok) => {
       if (!ok) return;
       if (backTo === 'graph') leaveLink(target);
-      else go({ name: 'card', id: target }, false);
+      else {
+        go({ name: 'card', id: target }, false);
+        if (from) {
+          trailFor = target;
+          render(false);
+        }
+      }
     });
   });
   queueMicrotask(() => name.focus());
@@ -1903,19 +2815,26 @@ function contextsSettings(m: Model): Node[] {
         toast(`Couldn't save (${(err as Error).message}).`, 'error');
       }
     };
-    orgInput.addEventListener('input', () => {
+    const filterOrgs = () => {
       const q = orgInput.value.trim();
+      if (q) contextOrgQuery.set(c.id, orgInput.value); else contextOrgQuery.delete(c.id);
       orgResults.replaceChildren(...(q ? search(m, q, { kinds: ['organization'], limit: 6 }) : []).filter((x) => !(c.orgs ?? []).includes(x.entity.id)).map((x) =>
-        h('li', null, h('button', { type: 'button', class: 'c-row', onclick: () => void save({ orgs: [...(c.orgs ?? []), x.entity.id] }, `${x.entity.title} added to ${c.name}.`) }, h('span', { class: 'c-row-title', text: x.entity.title }), h('span', { class: 'c-row-sub', text: 'Add' })))));
-    });
-    out.push(h('details', { class: 'c-form', 'data-context': c.id },
+        h('li', null, h('button', { type: 'button', class: 'c-row', onclick: () => { contextOrgQuery.delete(c.id); void save({ orgs: [...(c.orgs ?? []), x.entity.id] }, `${x.entity.title} added to ${c.name}.`); } }, h('span', { class: 'c-row-title', text: x.entity.title }), h('span', { class: 'c-row-sub', text: 'Add' })))));
+    };
+    orgInput.addEventListener('input', filterOrgs);
+    const savedQuery = contextOrgQuery.get(c.id);
+    if (savedQuery) { orgInput.value = savedQuery; filterOrgs(); }
+    const det = h('details', { class: 'c-form', 'data-context': c.id },
       h('summary', null, h('strong', { text: contextLabel(c) }), h('span', { class: 'c-row-sub', text: ` · ${orgs.length} organization${orgs.length === 1 ? '' : 's'}` })),
       h('div', { class: 'c-field' }, h('p', { class: 'c-label', text: 'Notice on the card' }), guidance, h('button', { type: 'button', onclick: () => void save({ guidance: guidance.value.trim() }, 'Notice saved.') }, 'Save notice')),
       h('div', { class: 'c-field' }, h('p', { class: 'c-label', text: 'Account to name in the notice' }), acct),
       h('div', { class: 'c-field' }, h('p', { class: 'c-label', text: 'Organizations (their people are suggested for this context)' }),
         h('ul', { class: 'c-list c-compact' }, ...orgs.map((o) => h('li', null, h('div', { class: 'c-row c-static' }, h('span', { class: 'c-row-title', text: o.title })),
           h('button', { type: 'button', class: 'c-link', 'aria-label': `Remove ${o.title} from ${c.name}`, onclick: () => void save({ orgs: (c.orgs ?? []).filter((x) => x !== o.id) }, `${o.title} removed.`) }, 'Remove')))),
-        orgInput, orgResults)));
+        orgInput, orgResults));
+    det.open = openContexts.has(c.id);
+    det.addEventListener('toggle', () => { if (det.open) openContexts.add(c.id); else openContexts.delete(c.id); });
+    out.push(det);
     acct.addEventListener('change', () => void save({ identity: acct.value }, 'Account saved.'));
   }
   return out;
@@ -2086,19 +3005,30 @@ function vaultSection(m: Model): Node[] {
   return [...out, h('p', { class: 'c-sub', 'data-testid': 'vault-status', text: 'Not recorded as retired yet. Until it is, a push from the vault would replace edits made here.' }), btn];
 }
 
+const openContexts = new Set<string>();
+const contextOrgQuery = new Map<string, string>();
+let allOffArmed = false;
+let allOffTimer: ReturnType<typeof setTimeout> | null = null;
+
 /** Settings › Reach-out cadence (0.7.0): everyone Off at once, then People › Select to move people back in. */
 function cadenceSettings(m: Model): Node[] {
   const people = [...m.personByEntity.keys()];
   const on = people.filter((eid) => cadenceKey(m, eid) !== '0').length;
-  let armed = false;
+  const armedLabel = `Tap again: turn off reach-outs for ${on} ${on === 1 ? 'person' : 'people'}`;
+  const showArmed = (b: HTMLElement): void => { b.textContent = armedLabel; b.classList.add('c-danger'); };
   const btn = h('button', { type: 'button', 'data-testid': 'all-off', disabled: !on }, on ? `Set all ${on} to Off` : 'Everyone is Off');
+  // Armed state lives at module level so a background re-render (sync) between the two taps doesn't disarm it.
+  if (on && allOffArmed) showArmed(btn);
   btn.addEventListener('click', () => {
-    if (!armed) {
-      armed = true;
-      btn.textContent = `Tap again: turn off reach-outs for ${on} ${on === 1 ? 'person' : 'people'}`;
-      btn.classList.add('c-danger');
+    if (!allOffArmed) {
+      allOffArmed = true;
+      if (allOffTimer) clearTimeout(allOffTimer);
+      allOffTimer = setTimeout(() => { allOffArmed = false; allOffTimer = null; }, 5000);
+      showArmed(btn);
       return;
     }
+    allOffArmed = false;
+    if (allOffTimer) { clearTimeout(allOffTimer); allOffTimer = null; }
     void bulkCadence(m, people, 0, btn);
   });
   return [
@@ -2143,6 +3073,12 @@ function renderSettings(m: Model): Node[] {
   });
   out.push(h('h3', { text: 'Add an account' }), form);
   out.push(...contextsSettings(m), ...suggestionsSection(m));
+  out.push(h('h3', { text: 'Enrichment milestones' }),
+    h('p', { class: 'c-sub', text: 'A calm progress card and a “Follow the trail” hint after you add a link, prior organization or interest. Off hides both.' }),
+    h('button', { type: 'button', class: 'c-switch', role: 'switch', 'aria-checked': String(milestonesOn), 'data-testid': 'milestones-switch', onclick: () => { setMilestones(!milestonesOn); if (!milestonesOn) trailFor = null; render(false); document.querySelector<HTMLElement>('[data-testid="milestones-switch"]')?.focus(); } },
+      h('span', { class: 'c-switch-state' }, milestonesOn ? GLYPH.check!() : null, milestonesOn ? 'On' : 'Off'),
+      h('span', { class: 'c-switch-label', text: 'Enrichment milestones' })),
+    ...milestonesCard(m));
   out.push(...cadenceSettings(m));
   out.push(h('h3', { text: 'Import from your phone' }), h('p', { class: 'c-sub', text: 'Search your phone\u2019s address book, then add a contact or the details Contacts doesn\u2019t have yet.' }), phonePanel(m, '', null));
   out.push(...exportSection(m), ...vaultSection(m));
@@ -2436,6 +3372,13 @@ function openMerge(m: Model, firstId: string, secondId: string, preferSurvivor?:
   paint();
 }
 
+let lastScreen = '';
+/** Room for the A–Z rail beside the list while it is showing. */
+function syncRailPadding(): void {
+  const main = $('main');
+  main.classList.toggle('c-has-rail', !!main.querySelector('.c-rail:not([hidden])'));
+}
+
 function render(moveFocus: boolean): void {
   if (!model) return;
   const leaving = activeFlush; // unsaved edits in an open document are saved before the screen changes
@@ -2445,9 +3388,16 @@ function render(moveFocus: boolean): void {
   const main = $('main');
   const tabs =document.querySelectorAll<HTMLButtonElement>('#tabs button[data-view]');
   tabs.forEach((t) => (t.dataset.view === view.name ? t.setAttribute('aria-current', 'page') : t.removeAttribute('aria-current')));
-  const nodes = view.name === 'today' ? renderToday(model) : view.name === 'people' ? renderPeople(model, moveFocus) : view.name === 'settings' ? renderSettings(model) : view.name === 'new' ? renderNew(view.prefill) : view.name === 'link' ? renderLink(model, view.from, view.back) : renderCard(model, view.id, view.mode);
+  if (view.name !== 'people') releaseRail();
+  // A background refresh redraws the same screen: keep the scroll position instead of jumping to the top.
+  const screenKey = view.name === 'card' ? `card:${view.id}:${view.mode ?? ''}` : view.name;
+  const keepY = !moveFocus && screenKey === lastScreen ? window.scrollY : null;
+  lastScreen = screenKey;
+  const nodes = view.name === 'today' ? renderToday(model) : view.name === 'people' ? renderPeople(model, moveFocus) : view.name === 'settings' ? renderSettings(model) : view.name === 'share' ? renderShare(model, view.parsed, view.match) : view.name === 'new' ? renderNew(view.prefill) : view.name === 'link' ? renderLink(model, view.from, view.back) : renderCard(model, view.id, view.mode);
   main.replaceChildren(...nodes);
   main.dataset.view = view.name;
+  syncRailPadding();
+  if (keepY !== null) window.scrollTo(0, keepY);
   syncBack();
   if (moveFocus && view.name !== 'people' && !(view.name === 'card' && view.mode)) $('view-heading')?.focus();
 }
@@ -2480,6 +3430,13 @@ async function main(): Promise<void> {
     const next = (payload as { route?: unknown } | null)?.route;
     if (typeof next === 'string' && next !== '/' && !openRoute(next)) pendingRoute = next;
   });
+  // C21-7: a LinkedIn profile shared to Supra (share.receive, text/plain). Waits for the vault to finish loading so the match is real.
+  sa.onShare((s) => {
+    const text = [s.subject, s.text].filter((x): x is string => typeof x === 'string' && !!x).join('\n');
+    if (!text) return;
+    pendingShare = text;
+    drainShare();
+  });
   let first = true;
   sa.app.onBack(onAndroidBack);
   watch = await watchAll(sa, (raw) => {
@@ -2490,14 +3447,16 @@ async function main(): Promise<void> {
     $('main').dataset.entities = String(model.entities.size);
     if (first) void sa.sys.log('info', 'contacts.loaded', { entities: model.entities.size, people: model.personByEntity.size, ms: Math.round(performance.now() - t0) });
     // Don't yank the screen away from someone typing in a form; data refreshes on the next render.
-    const editing = (view.name === 'card' && view.mode) || view.name === 'link' || view.name === 'new' || !!selecting?.size || docBusy();
+    const editing = (view.name === 'card' && view.mode) || view.name === 'link' || view.name === 'new' || view.name === 'share' || !!selecting?.size || docBusy();
     if (pendingRoute && !editing && !graph && openRoute(pendingRoute)) pendingRoute = null;
     else if (!editing && !graph) render(first);
     first = false;
+    drainShare();
   }, (s) => {
     loadState = s;
     $('main').dataset.load = s.phase;
     if (s.phase !== 'ready' && !graph && view.name === 'today') render(false);
+    drainShare();
   });
   sa.data.onSyncFailed((e) => {
     if (e.collection.startsWith('contacts_')) toast(`A change needs attention (${e.status}). Open the Sync centre in Supra to resolve it.`, 'error');

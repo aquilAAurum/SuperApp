@@ -12,6 +12,7 @@
   import DigestSettings from './DigestSettings.svelte';
   import CalendarSettings from './CalendarSettings.svelte';
   import Glyph from './Glyph.svelte';
+  import EyeToggle from './EyeToggle.svelte';
   import { customNames, labelNames } from '../today/labels.ts';
 
   type Sub = 'calendars' | 'digest' | 'notifications' | 'server';
@@ -84,6 +85,26 @@
     showToast(on ? 'Steps and active calories will show on Today.' : 'Health is no longer shown on Today.');
   }
 
+  // CA-20: which weather categories Today's agenda shows (phone-local `weather.agenda.v1`). Exact D03 §D.4 words.
+  // svelte-ignore state_referenced_locally
+  const wxPrefs = shell.today.wxPrefs;
+  let wxAnnounce = $state('');
+  const WX_ROWS = [
+    { key: 'precipStarts', label: 'Precipitation starts', name: 'precipitation starts', note: '' },
+    { key: 'severeWeather', label: 'Severe weather alerts', name: 'severe weather alerts', note: "You won't see severe weather alerts on Today." },
+    { key: 'astroEvents', label: 'Astronomical & environmental events', name: 'astronomical and environmental events', note: '' },
+  ] as const;
+  async function toggleWx(row: (typeof WX_ROWS)[number], hide: boolean) {
+    try {
+      await shell.today.setWxPref(row.key, !hide);
+      wxAnnounce = `${row.label} ${hide ? 'hidden' : 'shown'}.`;
+    } catch {
+      showToast("Couldn't save weather settings.");
+    }
+    await tick();
+    document.getElementById(`wx-eye-${row.key}`)?.focus();
+  }
+
   async function toggleSafeMode(e: Event) {
     const on = (e.currentTarget as HTMLInputElement).checked;
     await shell.setSafeMode(on);
@@ -133,6 +154,7 @@
 
   onMount(() => {
     void shell.calendars.init();
+    void shell.today.loadWxPrefs();
     void shell.server
       .digestSources()
       .then((rows) => {
@@ -392,6 +414,24 @@
     </ul>
   </section>
 
+  <section class="section" aria-labelledby="wx-h" data-testid="settings-weather-today">
+    <h2 id="wx-h">Weather on Today</h2>
+    <p class="muted" id="wx-note">Show on Today's agenda</p>
+    <ul class="plain" aria-describedby="wx-note">
+      {#each WX_ROWS as row (row.key)}
+        {@const hidden = !$wxPrefs[row.key]}
+        <li class="wxrow">
+          <div class="wxline">
+            <span class="wxlabel" class:dim={hidden}>{row.label}{#if hidden} · Hidden{/if}</span>
+            <EyeToggle id={`wx-eye-${row.key}`} testid={`wx-eye-${row.key}`} name={row.name} {hidden} onToggle={() => toggleWx(row, !hidden)} />
+          </div>
+          {#if hidden && row.note}<p class="muted">{row.note}</p>{/if}
+        </li>
+      {/each}
+    </ul>
+    <p class="visually-hidden" role="status" aria-live="polite">{wxAnnounce}</p>
+  </section>
+
   <section class="section" aria-labelledby="system-h">
     <h2 id="system-h">Apps &amp; System</h2>
     <ul class="nav">
@@ -567,5 +607,20 @@
   }
   .row label {
     margin: 0;
+  }
+  .wxline {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+    min-height: 56px;
+  }
+  .wxlabel {
+    flex: 1;
+    min-width: 0;
+    font-weight: 600;
+  }
+  .wxlabel.dim {
+    color: var(--color-text-muted);
   }
 </style>

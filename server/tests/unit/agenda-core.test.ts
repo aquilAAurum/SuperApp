@@ -11,6 +11,7 @@ const lib = require('../../pb_hooks/lib/agenda-core.js') as {
   reachRow(person: Record<string, unknown>, lastInteraction: string, ghost: boolean, neverTouchedSince?: string): Record<string, unknown>;
   NEVER_TOUCHED_NOTE: string;
   eatwellGlance(date: string, entries: unknown[], water: unknown[], settings: unknown): Record<string, unknown>;
+  eatwellMealGlances(date: string, entries: unknown[], plan: unknown[]): Record<string, Record<string, unknown> | null>;
   projectedId(hash: (s: string) => string, owner: string, key: string): string;
 };
 
@@ -79,6 +80,18 @@ describe('EatWell → core_glances', () => {
   });
   it('has no target without an override', () => {
     expect(lib.eatwellGlance('2026-11-28', [], [], null)).toMatchObject({ value: 0, target: null, detail: 'No water logged' });
+  });
+  it('projects one meal summary per meal: logged beats planned, nothing for an empty meal, names only (CA-3)', () => {
+    const m = lib.eatwellMealGlances(
+      '2026-11-28',
+      [{ meal: 'breakfast', name: 'Oatmeal', kcal: 300 }, { meal: 'lunch', name: 'Gone', deleted: true }],
+      [{ meal: 'breakfast', name: 'Toast' }, { meal: 'lunch', name: 'Soup' }, { meal: 'dinner', name: 'Salmon' }],
+    );
+    expect(m.breakfast).toMatchObject({ key: 'meal:breakfast', title: 'Oatmeal', detail: 'logged', deep_link: 'superapp://eatwell/' });
+    expect(m.lunch).toMatchObject({ key: 'meal:lunch', title: 'Soup', detail: 'planned', deep_link: 'superapp://eatwell/plan' });
+    expect(m.dinner).toMatchObject({ title: 'Salmon', detail: 'planned' });
+    expect(m.breakfast).not.toHaveProperty('kcal');
+    expect(lib.eatwellMealGlances('2026-11-28', [], []).dinner).toBeNull();
   });
 });
 

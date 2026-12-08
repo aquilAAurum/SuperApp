@@ -424,3 +424,18 @@ describe('AE-07 Digest reads the archive', () => {
     expect(lib.AERIE_STARTERS.filter((s: any) => s.section === 'alerts')).toHaveLength(1);
   });
 });
+
+describe('aerie adapter owners() (CA-16)', () => {
+  it('discovers a user with no aerie_settings rows, plus settings and source owners, without duplicates', () => {
+    (globalThis as Record<string, unknown>).__hooks = new URL('../../pb_hooks', import.meta.url).pathname;
+    const adapter = require('../../pb_hooks/lib/aerie-adapter.js') as Record<string, any>;
+    const rec = (owner: string) => ({ id: owner, getString: (k: string) => (k === 'owner' ? owner : '') });
+    const tables: Record<string, unknown[]> = {
+      users: [rec('userNew'), rec('userOld')],
+      aerie_settings: [rec('userOld')],
+      digest_sources: [rec('userOld'), rec('userSrcOnly')],
+    };
+    const app = { findRecordsByFilter: (c: string) => tables[c] ?? [] };
+    expect(adapter.owners(app).sort()).toEqual(['userNew', 'userOld', 'userSrcOnly']);
+  });
+});

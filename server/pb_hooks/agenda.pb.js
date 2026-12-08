@@ -46,7 +46,7 @@ onRecordAfterCreateSuccess((e) => {
   });
 }, "contacts_interactions");
 
-for (const c of ["eatwell_entries", "eatwell_water"]) {
+for (const c of ["eatwell_entries", "eatwell_water", "eatwell_plan"]) {
   onRecordAfterCreateSuccess((e) => {
     e.next();
     const lib = require(`${__hooks}/lib/agenda-core.js`);
