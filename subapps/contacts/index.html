@@ -130,6 +130,30 @@
       .c-mrow dt { color: var(--muted); font-size: .85rem; } .c-mrow dd { margin: 0; overflow-wrap: anywhere; min-width: 0; }
       .c-mlab { color: var(--muted); }
       .c-warn { color: var(--text); margin: 4px 0; } .c-warn span { color: var(--warning); }
+      /* P2-5 S2: document-first card, property strip, note, [[ autocomplete, CRM details. Existing tokens only (D03 C.0, B.1-B.3). */
+      .c-title-h { margin: 4px 0 8px; font-size: 1.4rem; }
+      .c-title { font: inherit; font-size: 1.4rem; font-weight: 700; border: 1px solid transparent; background: transparent; padding: 4px 8px; margin-left: -8px; width: calc(100% + 8px); min-width: 0; }
+      .c-title:hover, .c-title:focus { border-color: var(--border); background: var(--bg); }
+      .c-strip { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 8px; }
+      .c-sf { flex: 1 1 8rem; min-width: 0; display: flex; flex-direction: column; gap: 0; }
+      .c-sf-pre { color: var(--muted); font-size: .8rem; }
+      .c-sf input, .c-sf select { width: 100%; min-width: 0; min-height: var(--tap); background: var(--surface); border-color: transparent; overflow-wrap: anywhere; }
+      .c-sf input:hover, .c-sf select:hover { border-color: var(--border); }
+      .c-notewrap { position: relative; margin: 8px 0 0; }
+      .c-note { display: block; width: 100%; min-height: 12rem; font: inherit; line-height: 1.6; resize: none; border: 1px solid transparent; background: var(--bg); overflow-wrap: anywhere; white-space: pre-wrap; overflow: hidden; }
+      .c-note:hover { border-color: var(--border); }
+      .c-wl { position: absolute; left: 0; z-index: 5; list-style: none; margin: 4px 0 0; padding: 4px; width: min(22rem, calc(100vw - 32px)); max-width: 100%; max-height: 40vh; overflow-y: auto; background: var(--surface); border: 1px solid var(--border); border-radius: var(--r); box-shadow: 0 4px 16px rgba(0,0,0,.18); }
+      .c-wl-opt { min-height: var(--tap); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 2px 8px; padding: 4px 10px; border-radius: 6px; cursor: pointer; color: var(--text); }
+      .c-wl-opt[aria-selected='true'] { background: var(--accent); color: var(--accent-text); }
+      .c-wl-kind { color: var(--muted); font-size: .85rem; } .c-wl-opt[aria-selected='true'] .c-wl-kind { color: var(--accent-text); }
+      .c-wl-name { min-width: 0; overflow-wrap: anywhere; }
+      .c-wl-hint { color: var(--muted); cursor: default; }
+      .c-wl-new { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; min-height: var(--tap); padding: 0 12px; border: 1px dashed var(--muted); border-radius: var(--r); color: var(--text); overflow-wrap: anywhere; min-width: 0; }
+      .c-wl-chip { overflow-wrap: anywhere; min-width: 0; }
+      .c-savebar { align-items: center; justify-content: space-between; }
+      .c-savebar .c-sub { margin: 0; text-align: right; }
+      .c-yaml { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--surface); padding: 10px 12px; border-radius: var(--r); font: .85rem/1.5 ui-monospace, monospace; margin: 0; }
+      .c-more summary { min-height: var(--tap); }
       @media (min-width: 480px) { .c-mrow { grid-template-columns: 8rem 1fr 1fr; gap: 4px 12px; align-items: start; } .c-mrow button { grid-column: 2 / span 2; justify-self: start; } }
       @media (prefers-reduced-motion: no-preference) { button { transition: border-color .15s; } }
     </style>

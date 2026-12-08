@@ -890,3 +890,39 @@ describe('P25-C4 cleanup and lossless merge', () => {
     expect(findMissingDetails(m).map((x) => x.entity.id)).toEqual(['c', 'a']);
   });
 });
+
+import { extractWikilinks, planWikilinkSync, sanitizeNoteText } from './model.ts';
+
+describe('P25-C5 wikilinks and note safety', () => {
+  const T2 = '2026-12-08';
+  it('extracts unique targets in order, handling aliases and invalid names', () => {
+    expect(extractWikilinks('See [[Ben Okafor]], [[Project MARS|the project]], [[ben  okafor]], [[]], [[ ]], [[|x]] and [[a]b]].')).toEqual(['Ben Okafor', 'Project MARS']);
+    expect(extractWikilinks('multi [[line\nname]] none')).toEqual([]);
+    expect(extractWikilinks('[[Zo‮e]]')).toEqual(['Zoe']);
+  });
+  it('sanitizes control and bidi characters, keeping newline and tab', () => {
+    expect(sanitizeNoteText('a\u0000b\u0007\tc\nd‮e⁦f‏g\u009Fh\r\ni')).toBe('ab\tc\nde' + 'fgh\ni');
+    expect(sanitizeNoteText('<script>alert(1)</script>')).toBe('<script>alert(1)</script>');
+  });
+  it('plans edges: adds new mentions, creates stubs, removes only stale body edges', () => {
+    const raw = fixture();
+    const m = buildModel(raw, T2);
+    const plan = planWikilinkSync(m, E.ava, 'Lunch with [[Ben Okafor]] and [[Priya New]] at [[Northwind Foods]].');
+    expect(plan.resolved.map((r) => [r.name, r.targetId, r.kind])).toEqual([['Ben Okafor', E.ben, 'person'], ['Northwind Foods', E.nw, 'organization']]);
+    expect(plan.unresolved).toEqual(['Priya New']);
+    expect(plan.createStubs).toEqual([{ name: 'Priya New', kind: 'person', title: 'Priya New', title_key: 'priya new', is_ghost: true }]);
+    expect(plan.addEdges).toEqual([
+      { source: E.ava, target: E.ben, relation: 'mentions', origin: 'body' },
+      { source: E.ava, target: E.nw, relation: 'mentions', origin: 'body' },
+    ]);
+    // g6 (body, Ava → MARS) is no longer referenced; frontmatter/outline edges (g1, g3, g5) are never removed.
+    expect(plan.removeEdgeIds).toEqual([id('g6')]);
+  });
+  it('does not duplicate an existing mention or link to itself', () => {
+    const m = buildModel(fixture(), T2);
+    const plan = planWikilinkSync(m, E.ava, '[[Project MARS]] [[Ava Torres]]');
+    expect(plan.addEdges).toEqual([]);
+    expect(plan.removeEdgeIds).toEqual([]);
+    expect(planWikilinkSync(m, E.ava, '').removeEdgeIds).toEqual([id('g6')]);
+  });
+});

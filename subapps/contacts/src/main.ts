@@ -57,6 +57,11 @@ import {
   editableYamlFields,
   planQuickEdit,
   type QuickEdit,
+  type QuickEditPlan,
+  type Person,
+  planWikilinkSync,
+  sanitizeNoteText,
+  CIRCLES,
   SENIORITY_OPTIONS,
   ADD_KINDS,
   type AddKind,
@@ -278,17 +283,8 @@ function personRow(m: Model, e: Entity, sub: string, extra?: string): HTMLLIElem
   const circle = circleOf(e);
   const level = executiveBadge(e);
   const rec = formatRecency(r?.lastTouch ?? null, m.today);
-  const p = m.personByEntity.get(e.id);
-  const org = r?.org;
-  const role = p?.job_title ? (org ? `${p.job_title} at ${org}` : p.job_title) : (org ?? '');
-  const name = [
-    `${e.title}${role ? `, ${role}` : ''}.`,
-    hm && hm.state !== 'dormant' ? `Health: ${hm.label}.` : null,
-    circle && (circle === 'inner' || circle === 'acolyte' || hm?.state === 'dormant') ? `Circle: ${CIRCLE_LABEL[circle]}.` : null,
-    level ? `${level}.` : null,
-    `${rec.sr}.`,
-    extra ?? null,
-  ].filter(Boolean).join(' ');
+  // The row's accessible name is its visible text (name, health word, role, badges, recency): WCAG 2.5.3
+  // (label in name) fails when an aria-label rewords what is on screen, so none is set.
   const flag = hm ? healthFlag(hm) : null;
   const badges = h('span', { class: 'c-badges' }, circle && (circle === 'inner' || circle === 'acolyte' || circle === 'dormant') ? circlePill(circle, false) : null, level ? execPill(level) : null);
   return h(
@@ -296,7 +292,7 @@ function personRow(m: Model, e: Entity, sub: string, extra?: string): HTMLLIElem
     null,
     h(
       'button',
-      { type: 'button', class: 'c-row c-prow', 'data-entity': e.id, 'aria-label': name, onclick: () => go({ name: 'card', id: e.id }) },
+      { type: 'button', class: 'c-row c-prow', 'data-entity': e.id, onclick: () => go({ name: 'card', id: e.id }) },
       h('span', { class: 'c-line1' }, h('span', { class: 'c-row-title', text: e.title }), flag),
       sub ? h('span', { class: 'c-row-sub', text: sub }) : null,
       extra ? h('span', { class: 'c-row-sub', text: extra }) : null,
@@ -558,7 +554,10 @@ function renderCard(m: Model, id: string, mode?: CardMode): Node[] {
   const o = m.orgByEntity.get(id);
   const n = m.nodeByEntity.get(id);
   const r = m.reach.get(id);
-  const out: Node[] = [backBtn, heading(e.title)];
+  // P2-5 S2: people and organizations open as one editable document; the modes (log, edit…) keep their forms.
+  const doc = !mode && (e.kind === 'person' || e.kind === 'organization') ? docCard(m, id) : null;
+  const crm: Node[] = [];
+  const out: Node[] = doc ? [backBtn, doc.title, doc.strip] : [backBtn, heading(e.title)];
   const level = e.kind === 'person' ? seniorityOf(e) : null;
   if (level && !executiveBadge(e)) out.push(h('span', { class: 'c-badge', 'data-testid': 'seniority', text: level }));
   const sub = subtitle(m, e);
@@ -588,6 +587,7 @@ function renderCard(m: Model, id: string, mode?: CardMode): Node[] {
       h('p', { class: 'c-sub', text: [cadenceNote(hm, r), HEALTH[r.health].label(r), r.lastTouch ? `Last touch ${r.lastTouch}` : 'Never touched'].filter(Boolean).join(' · ') }),
     );
   }
+  if (doc) out.push(...doc.note);
   if (pendingAddEmail?.id === id && !mode) out.push(addEmailNotice(m, id, pendingAddEmail.email));
   if (e.kind === 'person' && !mode) out.push(...contextNotice(m, id));
   if (e.kind === 'person' && mode === 'contexts') out.push(contextsForm(m, id));
@@ -612,9 +612,10 @@ function renderCard(m: Model, id: string, mode?: CardMode): Node[] {
   if (e.kind === 'organization' && mode === 'departments') out.push(departmentsForm(m, id));
 
   const points = (m.points.get(id) ?? []).slice().sort((a, b) => Number(!!b.is_primary) - Number(!!a.is_primary));
+  const pointsOut: Node[] = doc ? crm : out;
   if (points.length) {
-    out.push(h('h3', { text: 'Reach' }));
-    out.push(
+    pointsOut.push(h('h3', { text: 'Reach' }));
+    pointsOut.push(
       h(
         'dl',
         { class: 'c-dl', 'data-testid': 'card-points' },
@@ -680,7 +681,14 @@ function renderCard(m: Model, id: string, mode?: CardMode): Node[] {
   if (timeline.length) {
     out.push(h('h3', { text: 'Timeline' }), h('ul', { class: 'c-timeline', 'data-testid': 'card-timeline' }, ...timeline.slice(0, 50).map((i) => h('li', null, h('strong', { text: i.occurred_on }), ` ${i.kind ?? ''}${i.summary ? `: ${i.summary}` : ''}`))));
   }
-  if (e.body && e.body.trim()) {
+  if (doc) {
+    const fm = Object.entries(frontmatterOf(e)).map(([k, v]) => `${k}: ${typeof v === 'string' ? v : JSON.stringify(v)}`).join('\n');
+    const imp = lastRaw?.imports?.length ? lastRaw.imports[lastRaw.imports.length - 1] : null;
+    if (fm) crm.push(h('h3', { text: 'Front matter' }), h('pre', { class: 'c-yaml', 'data-testid': 'card-yaml', text: fm }));
+    if (imp) crm.push(h('h3', { text: 'Import' }), h('p', { class: 'c-sub', text: `Last import: ${imp.status}${imp.newest_note ? `, newest note ${imp.newest_note}` : ''}.` }));
+    out.push(h('details', { class: 'c-more', 'data-testid': 'crm-details' }, h('summary', { text: 'CRM details' }), ...(crm.length ? crm : [h('p', { class: 'c-sub', text: 'Nothing else is stored for this record.' })])));
+  }
+  if (!doc && e.body && e.body.trim()) {
     const body = e.body.trim();
     const short = body.length > 1200;
     const pre = h('div', { class: 'c-notes', text: short ? `${body.slice(0, 1200)}…` : body });
@@ -695,6 +703,349 @@ function renderCard(m: Model, id: string, mode?: CardMode): Node[] {
     }
   }
   return out;
+}
+
+// ------------------------------------------------------------------ document-first card (P2-5 S2, P25-C5, T-94)
+/** Flushes the open card's unsaved edits (set while a document card is on screen). */
+let activeFlush: (() => Promise<void>) | null = null;
+let docDirty = false;
+/** True while a document card has unsaved text or the cursor is in one of its fields: a data refresh must not replace it. */
+const docBusy = (): boolean => view.name === 'card' && !view.mode && (docDirty || !!document.activeElement?.classList.contains('c-dc'));
+
+interface Draft {
+  name: string; role: string; org: string; circle: string; level: string; every: string; industry: string; website: string; body: string;
+}
+const DRAFT_KEYS: (keyof Draft)[] = ['name', 'role', 'org', 'circle', 'level', 'every', 'industry', 'website', 'body'];
+
+/** Write what changed in the document: structured fields, the note, and the `[[links]]` it now holds. Undo reverses it. */
+async function saveDoc(id: string, d: Draft, was: Draft): Promise<{ structured: boolean; undo: (() => Promise<void>) | null; error?: string }> {
+  const m = model!;
+  const e = m.entities.get(id);
+  if (!e) return { structured: false, undo: null, error: 'This record is no longer in Contacts.' };
+  const p = m.personByEntity.get(id);
+  const o = m.orgByEntity.get(id);
+  const isPerson = e.kind === 'person';
+  const changed = (k: keyof Draft) => d[k] !== was[k];
+  const undoStack: MergeWrite[] = [];
+  const prior = (rec: object, key: string, fallback: unknown) => ((rec as Record<string, unknown>)[key] ?? fallback);
+
+  const levelKnown = isPerson && SENIORITY_OPTIONS.some(([v]) => v === d.level);
+  const qr = planQuickEdit(m, id, { name: d.name, job_title: p ? d.role : '', organization: p ? d.org : '', seniority: levelKnown ? d.level : '', email: '', phone: '', location: p?.location ?? '', yaml: {}, newKey: '', newValue: '' });
+  if (!qr.ok) return { structured: false, undo: null, error: Object.values(qr.errors)[0] ?? 'Check the highlighted field.' };
+  const plan = qr.plan;
+  const entityPatch: Record<string, unknown> = { ...(plan.entityPatch ?? {}) };
+  if (!levelKnown) delete entityPatch.seniority; // an unlisted legacy level stays as it was
+  if (isPerson && changed('circle')) entityPatch.relationship = (CIRCLES as readonly string[]).includes(d.circle) ? CIRCLE_LABEL[d.circle as Circle] : d.circle;
+  const clean = sanitizeNoteText(d.body);
+  if (changed('body')) entityPatch.body = clean;
+  plan.entityPatch = Object.keys(entityPatch).length ? entityPatch : null;
+  let structured = Object.keys(entityPatch).some((k) => k !== 'body');
+  if (plan.entityPatch) undoStack.push({ op: 'update', collection: COLLECTIONS.entities, id, data: Object.fromEntries(Object.keys(entityPatch).map((k) => [k, prior(e, k, '')])) });
+
+  const personPatch: Record<string, unknown> = { ...(plan.personPatch ?? {}) };
+  if (p && changed('every') && d.every !== '') {
+    const days = Number(d.every);
+    Object.assign(personPatch, days === 0 ? { no_reach_out: true, cadence_days: 0, next_touch: '' } : { no_reach_out: false, cadence_days: days });
+  }
+  if (p && (Object.keys(personPatch).length || plan.newOrg)) {
+    structured = true;
+    const keys = [...new Set([...Object.keys(personPatch), ...(plan.newOrg ? ['current_org'] : [])])];
+    undoStack.push({ op: 'update', collection: COLLECTIONS.people, id: p.id, data: Object.fromEntries(keys.map((k) => [k, prior(p, k, k === 'no_reach_out' ? false : k === 'cadence_days' ? 0 : '')])) });
+  }
+  if (p) await applyQuickPlan(m, id, p, plan, personPatch);
+  else if (plan.entityPatch) {
+    await sa.data.update(COLLECTIONS.entities, id, plan.entityPatch);
+    applyLocal({ entity: { id, patch: plan.entityPatch } });
+  }
+
+  if (o && (changed('industry') || changed('website'))) {
+    const patch: Record<string, unknown> = {};
+    if (changed('industry')) patch.industry = d.industry.trim().slice(0, 200);
+    if (changed('website')) patch.website = d.website.trim().slice(0, 300);
+    await sa.data.update(COLLECTIONS.organizations, o.id, patch);
+    applyLocal({ org: { id: o.id, patch } });
+    undoStack.push({ op: 'update', collection: COLLECTIONS.organizations, id: o.id, data: Object.fromEntries(Object.keys(patch).map((k) => [k, prior(o, k, '')])) });
+    structured = true;
+  }
+
+  if (changed('body')) {
+    const wp = planWikilinkSync(m, id, clean);
+    for (const s of wp.createStubs) {
+      const ent = (await sa.data.create<Record<string, unknown>>(COLLECTIONS.entities, { kind: s.kind, kind_source: 'default', title: s.title, title_key: s.title_key, is_ghost: s.is_ghost })).record;
+      applyLocal({ newEntity: ent });
+      undoStack.push({ op: 'delete', collection: COLLECTIONS.entities, id: String(ent.id) });
+      const edge = (await sa.data.create<Record<string, unknown>>(COLLECTIONS.edges, { source: id, target: String(ent.id), relation: 'mentions', origin: 'body', field: 'supra-app' })).record;
+      applyLocal({ newEdge: edge });
+      undoStack.push({ op: 'delete', collection: COLLECTIONS.edges, id: String(edge.id) });
+      structured = true;
+    }
+    for (const a of wp.addEdges) {
+      const edge = (await sa.data.create<Record<string, unknown>>(COLLECTIONS.edges, { ...a, field: 'supra-app' })).record;
+      applyLocal({ newEdge: edge });
+      undoStack.push({ op: 'delete', collection: COLLECTIONS.edges, id: String(edge.id) });
+      structured = true;
+    }
+    for (const edgeId of wp.removeEdgeIds) {
+      const edge = (m.out.get(id) ?? []).find((x) => x.id === edgeId);
+      if (!edge) continue;
+      await runWrites([{ op: 'delete', collection: COLLECTIONS.edges, id: edgeId }]);
+      undoStack.push({ op: 'create', collection: COLLECTIONS.edges, id: edgeId, data: recData(edge) });
+      structured = true;
+    }
+  }
+  const undo = undoStack.length ? async () => runWrites(undoStack.slice().reverse()) : null;
+  return { structured, undo };
+}
+
+/** The open document: inline title, property strip, Markdown note with `[[` autocomplete, link chips, autosave. */
+function docCard(m: Model, id: string): { title: HTMLElement; strip: HTMLElement; note: Node[] } {
+  const e = m.entities.get(id)!;
+  const p = m.personByEntity.get(id);
+  const o = m.orgByEntity.get(id);
+  const isPerson = e.kind === 'person';
+  const sen0 = e.seniority ? e.seniority.trim().toLowerCase().replace(/[\s-]+/g, '_') : '';
+  const circle0 = circleOf(e) ?? (e.relationship ?? '');
+  const every0 = p ? (p.no_reach_out ? '0' : p.cadence_days ? String(p.cadence_days) : '') : '';
+  const ctl = <T extends HTMLElement>(c: T): T => (c.classList.add('c-dc'), c);
+  const field2 = (prefix: string, c: HTMLElement) => h('div', { class: 'c-sf' }, h('span', { class: 'c-sf-pre', 'aria-hidden': 'true', text: prefix }), c);
+  const select = (label: string, value: string, options: [string, string][]) => {
+    const list = options.some(([v]) => v === value) ? options : [...options, [value, value] as [string, string]];
+    return ctl(h('select', { class: 'c-inline-select', 'aria-label': label }, ...list.map(([v, l]) => h('option', { value: v, text: l, selected: v === value }))));
+  };
+
+  const nameIn = ctl(h('input', { class: 'c-title', 'aria-label': 'Name', value: e.title, maxLength: 200, autocomplete: 'off' }));
+  const title = h('h2', { id: 'view-heading', tabindex: '-1', class: 'c-title-h' }, nameIn);
+  const roleIn = p ? ctl(h('input', { 'aria-label': 'Role', value: p.job_title ?? '', maxLength: 200, autocomplete: 'off', placeholder: 'Role' })) : null;
+  const orgIn = p ? ctl(h('input', { 'aria-label': 'Organization', value: p.current_org ? m.entities.get(p.current_org)?.title ?? '' : '', maxLength: 200, autocomplete: 'off', placeholder: 'Organization', list: 'doc-org-list' })) : null;
+  const orgs = p ? h('datalist', { id: 'doc-org-list' }, ...[...m.entities.values()].filter((x) => x.kind === 'organization' && !x.is_ghost).map((x) => x.title).sort((a, b) => a.localeCompare(b)).slice(0, 3000).map((t) => h('option', { value: t }))) : null;
+  const circleSel = isPerson ? select('Circle', circle0, [['', '—'], ...CIRCLES.map((c): [string, string] => [c, CIRCLE_LABEL[c]])]) : null;
+  const levelSel = isPerson ? select('Level', sen0, SENIORITY_OPTIONS.map(([v, l]): [string, string] => [v, l])) : null;
+  const everySel = p ? select('Every', every0, [['', 'Not set'], ...CADENCE_PRESETS.map(([d, l]): [string, string] => [String(d), d ? l : 'Off'])]) : null;
+  const industryIn = o ? ctl(h('input', { 'aria-label': 'Kind', value: o.industry ?? '', maxLength: 200, autocomplete: 'off', placeholder: 'Industry' })) : null;
+  const websiteIn = o ? ctl(h('input', { 'aria-label': 'Website', value: o.website ?? '', maxLength: 300, autocomplete: 'off', inputMode: 'url', placeholder: 'Website' })) : null;
+  const strip = h(
+    'div',
+    { class: 'c-strip', role: 'group', 'aria-label': 'Properties', 'data-testid': 'doc-strip' },
+    roleIn ? field2('Role', roleIn) : null,
+    orgIn ? field2('Org', orgIn) : null,
+    orgs,
+    circleSel ? field2('Circle', circleSel) : null,
+    levelSel ? field2('Level', levelSel) : null,
+    everySel ? field2('Every', everySel) : null,
+    industryIn ? field2('Kind', industryIn) : null,
+    websiteIn ? field2('Site', websiteIn) : null,
+  );
+
+  const ta = ctl(h('textarea', {
+    class: 'c-note', value: e.body ?? '', rows: 6, maxLength: 50000, spellcheck: true, role: 'combobox', 'aria-label': 'Note', 'aria-expanded': 'false', 'aria-controls': 'wl-list', 'aria-autocomplete': 'list',
+    placeholder: 'Write a note. Type [[ to link a person, org, project or event.',
+  }));
+  const list = h('ul', { id: 'wl-list', class: 'c-wl', role: 'listbox', 'aria-label': 'Link suggestions', hidden: true });
+  const chips = h('div', { class: 'c-chips c-wlchips', role: 'group', 'aria-label': 'Links in this note', 'data-testid': 'wl-chips' });
+  const status = h('p', { class: 'c-sub c-doc-status', role: 'status', 'data-testid': 'doc-status' });
+  const errBox = h('p', { class: 'c-error', hidden: true, 'data-testid': 'doc-error' });
+  const saveBtn = h('button', { type: 'button', class: 'c-primary', 'data-testid': 'doc-save', disabled: true }, 'Saved');
+
+  const read = (): Draft => ({
+    name: nameIn.value, role: roleIn?.value ?? '', org: orgIn?.value ?? '', circle: circleSel?.value ?? '', level: levelSel?.value ?? '', every: everySel?.value ?? '',
+    industry: industryIn?.value ?? '', website: websiteIn?.value ?? '', body: ta.value,
+  });
+  let base = read();
+  const isDirty = () => DRAFT_KEYS.some((k) => read()[k] !== base[k]);
+  let saving = false;
+  let timer = 0;
+  const paint = () => {
+    const dirty = isDirty() || saving;
+    if (activeFlush === flush) docDirty = dirty;
+    saveBtn.disabled = !dirty;
+    saveBtn.textContent = saving ? 'Saving…' : dirty ? 'Save' : 'Saved';
+  };
+  const grow = () => {
+    ta.style.height = 'auto';
+    ta.style.height = `${ta.scrollHeight}px`;
+  };
+  const paintChips = () => {
+    const wp = planWikilinkSync(model ?? m, id, ta.value);
+    chips.replaceChildren(
+      ...wp.resolved.map((r) => h('button', { type: 'button', class: 'c-chip c-wl-chip', 'aria-label': `Open ${r.name}`, onclick: () => go({ name: 'card', id: r.targetId }) }, `[[${r.name}]]`)),
+      ...wp.unresolved.map((n) => h('span', { class: 'c-chip c-wl-new' }, `[[${n}]]`, h('small', { text: ' new: will be created on save' }))),
+    );
+    chips.hidden = !chips.childNodes.length;
+  };
+
+  async function flush(): Promise<void> {
+    clearTimeout(timer);
+    if (saving || !isDirty()) return;
+    const d = read();
+    saving = true;
+    status.textContent = 'Saving…';
+    errBox.hidden = true;
+    paint();
+    try {
+      const res = await saveDoc(id, d, base);
+      if (res.error) {
+        errBox.replaceChildren(document.createTextNode(`${res.error} Your text is kept. `), h('button', { type: 'button', class: 'c-link', onclick: () => void flush() }, 'Retry'));
+        errBox.hidden = false;
+        status.textContent = '';
+      } else {
+        base = d;
+        status.textContent = 'Saved';
+        if (res.structured && res.undo) {
+          const undo = res.undo;
+          toast('Saved.', 'ok', { label: 'Undo', run: () => void undo().then(() => render(false)).catch(() => toast("Couldn't undo. Your text is kept.", 'error')) });
+        }
+        paintChips();
+      }
+    } catch (err) {
+      const code = err instanceof BridgeError ? err.code : 'UNKNOWN';
+      errBox.replaceChildren(document.createTextNode(`Couldn't save (${code}). Your text is kept. `), h('button', { type: 'button', class: 'c-link', onclick: () => void flush() }, 'Retry'));
+      errBox.hidden = false;
+      status.textContent = '';
+    } finally {
+      saving = false;
+      paint();
+      if (isDirty() && errBox.hidden) schedule();
+    }
+  }
+  function schedule(): void {
+    clearTimeout(timer);
+    timer = window.setTimeout(() => void flush(), 800);
+  }
+  const touched = () => {
+    status.textContent = '';
+    paint();
+    schedule();
+  };
+  activeFlush = flush;
+  saveBtn.addEventListener('click', () => void flush());
+  for (const c of [nameIn, roleIn, orgIn, industryIn, websiteIn]) c?.addEventListener('input', touched);
+  for (const c of [circleSel, levelSel, everySel]) c?.addEventListener('change', touched);
+
+  // ---- [[Wikilink]] autocomplete (D03 B.2): focus stays in the note; options are reached with aria-activedescendant.
+  type Opt = { label: string; kind: string; create: boolean };
+  let items: Opt[] = [];
+  let active = 0;
+  let start = -1;
+  let announced = '';
+  const wlClose = () => {
+    start = -1;
+    items = [];
+    list.hidden = true;
+    list.replaceChildren();
+    ta.setAttribute('aria-expanded', 'false');
+    ta.removeAttribute('aria-activedescendant');
+  };
+  const wlPaintActive = () => {
+    [...list.children].forEach((li, i) => li.setAttribute('aria-selected', String(i === active)));
+    if (items.length) ta.setAttribute('aria-activedescendant', `wl-opt-${active}`);
+    else ta.removeAttribute('aria-activedescendant');
+  };
+  const wlAccept = (i: number) => {
+    const it = items[i];
+    if (!it || start < 0) return;
+    if (/[\]|]/.test(it.label)) {
+      say("Name can't contain ] or |");
+      return;
+    }
+    const caret = ta.selectionStart ?? ta.value.length;
+    const after = ta.value.slice(caret);
+    const tail = after.startsWith(']]') ? after.slice(2) : after;
+    const head = ta.value.slice(0, start + 2);
+    ta.value = `${head}${it.label}]]${tail}`;
+    const pos = head.length + it.label.length + 2;
+    ta.setSelectionRange(pos, pos);
+    wlClose();
+    grow();
+    paintChips();
+    touched();
+  };
+  const wlUpdate = () => {
+    const caret = ta.selectionStart ?? 0;
+    const before = ta.value.slice(0, caret);
+    const i = before.lastIndexOf('[[');
+    const q = i < 0 ? '' : before.slice(i + 2);
+    if (i < 0 || /[\]\n|]/.test(q) || q.length > 60) return wlClose();
+    start = i;
+    const needle = q.trim().toLowerCase();
+    const live = model ?? m;
+    const found: [number, Entity][] = [];
+    if (needle) {
+      for (const x of live.entities.values()) {
+        if (x.id === id) continue;
+        const t = x.title.toLowerCase();
+        if (t.startsWith(needle)) found.push([0, x]);
+        else if (t.includes(needle)) found.push([1, x]);
+      }
+      found.sort((a, b) => a[0] - b[0] || a[1].title.localeCompare(b[1].title));
+    }
+    items = found.slice(0, 6).map(([, x]) => ({ label: x.title, kind: x.kind === 'organization' ? 'org' : x.kind, create: false }));
+    const typed = q.trim().replace(/\s+/g, ' ');
+    if (typed && !found.some(([, x]) => x.title.trim().toLowerCase() === typed.toLowerCase())) items.push({ label: typed, kind: 'person', create: true });
+    active = Math.min(active, Math.max(0, items.length - 1));
+    list.replaceChildren(
+      ...(items.length
+        ? items.map((it, n) =>
+            h('li', { id: `wl-opt-${n}`, role: 'option', class: 'c-wl-opt', 'aria-selected': String(n === active), onmousedown: (ev: Event) => ev.preventDefault(), onpointerdown: (ev: Event) => ev.preventDefault(), onclick: () => wlAccept(n) },
+              h('span', { class: 'c-wl-name', text: it.create ? `+ Create "${it.label}"` : it.label }),
+              it.create ? null : h('span', { class: 'c-wl-kind', text: it.kind })))
+        : [h('li', { role: 'option', 'aria-disabled': 'true', 'aria-selected': 'false', id: 'wl-opt-hint', class: 'c-wl-opt c-wl-hint', text: 'Type a name' })]),
+    );
+    const lh = parseFloat(getComputedStyle(ta).lineHeight) || 26;
+    list.style.top = `${Math.min(ta.clientHeight, (before.split('\n').length) * lh + 12 - ta.scrollTop)}px`;
+    list.hidden = false;
+    ta.setAttribute('aria-expanded', 'true');
+    wlPaintActive();
+    const said = items.length ? (items[0]!.create && items.length === 1 ? `No matches, press Enter to create ${items[0]!.label}` : `${items.length} suggestions`) : 'Type a name';
+    if (said !== announced) say(said);
+    announced = said;
+  };
+  ta.addEventListener('input', () => {
+    grow();
+    paintChips();
+    touched();
+    wlUpdate();
+    ta.scrollIntoView?.({ block: 'nearest' });
+  });
+  ta.addEventListener('click', wlUpdate);
+  ta.addEventListener('keyup', (ev) => {
+    if (['ArrowUp', 'ArrowDown', 'Enter', 'Tab', 'Escape'].includes(ev.key)) return;
+    wlUpdate();
+  });
+  ta.addEventListener('keydown', (ev) => {
+    if ((ev.ctrlKey || ev.metaKey) && ev.key === 'Enter') {
+      ev.preventDefault();
+      void flush();
+      return;
+    }
+    if (list.hidden) return;
+    if (ev.key === 'Escape') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      wlClose();
+    } else if ((ev.key === 'ArrowDown' || ev.key === 'ArrowUp') && items.length) {
+      ev.preventDefault();
+      active = (active + (ev.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+      wlPaintActive();
+      list.children[active]?.scrollIntoView?.({ block: 'nearest' });
+    } else if ((ev.key === 'Enter' || ev.key === 'Tab') && items.length) {
+      ev.preventDefault();
+      wlAccept(active);
+    }
+  });
+  ta.addEventListener('blur', () => window.setTimeout(wlClose, 0));
+
+  // Leaving the document (focus moves outside it) saves at once.
+  const root = h('div', { class: 'c-notewrap' }, ta, list);
+  root.addEventListener('focusout', (ev) => {
+    if (!root.contains((ev as FocusEvent).relatedTarget as Node | null)) void flush();
+  });
+  strip.addEventListener('focusout', (ev) => {
+    if (!strip.contains((ev as FocusEvent).relatedTarget as Node | null)) void flush();
+  });
+  paintChips();
+  queueMicrotask(grow);
+  requestAnimationFrame(grow);
+  return { title, strip, note: [root, chips, errBox, h('div', { class: 'c-actions c-savebar' }, saveBtn, status)] };
 }
 
 function field(id: string, label: string, input: HTMLInputElement | HTMLTextAreaElement, error?: string): HTMLElement {
@@ -777,40 +1128,45 @@ function editForm(m: Model, id: string, errors: EditErrors = {}, values?: EditVa
     const plan = q.plan;
     if (!known2 && plan.entityPatch) delete plan.entityPatch.seniority; // an unlisted legacy level stays as it was
     const personPatch: Record<string, unknown> = { ...res.patch, ...(plan.personPatch ?? {}) };
-    void write(form, async () => {
-      if (plan.newOrg) {
-        const ent = (await sa.data.create<Record<string, unknown>>(COLLECTIONS.entities, { kind: 'organization', kind_source: 'default', title: plan.newOrg, title_key: plan.newOrg.toLowerCase() })).record;
-        applyLocal({ newEntity: ent });
-        applyLocal({ newOrg: (await sa.data.create<Record<string, unknown>>(COLLECTIONS.organizations, { entity: ent.id, name: plan.newOrg })).record });
-        personPatch.current_org = String(ent.id);
-      }
-      if (typeof personPatch.current_org === 'string' && personPatch.current_org) {
-        const org = personPatch.current_org;
-        if (!(m.out.get(id) ?? []).some((x) => x.target === org && x.relation === 'works_at')) {
-          applyLocal({ newEdge: (await sa.data.create<Record<string, unknown>>(COLLECTIONS.edges, { source: id, target: org, relation: 'works_at', origin: 'frontmatter', field: 'supra-app' })).record });
-        }
-      }
-      if (plan.entityPatch && Object.keys(plan.entityPatch).length) {
-        await sa.data.update(COLLECTIONS.entities, id, plan.entityPatch);
-        applyLocal({ entity: { id, patch: plan.entityPatch } });
-      }
-      await sa.data.update(COLLECTIONS.people, p.id, personPatch);
-      applyLocal({ person: { id: p.id, patch: personPatch } });
-      for (const [channel, change] of [['email', plan.email], ['phone', plan.phone]] as const) {
-        if (!change) continue;
-        const norm = channel === 'email' ? change.value.toLowerCase() : (toE164(change.value) ?? change.value.replace(/[^\d+]/g, ''));
-        if (change.pointId) {
-          const patch = { value: change.value, value_norm: norm, is_valid: true };
-          await sa.data.update(COLLECTIONS.points, change.pointId, patch);
-          applyLocal({ point: { id: change.pointId, patch } });
-        } else {
-          applyLocal({ newPoint: (await sa.data.create<Record<string, unknown>>(COLLECTIONS.points, { entity: id, channel, value: change.value, value_norm: norm, is_primary: true, is_valid: true, source: 'contacts-app' })).record });
-        }
-      }
-    }, 'Saved.').then((ok) => ok && go({ name: 'card', id }, false));
+    void write(form, () => applyQuickPlan(m, id, p, plan, personPatch), 'Saved.').then((ok) => ok && go({ name: 'card', id }, false));
   });
   queueMicrotask(() => (form.querySelector<HTMLElement>('[aria-invalid="true"]') ?? $('f-name'))?.focus());
   return form;
+}
+
+/** The writes of a validated quick edit (shared by the Edit form and the document-first card). */
+async function applyQuickPlan(m: Model, id: string, p: Person, plan: QuickEditPlan, personPatch: Record<string, unknown>): Promise<void> {
+  if (plan.newOrg) {
+    const ent = (await sa.data.create<Record<string, unknown>>(COLLECTIONS.entities, { kind: 'organization', kind_source: 'default', title: plan.newOrg, title_key: plan.newOrg.toLowerCase() })).record;
+    applyLocal({ newEntity: ent });
+    applyLocal({ newOrg: (await sa.data.create<Record<string, unknown>>(COLLECTIONS.organizations, { entity: ent.id, name: plan.newOrg })).record });
+    personPatch.current_org = String(ent.id);
+  }
+  if (typeof personPatch.current_org === 'string' && personPatch.current_org) {
+    const org = personPatch.current_org;
+    if (!(m.out.get(id) ?? []).some((x) => x.target === org && x.relation === 'works_at')) {
+      applyLocal({ newEdge: (await sa.data.create<Record<string, unknown>>(COLLECTIONS.edges, { source: id, target: org, relation: 'works_at', origin: 'frontmatter', field: 'supra-app' })).record });
+    }
+  }
+  if (plan.entityPatch && Object.keys(plan.entityPatch).length) {
+    await sa.data.update(COLLECTIONS.entities, id, plan.entityPatch);
+    applyLocal({ entity: { id, patch: plan.entityPatch } });
+  }
+  if (Object.keys(personPatch).length) {
+    await sa.data.update(COLLECTIONS.people, p.id, personPatch);
+    applyLocal({ person: { id: p.id, patch: personPatch } });
+  }
+  for (const [channel, change] of [['email', plan.email], ['phone', plan.phone]] as const) {
+    if (!change) continue;
+    const norm = channel === 'email' ? change.value.toLowerCase() : (toE164(change.value) ?? change.value.replace(/[^\d+]/g, ''));
+    if (change.pointId) {
+      const patch = { value: change.value, value_norm: norm, is_valid: true };
+      await sa.data.update(COLLECTIONS.points, change.pointId, patch);
+      applyLocal({ point: { id: change.pointId, patch } });
+    } else {
+      applyLocal({ newPoint: (await sa.data.create<Record<string, unknown>>(COLLECTIONS.points, { entity: id, channel, value: change.value, value_norm: norm, is_primary: true, is_valid: true, source: 'contacts-app' })).record });
+    }
+  }
 }
 
 function logForm(m: Model, id: string): HTMLElement {
@@ -2082,8 +2438,12 @@ function openMerge(m: Model, firstId: string, secondId: string, preferSurvivor?:
 
 function render(moveFocus: boolean): void {
   if (!model) return;
+  const leaving = activeFlush; // unsaved edits in an open document are saved before the screen changes
+  activeFlush = null;
+  docDirty = false;
+  if (leaving) void leaving();
   const main = $('main');
-  const tabs = document.querySelectorAll<HTMLButtonElement>('#tabs button[data-view]');
+  const tabs =document.querySelectorAll<HTMLButtonElement>('#tabs button[data-view]');
   tabs.forEach((t) => (t.dataset.view === view.name ? t.setAttribute('aria-current', 'page') : t.removeAttribute('aria-current')));
   const nodes = view.name === 'today' ? renderToday(model) : view.name === 'people' ? renderPeople(model, moveFocus) : view.name === 'settings' ? renderSettings(model) : view.name === 'new' ? renderNew(view.prefill) : view.name === 'link' ? renderLink(model, view.from, view.back) : renderCard(model, view.id, view.mode);
   main.replaceChildren(...nodes);
@@ -2102,8 +2462,13 @@ document.querySelectorAll<HTMLButtonElement>('#tabs button[data-view]').forEach(
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
   if (graph) return; // the viewer handles Escape (clear selection); its Back button closes it
+  if ((e.target as HTMLElement | null)?.matches?.('input, textarea, select')) return; // Escape in a field never throws away the document
   if (view.name === 'card') back();
 });
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) void activeFlush?.();
+});
+window.addEventListener('pagehide', () => void activeFlush?.());
 
 async function main(): Promise<void> {
   const ctx = await sa.ready;
@@ -2125,7 +2490,7 @@ async function main(): Promise<void> {
     $('main').dataset.entities = String(model.entities.size);
     if (first) void sa.sys.log('info', 'contacts.loaded', { entities: model.entities.size, people: model.personByEntity.size, ms: Math.round(performance.now() - t0) });
     // Don't yank the screen away from someone typing in a form; data refreshes on the next render.
-    const editing = (view.name === 'card' && view.mode) || view.name === 'link' || view.name === 'new' || !!selecting?.size;
+    const editing = (view.name === 'card' && view.mode) || view.name === 'link' || view.name === 'new' || !!selecting?.size || docBusy();
     if (pendingRoute && !editing && !graph && openRoute(pendingRoute)) pendingRoute = null;
     else if (!editing && !graph) render(first);
     first = false;

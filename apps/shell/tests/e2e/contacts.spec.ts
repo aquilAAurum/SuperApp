@@ -413,4 +413,189 @@ test.describe('Contacts subapp', () => {
     await expect(f.getByTestId('add-email')).toHaveCount(0);
     await expect(f.getByTestId('card-points')).toContainText('ava@home.example');
   });
+
+  // ------------------------------------------------------------------ Sprint P2-5 (S1, S2)
+  const putMore = (server: MockServer, recs: [string, Record<string, unknown>][]) => {
+    let t = 1_690_001_000_000;
+    for (const [collection, rec] of recs) server.ops.records.set(`${collection}/${rec.id}`, { owner: 'user00000000001', deleted: false, version: 1, updated: new Date((t += 1000)).toISOString(), ...rec } as never);
+  };
+  const openWith = async (page: Page, entities: number) => {
+    await page.getByTestId('tile-contacts').click();
+    await expect(contacts(page).locator(`#main[data-loaded="true"][data-entities="${entities}"]`)).toBeAttached({ timeout: 10_000 });
+  };
+  const scanAxe = async (page: Page) => {
+    const r = await new AxeBuilder({ page }).include('iframe[data-app-id="contacts"]').withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
+    expect(r.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`)).toEqual([]);
+  };
+  const theme = (page: Page, t: 'light' | 'dark') => contacts(page).locator('html').evaluate((el, v) => (el.dataset.theme = v), t);
+
+  test('P25-C1/C2: a row shows health, circle, seniority and recency in words, not colour alone', async ({ page, server }) => {
+    putMore(server, [
+      ['contacts_entities', { id: id('dana'), kind: 'person', title: 'Dana Whitfield', relationship: 'Acolyte', seniority: 'c_suite' }],
+      ['contacts_people', { id: id('pdana'), entity: id('dana'), display_name: 'Dana Whitfield', cadence_days: 180, last_touch: daysAgo(200) }],
+      ['contacts_entities', { id: id('ned'), kind: 'person', title: 'Ned Sleeper', relationship: 'Dormant' }],
+      ['contacts_people', { id: id('pned'), entity: id('ned'), display_name: 'Ned Sleeper' }],
+    ]);
+    await openWith(page, 5);
+    const f = contacts(page);
+    await f.getByRole('button', { name: 'People', exact: true }).click();
+    await f.getByLabel('Search').fill('dana');
+    const row = f.locator(`button.c-row[data-entity="${id('dana')}"]`);
+    // The row's accessible name is its visible text, so every cue is a word on screen.
+    await expect(row).toContainText('Cooling');
+    await expect(row).toContainText('Acolyte');
+    await expect(row).toContainText('C-Suite');
+    await expect(row.locator('.c-when')).toHaveText('6mo ago');
+    await f.getByLabel('Search').fill('ned');
+    const dormant = f.locator(`button.c-row[data-entity="${id('ned')}"]`);
+    await expect(dormant).toContainText('Dormant');
+    await expect(dormant.locator('.c-hflag')).toHaveCount(0); // dormant people carry no health flag
+    await expect(dormant.locator('.c-when')).toHaveText('Never');
+  });
+
+  test('P25-C4: merge shows a preview, confirms in one step and offers Undo', async ({ page, server }) => {
+    putMore(server, [
+      ['contacts_entities', { id: id('dana'), kind: 'person', title: 'Dana Whitfield' }],
+      ['contacts_people', { id: id('pdana'), entity: id('dana'), display_name: 'Dana Whitfield', last_touch: daysAgo(12) }],
+      ['contacts_contact_points', { id: id('cpdana'), entity: id('dana'), channel: 'email', value: 'dana@nw.example', value_norm: 'dana@nw.example', is_primary: true, is_valid: true }],
+      ['contacts_entities', { id: id('dana2'), kind: 'person', title: 'Dana M. Whitfield' }],
+      ['contacts_people', { id: id('pdana2'), entity: id('dana2'), display_name: 'Dana M. Whitfield', last_touch: daysAgo(40) }],
+      ['contacts_contact_points', { id: id('cpdana2'), entity: id('dana2'), channel: 'email', value: 'dana@nw.example', value_norm: 'dana@nw.example', is_valid: true }],
+      ['contacts_contact_points', { id: id('cpdana3'), entity: id('dana2'), channel: 'email', value: 'dana@work.example', value_norm: 'dana@work.example', is_valid: true }],
+    ]);
+    await openWith(page, 5);
+    const f = contacts(page);
+    const live = () => server.ops.liveRecords('contacts_entities').filter((x) => [id('dana'), id('dana2')].includes(String(x.id))).length;
+    await f.getByRole('button', { name: 'People', exact: true }).click();
+    await f.getByLabel('Search').fill('whitfield');
+    await f.getByTestId('search-results').getByRole('button', { name: /^Dana Whitfield/ }).click();
+    await f.getByTestId('merge-with').click();
+    await f.getByLabel('Search for the other record').fill('dana m');
+    await f.getByRole('dialog').getByRole('button', { name: /Dana M\. Whitfield/ }).click();
+    const sheet = f.getByRole('dialog');
+    await expect(sheet.getByRole('heading', { name: 'Merge people' })).toBeVisible();
+    await expect(sheet).toContainText('What will be combined');
+    await expect(f.getByTestId('merge-moves')).toBeVisible();
+    expect(live()).toBe(2); // a preview changes nothing
+    await f.getByTestId('merge-confirm').click();
+    await expect(f.locator('#toast')).toContainText('Merged.');
+    await expect.poll(live, { timeout: 15_000 }).toBe(1);
+    // Undo is offered for 8 s. (Restoring a soft-deleted record needs a bridge `restore` op; see the P2-5 notes.)
+    await expect(f.locator('#toast').getByRole('button', { name: 'Undo' })).toBeVisible();
+  });
+
+  test('P25-C5: edit in place, link with [[ autocomplete, create a stub, undo; the note is plain text', async ({ page, server }) => {
+    await openContacts(page);
+    const f = contacts(page);
+    await f.getByRole('button', { name: 'People', exact: true }).click();
+    await f.getByTestId('search-results').getByRole('button', { name: /Ava Torres/ }).click();
+    await expect(f.getByRole('heading', { level: 2, name: 'Ava Torres' })).toBeFocused();
+    const save = f.getByTestId('doc-save');
+    await expect(save).toHaveText('Saved');
+    await expect(save).toBeDisabled();
+
+    // The property strip saves by itself.
+    await f.getByLabel('Role', { exact: true }).fill('CFO');
+    await expect(save).toHaveText('Save');
+    await expect.poll(() => server.ops.liveRecords('contacts_people').find((p) => p.id === id('pava'))?.job_title, { timeout: 15_000 }).toBe('CFO');
+    await expect(f.getByTestId('doc-status')).toHaveText('Saved');
+    await f.getByLabel('Circle', { exact: true }).selectOption('acolyte');
+    await expect.poll(() => server.ops.liveRecords('contacts_entities').find((e) => e.id === id('ava'))?.relationship, { timeout: 15_000 }).toBe('Acolyte');
+
+    // [[ opens the suggestions without leaving the note.
+    const note = f.getByLabel('Note', { exact: true });
+    await note.click();
+    await note.press('Control+End');
+    await note.pressSequentially('\nIntro by [[Ben', { delay: 15 });
+    const list = f.locator('#wl-list');
+    await expect(list).toBeVisible();
+    await expect(note).toHaveAttribute('aria-expanded', 'true');
+    await expect(list.getByRole('option').first()).toContainText('Ben Okafor');
+    await expect(note).toBeFocused();
+    await note.press('Enter');
+    await expect(list).toBeHidden();
+    await expect(note).toHaveValue(/Intro by \[\[Ben Okafor\]\]$/);
+    await expect(f.getByTestId('wl-chips')).toContainText('[[Ben Okafor]]');
+
+    // A name that matches nothing offers Create; the chip says it will be created.
+    await note.pressSequentially(' and [[Priya New', { delay: 15 });
+    await expect(list.getByRole('option')).toHaveText([/Create "Priya New"/]);
+    await note.press('Enter');
+    await expect(f.getByTestId('wl-chips')).toContainText('will be created on save');
+    await f.getByTestId('doc-save').click();
+    await expect(f.getByTestId('doc-status')).toHaveText('Saved');
+    await expect.poll(() => server.ops.liveRecords('contacts_edges').some((e) => e.source === id('ava') && e.target === id('ben') && e.relation === 'mentions' && e.origin === 'body'), { timeout: 15_000 }).toBe(true);
+    const priya = () => server.ops.liveRecords('contacts_entities').find((e) => e.title === 'Priya New');
+    await expect.poll(() => priya()?.is_ghost, { timeout: 15_000 }).toBe(true);
+    await expect.poll(() => server.ops.liveRecords('contacts_edges').some((e) => e.source === id('ava') && e.target === priya()?.id && e.origin === 'body'), { timeout: 15_000 }).toBe(true);
+    await expect(f.getByTestId('wl-chips').getByRole('button', { name: 'Open Priya New' })).toBeVisible();
+
+    // Saved. Undo takes back the created stub and its link.
+    await f.locator('#toast').getByRole('button', { name: 'Undo' }).click();
+    await expect.poll(() => priya(), { timeout: 15_000 }).toBeUndefined();
+
+    // Removing a link from the note removes only the link made from the note (the works_at edge stays).
+    await note.fill('No links now.');
+    await f.getByTestId('doc-save').click();
+    await expect.poll(() => server.ops.liveRecords('contacts_edges').some((e) => e.source === id('ava') && e.relation === 'mentions' && e.origin === 'body'), { timeout: 15_000 }).toBe(false);
+    expect(server.ops.liveRecords('contacts_edges').some((e) => e.id === id('g1') && e.relation === 'works_at')).toBe(true);
+  });
+
+  test('P25-C5 (T-94): markup in a note stays plain text and control or bidi characters are stripped on save', async ({ page, server }) => {
+    const evil = '<script>window.__pwned = 1</script><img src=x onerror="window.__pwned = 1"><b>bold</b>';
+    putMore(server, [['contacts_entities', { id: id('eve'), kind: 'person', title: 'Eve Marks', body: evil }]]);
+    await openWith(page, 4);
+    const f = contacts(page);
+    await f.getByRole('button', { name: 'People', exact: true }).click();
+    await f.getByTestId('search-results').getByRole('button', { name: /Eve Marks/ }).click();
+    await expect(f.getByLabel('Note', { exact: true })).toHaveValue(evil);
+    await expect(f.locator('#main script, #main img, #main b')).toHaveCount(0);
+    expect(await f.locator('html').evaluate(() => (window as unknown as { __pwned?: number }).__pwned)).toBeUndefined();
+    await f.getByLabel('Note', { exact: true }).fill('ok‮evil\u0007 text\ttab');
+    await f.getByTestId('doc-save').click();
+    await expect.poll(() => server.ops.liveRecords('contacts_entities').find((e) => e.id === id('eve'))?.body, { timeout: 15_000 }).toBe('okevil text\ttab');
+  });
+
+  test('P25-C5: no horizontal scroll at 360 px and 130% font, and axe is clean in Light and Dark with reduced motion', async ({ page, server }) => {
+    await page.setViewportSize({ width: 360, height: 800 });
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    putMore(server, [
+      ['contacts_entities', { id: id('long'), kind: 'person', title: 'Bartholomew Montgomery-Featherstonehaugh the Third', body: `A very long unbroken line ${'x'.repeat(120)} and [[Ava Torres]] and [[A Brand New Person With A Long Name]]` }],
+      ['contacts_people', { id: id('plong'), entity: id('long'), display_name: 'Bartholomew Montgomery-Featherstonehaugh the Third', job_title: 'Chief Executive and Head of Everything Operational', cadence_days: 30, last_touch: daysAgo(3) }],
+    ]);
+    await openWith(page, 4);
+    const f = contacts(page);
+    await f.locator('html').evaluate((el) => (el.style.fontSize = '130%'));
+    const noHScroll = async () => expect(await f.locator('html').evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await f.getByRole('button', { name: 'People', exact: true }).click();
+    await f.getByLabel('Search').fill('bartholomew');
+    await f.getByTestId('search-results').getByRole('button', { name: /Bartholomew/ }).click();
+    await expect(f.getByLabel('Note', { exact: true })).toBeVisible();
+    await f.getByText('CRM details').click();
+    await noHScroll();
+    const note = f.getByLabel('Note', { exact: true });
+    await note.click();
+    await note.press('Control+End');
+    await note.pressSequentially(' [[Ava', { delay: 15 });
+    await expect(f.locator('#wl-list')).toBeVisible();
+    await noHScroll();
+    for (const t of ['light', 'dark'] as const) {
+      await theme(page, t);
+      await scanAxe(page); // popover open
+      await note.press('Escape');
+      await expect(f.locator('#wl-list')).toBeHidden();
+      await expect(note).toBeFocused(); // Escape closes the list only; the card stays open
+      await scanAxe(page);
+      await note.pressSequentially(' [[Ava', { delay: 5 });
+      await expect(f.locator('#wl-list')).toBeVisible();
+    }
+    await note.press('Escape');
+    await f.getByRole('button', { name: '← Back' }).click();
+    await f.getByLabel('Search').fill('');
+    for (const t of ['light', 'dark'] as const) {
+      await theme(page, t);
+      await scanAxe(page);
+    }
+    await noHScroll();
+  });
 });

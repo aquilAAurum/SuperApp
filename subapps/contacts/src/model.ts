@@ -2056,3 +2056,63 @@ export function planMerge(m: Model, survivorId: string, absorbedId: string, toda
   const undoWrites = [...recreates.slice().sort((x, y) => entityFirst(x) - entityFirst(y)), ...restores.reverse()];
   return { ok: true, plan: { kind, survivor: A, absorbed: B, fields, counts, dropped, peopleMoving, aliasesAdded, tagsAdded, notesPreview, writes, undoWrites } };
 }
+
+// ------------------------------------------------------------------ Obsidian-style editing (P2-5 S2, T-94)
+/**
+ * Note text is plain text only: C0/C1 control characters (except newline and tab) and Unicode
+ * bidirectional overrides/marks are removed before it is saved or shown (T-94).
+ */
+export function sanitizeNoteText(raw: string): string {
+  // eslint-disable-next-line no-control-regex
+  return String(raw ?? '').replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F‎‏‪-‮⁦-⁩]/g, '');
+}
+
+const WIKILINK_NAME_MAX = 200;
+const normName = (s: string) => s.trim().replace(/\s+/g, ' ');
+/** `[[Target]]` and `[[Target|Alias]]` targets, unique (case and spacing ignored), in order of first use. */
+export function extractWikilinks(body: string): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const match of sanitizeNoteText(body).matchAll(/\[\[([^[\]\n]*)\]\]/g)) {
+    const name = normName((match[1] ?? '').split('|')[0] ?? '').slice(0, WIKILINK_NAME_MAX);
+    if (!name) continue;
+    const key = name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(name);
+  }
+  return out;
+}
+
+export interface WikilinkPlan {
+  resolved: { name: string; targetId: string; kind: string }[];
+  unresolved: string[];
+  /** Edges to create to entities that already exist (stub edges are made after their stub exists). */
+  addEdges: { source: string; target: string; relation: 'mentions'; origin: 'body' }[];
+  createStubs: { name: string; kind: 'person'; title: string; title_key: string; is_ghost: true }[];
+  /** Only `origin: 'body'` edges that the note no longer references. */
+  removeEdgeIds: string[];
+}
+/** What saving this note body does to `contacts_edges` and to stub entities. */
+export function planWikilinkSync(m: Model, entityId: string, body: string): WikilinkPlan {
+  const names = extractWikilinks(body);
+  const resolved: WikilinkPlan['resolved'] = [];
+  const unresolved: string[] = [];
+  for (const name of names) {
+    const id = findByTitle(m, name);
+    const e = id ? m.entities.get(id) : undefined;
+    if (id && e) resolved.push({ name, targetId: id, kind: e.kind });
+    else unresolved.push(name);
+  }
+  const existing = m.out.get(entityId) ?? [];
+  const wanted = new Set(resolved.map((r) => r.targetId));
+  const addEdges: WikilinkPlan['addEdges'] = [];
+  for (const r of resolved) {
+    if (r.targetId === entityId) continue;
+    if (existing.some((x) => x.target === r.targetId && x.relation === 'mentions')) continue;
+    addEdges.push({ source: entityId, target: r.targetId, relation: 'mentions', origin: 'body' });
+  }
+  const createStubs = unresolved.map((name) => ({ name, kind: 'person' as const, title: name, title_key: name.toLowerCase(), is_ghost: true as const }));
+  const removeEdgeIds = existing.filter((x) => x.origin === 'body' && !wanted.has(x.target)).map((x) => x.id);
+  return { resolved, unresolved, addEdges, createStubs, removeEdgeIds };
+}
