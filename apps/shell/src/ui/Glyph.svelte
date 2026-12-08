@@ -46,6 +46,12 @@
     <path d="M7 14h10a3.5 3.5 0 0 0 .5-7 5.5 5.5 0 0 0-10.6 1.2A3 3 0 0 0 7 14Z" /><path d="m12.5 14-2.5 4h3.5l-2 3.5" />
   {:else if name === 'warning'}
     <path d="M12 4 21 19.5H3L12 4Z" /><path d="M12 10v4.5M12 17v.5" />
+  {:else if name === 'storm-warning'}
+    <path d="M12 4 21 19.5H3L12 4Z" fill="currentColor" /><path d="M12 10v4.5M12 17v.5" stroke="var(--color-surface-raised, #fff)" />
+  {:else if name === 'star'}
+    <path d="m12 3.5 2.4 5.3 5.8.6-4.3 3.9 1.2 5.7L12 16l-5.1 3 1.2-5.7-4.3-3.9 5.8-.6L12 3.5Z" />
+  {:else if name === 'aurora'}
+    <path d="M3 18c3-1 4-5 6-9s4-5 6-1 3 8 6 10" /><path d="M7 20c2.5-.6 3.5-3.5 5-6.5M15 20c1.5-.4 2.5-2 3.5-4" />
   {:else if name === 'user'}
     <circle cx="12" cy="8.5" r="3.5" /><path d="M5 20c.8-3.6 3.6-5.5 7-5.5s6.2 1.9 7 5.5" />
   {:else if name === 'external'}

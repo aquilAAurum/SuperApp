@@ -12,6 +12,7 @@ import type { SyncEngine } from '../sync/engine.ts';
 import { writable, type Writable } from '../ui/store.ts';
 import { snapshotOf, type Snapshot } from './snapshot.ts';
 import { toForecastDays, type ForecastDay } from './forecast.ts';
+import { DEFAULT_WX_PREFS, PREF_WX_AGENDA, parseWxPrefs, toWxAlerts, type WxAgendaPrefs, type WxAlert } from './weather-events.ts';
 import { fmtClock24, isOpen, ymd, type AgendaCategory, type AgendaItem, type AgendaKind, type Commitment, type Glance } from './agenda.ts';
 
 export const PREF_TODAY_HEALTH = 'today.health';
@@ -63,6 +64,10 @@ export class TodayService {
   private device: AgendaItem[] = [];
   readonly glances: Writable<Glance[]> = writable([]);
   readonly forecast: Writable<ForecastDay[]> = writable([]);
+  /** CA-18/19: read-only mirror of `weather_alerts` (NWS alerts and aurora statements); never written here. */
+  readonly wxAlerts: Writable<WxAlert[]> = writable([]);
+  /** CA-20: which weather categories the agenda shows (phone-local, never synced). */
+  readonly wxPrefs: Writable<WxAgendaPrefs> = writable({ ...DEFAULT_WX_PREFS });
   readonly health: Writable<HealthToday | null> = writable(null);
   readonly healthEnabled: Writable<boolean> = writable(false);
   readonly now: Writable<Date>;
@@ -81,6 +86,10 @@ export class TodayService {
     this.offs.push(this.deps.sync.watch('core_glances', () => void this.reload()));
     // S2 (P23-W2): core_forecast is a read-only mirror; it loads only after Today has painted (P23-W7).
     this.offs.push(this.deps.sync.watch('core_forecast', () => void this.loadForecast()));
+    this.offs.push(this.deps.sync.watch('weather_alerts', () => void this.loadWxAlerts()));
+    void this.deps.sync.refresh('weather_alerts');
+    void this.loadWxAlerts();
+    void this.loadWxPrefs();
     const tick = setInterval(() => this.now.set(this.clock()), 30_000);
     this.offs.push(() => clearInterval(tick));
     void this.reload().then(() => this.loadForecast());
@@ -118,6 +127,33 @@ export class TodayService {
       this.forecast.set(toForecastDays(f.items as unknown as Record<string, unknown>[]));
     } catch {
       this.forecast.set([]); // no forecast is never an error row (D03 §C.10)
+    }
+  }
+
+  /** Active severe-weather alerts and aurora statements from the local mirror; none is never an error row. */
+  async loadWxAlerts(): Promise<void> {
+    try {
+      const a = await this.deps.sync.data.list('weather_alerts', { perPage: 100 });
+      this.wxAlerts.set(toWxAlerts(a.items as unknown as Record<string, unknown>[]));
+    } catch {
+      this.wxAlerts.set([]);
+    }
+  }
+
+  async loadWxPrefs(): Promise<void> {
+    this.wxPrefs.set(parseWxPrefs(await this.deps.getPref(PREF_WX_AGENDA).catch(() => null)));
+  }
+
+  /** Persists one category toggle; on a save failure the toggle reverts and the error is thrown to the caller. */
+  async setWxPref(key: keyof WxAgendaPrefs, on: boolean): Promise<void> {
+    const before = this.wxPrefs.get();
+    const next = { ...before, [key]: on };
+    this.wxPrefs.set(next);
+    try {
+      await this.deps.setPref(PREF_WX_AGENDA, JSON.stringify(next));
+    } catch (err) {
+      this.wxPrefs.set(before);
+      throw err;
     }
   }
 

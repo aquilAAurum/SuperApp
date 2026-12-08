@@ -39,6 +39,7 @@
   import { catLabel as labelOf, labelNames } from '../../today/labels.ts';
   import { chipName, personIdOf } from '../../today/people.ts';
   import { forecastFor } from '../../today/forecast.ts';
+  import { hasSevere, wxDay, WEATHER_LINK, type WxMarker } from '../../today/weather-events.ts';
   import { describeTimes, fmtDuration as fmtMin, formatDriveVerdict, formatLeaveLine, leaveSpoken, totalMinutes } from '../../today/leave.ts';
   import { canLeave, leaveStoreKey, startMsOf } from '../../today/leave-item.ts';
   import { daySwipe, swipeResolve } from '../swipe.ts';
@@ -80,6 +81,10 @@
   // svelte-ignore state_referenced_locally
   const forecast = shell.today.forecast;
   // svelte-ignore state_referenced_locally
+  const wxAlerts = shell.today.wxAlerts;
+  // svelte-ignore state_referenced_locally
+  const wxPrefs = shell.today.wxPrefs;
+  // svelte-ignore state_referenced_locally
   const leaveTimes = shell.leaveTimes;
   // svelte-ignore state_referenced_locally
   const syncState = shell.sync.status;
@@ -117,6 +122,21 @@
   const plan = $derived(planDay($items, day, $now, { driveFor, meals: mealsOn ? mealSlots($glances, day) : null }));
   const nn = $derived(nowNext(plan, $now));
   const week = $derived(weekOf($items, day, $now));
+  // CA-17..CA-20: weather markers and the Severe banner. Non-blocking: `plan` and `nn` never see them.
+  const wx = $derived(wxDay(day, $forecast, $wxAlerts, $wxPrefs, $now));
+  const severeDays = $derived($wxPrefs.severeWeather ? week.filter((w) => hasSevere(w.day, $wxAlerts, $now.getTime())).map((w) => w.day) : []);
+  type Row = (typeof plan.timeline)[number] | { type: 'wx'; marker: WxMarker };
+  const rowStart = (e: (typeof plan.timeline)[number]) => (e.type === 'now' ? e.min : e.startMin);
+  /** The timeline with weather markers inserted chronologically (ties: after events, before meals). */
+  const rows = $derived.by((): Row[] => {
+    const out: Row[] = [...plan.timeline];
+    for (const marker of wx.timed) {
+      const at = out.findIndex((e) => e.type !== 'wx' && (rowStart(e) > marker.startMin! || (rowStart(e) === marker.startMin && e.type === 'meal')));
+      out.splice(at < 0 ? out.length : at, 0, { type: 'wx', marker });
+    }
+    return out;
+  });
+  const wxPast = (m: WxMarker) => plan.isToday && m.startMin !== null && m.startMin < minutesOf($now);
   const today = $derived(ymd($now));
   // CA-14c: contacts on non-declined events (matched on the phone, in memory only) → their next upcoming meeting.
   let attendeeIds = $state<Record<string, string[]>>({});
@@ -404,6 +424,16 @@
   };
 </script>
 
+{#snippet wxRow(m: WxMarker)}
+  <li class="wx-marker" class:past={wxPast(m)} data-kind={m.kind} data-testid={`wx-marker-${m.kind}`}>
+    {#if m.startMin !== null}<time class="time num">{fmtClock(m.startMin)}</time>{:else}<span class="time num" aria-hidden="true"></span>{/if}
+    <button type="button" class="wxbody" aria-label={m.spoken} onclick={() => shell.openLink(WEATHER_LINK)}>
+      <Glyph name={m.glyph} size={24} />
+      <span class="wxtext" aria-hidden="true">{m.text}</span>
+    </button>
+  </li>
+{/snippet}
+
 {#snippet mealRow(e: MealEntry)}
   <li class="meal" data-state={e.slot.state} data-meal={e.meal} data-testid={`meal-${e.meal}`}>
     <time class="time num">{fmtClock(e.startMin)}</time>
@@ -438,7 +468,8 @@
         <button type="button" class="wday" class:today={w.isToday} aria-pressed={w.day === day} data-day={w.day} onclick={() => onDay(w.day)}>
           <span class="wd" aria-hidden="true">{weekdayShort(w.day)}</span>
           <span class="dn num" aria-hidden="true">{dayNum(w.day)}</span>
-          <span class="visually-hidden">{dateLong(w.day)}, {w.count} item{w.count === 1 ? '' : 's'}</span>
+          <span class="visually-hidden">{dateLong(w.day)}, {w.count} item{w.count === 1 ? '' : 's'}{severeDays.includes(w.day) ? ', severe weather alert' : ''}</span>
+          {#if severeDays.includes(w.day)}<span class="wxdot" data-testid="week-severe" aria-hidden="true"><Glyph name="storm-warning" size={12} /></span>{/if}
           <span class="dots" aria-hidden="true">{#each Array(Math.min(w.count, 3)) as _, k (k)}<i></i>{/each}</span>
         </button>
       </li>
@@ -454,6 +485,18 @@
  <div class="dayfade" class:anim={animated} style:--dir={dir} data-dir={dir === 0 ? undefined : dir > 0 ? 'forward' : 'back'} data-testid="day-fade">
   {#if $shellState.safeMode}
     <p class="banner" role="status">Safe mode is on. All subapps are disabled. Turn it off in Settings.</p>
+  {/if}
+
+  {#if wx.banner}
+    <!-- CA-18: not a live region and not dismissable; it is information, not a notification. -->
+    <button type="button" class="wx-banner" role="link" data-testid="wx-banner" aria-label={wx.banner.spoken} onclick={() => shell.openLink(WEATHER_LINK)}>
+      <span class="wxb-glyph" aria-hidden="true"><Glyph name="storm-warning" size={24} /></span>
+      <span class="wxb-text" aria-hidden="true">
+        <span class="wxb-title">{wx.banner.title}</span>
+        <span class="wxb-line">{wx.banner.line}</span>
+      </span>
+      {#if wx.banner.more}<span class="wxb-more" aria-hidden="true">{wx.banner.more}</span>{/if}
+    </button>
   {/if}
 
   <!-- Zone 1: Now / Free time -->
@@ -501,6 +544,11 @@
         {/each}
       </ul>
     {/if}
+    {#if wx.allDay.length}
+      <ul class="wx-allday" aria-label="Today's sky and weather">
+        {#each wx.allDay as m (m.key)}{@render wxRow(m)}{/each}
+      </ul>
+    {/if}
     {#if suggestions.length}
       <ul class="suggest" aria-label="Suggested" data-testid="suggestions">
         {#each suggestions as sg (sg.key)}
@@ -518,8 +566,10 @@
     {/if}
     <ol class="timeline" data-testid="timeline">
       {#if hasTimed}
-        {#each plan.timeline as e, k (k)}
-          {#if e.type === 'now'}
+        {#each rows as e, k (k)}
+          {#if e.type === 'wx'}
+            {@render wxRow(e.marker)}
+          {:else if e.type === 'now'}
             <li class="nowline" aria-label={`Now, ${fmtClock(e.min)}`}><time class="num">{fmtClock(e.min)}</time><span class="needle" aria-hidden="true"></span></li>
           {:else if e.type === 'free'}
             <li class="free"><span class="freebar num">Free · {fmtDuration(e.endMin - e.startMin)}</span></li>
@@ -570,8 +620,8 @@
         <li class="free open" data-testid="open-summary"><span class="freebar num">{fmtClock(open.startMin)}–{fmtClock(open.endMin)} · {fmtDuration(open.minutes)} open</span></li>
       {/if}
       {#if !hasTimed}
-        {#each plan.timeline as e, k (k)}
-          {#if e.type === 'meal'}{@render mealRow(e)}{/if}
+        {#each rows as e, k (k)}
+          {#if e.type === 'meal'}{@render mealRow(e)}{:else if e.type === 'wx'}{@render wxRow(e.marker)}{/if}
         {/each}
       {/if}
     </ol>
@@ -1503,6 +1553,96 @@
   .meal .ok {
     display: inline-flex;
     color: var(--color-success);
+  }
+  /* CA-17/CA-19 markers: lighter than events and meals (no card, no fill); a dotted bar, never a time range. */
+  .wx-allday {
+    list-style: none;
+    margin: 0 0 var(--space-2);
+    padding: 0;
+  }
+  .wx-marker {
+    display: grid;
+    grid-template-columns: 3rem 1fr;
+    align-items: center;
+    gap: var(--space-3);
+    min-height: var(--tap-target);
+    border-left: 1px dotted var(--color-border);
+    padding-left: var(--space-2);
+  }
+  .wx-marker .time {
+    font-size: var(--font-size-sm);
+  }
+  .wxbody {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-height: var(--tap-target);
+    padding: 0;
+    border: 0;
+    background: none;
+    text-align: left;
+    color: var(--color-text);
+    font-size: var(--font-size-md);
+    font-weight: var(--weight-regular);
+  }
+  .wxbody :global(svg) {
+    flex: none;
+    color: var(--color-text-muted);
+  }
+  .wxbody:focus-visible {
+    outline-offset: 2px;
+  }
+  .wx-marker.past .wxbody {
+    color: var(--color-text-muted);
+  }
+  /* CA-18 Severe Weather banner: warning colour is decorative (3 px left border and glyph), never the text. */
+  .wx-banner {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    width: 100%;
+    min-height: 56px;
+    margin: 0 0 var(--space-3);
+    padding: var(--space-2) var(--space-3);
+    text-align: left;
+    background: var(--color-surface-raised);
+    color: var(--color-text);
+    border: 1px solid var(--color-border);
+    border-left: 3px solid var(--color-warning);
+    border-radius: var(--radius-md);
+  }
+  .wxb-glyph {
+    display: inline-flex;
+    flex: none;
+    color: var(--color-warning);
+  }
+  .wxb-text {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .wxb-title {
+    font-size: var(--font-size-md);
+    font-weight: var(--weight-semibold);
+  }
+  .wxb-line,
+  .wxb-more {
+    font-size: var(--font-size-sm);
+    color: var(--color-text-muted);
+  }
+  .wxb-more {
+    flex: none;
+  }
+  .wday {
+    position: relative;
+  }
+  .wxdot {
+    position: absolute;
+    top: 2px;
+    right: 2px;
+    display: inline-flex;
+    color: var(--color-warning);
   }
   /* CA-7 Apps Launcher: a bounded container, separate from the agenda and the footer. */
   .launcher {

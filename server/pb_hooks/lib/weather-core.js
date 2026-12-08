@@ -818,6 +818,133 @@ function buildBrief(date, hourly, daily, alerts, prevBaseline, placeName, fallba
   };
 }
 
+// ---- aurora (SA-2026-017 CA-19, THREAT_MODEL T-108) -----------------------------------------------------
+
+// NOAA SWPC planetary K-index forecast: public, no key, fixed host, no request data about the owner.
+var KP_URL = "https://services.swpc.noaa.gov/products/noaa-planetary-k-index-forecast.json";
+var KP_MAX_BYTES = 256 * 1024;
+var KP_MIN = 5; // Milford / New England visibility threshold (G1 storm)
+var KP_CACHE_MS = 30 * MIN;
+var KP_SLOT_MS = 3 * HOUR;
+
+/**
+ * SWPC forecast JSON → [{ start, kp }] for predicted slots with an integer Kp ≥ KP_MIN. Accepts the
+ * array-of-arrays form (first row is the header) and the array-of-objects form. Anything else is dropped;
+ * no text from the feed is ever kept, only the validated number and the slot time (T-108).
+ */
+function parseKpForecast(json) {
+  var out = [];
+  if (!Array.isArray(json)) return out;
+  var cols = null;
+  for (var i = 0; i < json.length; i++) {
+    var r = json[i];
+    var time;
+    var kp;
+    var kind;
+    if (Array.isArray(r)) {
+      if (!cols) {
+        cols = { time: r.indexOf("time_tag"), kp: r.indexOf("kp"), obs: r.indexOf("observed") };
+        if (cols.time < 0 || cols.kp < 0) return [];
+        continue;
+      }
+      time = r[cols.time];
+      kp = r[cols.kp];
+      kind = cols.obs >= 0 ? r[cols.obs] : "predicted";
+    } else if (r && typeof r === "object") {
+      time = r.time_tag;
+      kp = r.kp;
+      kind = r.observed || "predicted";
+    } else continue;
+    if (kind !== "predicted") continue;
+    var start = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2})?$/.test(String(time || "")) ? Date.parse(String(time).replace(" ", "T") + (String(time).length === 16 ? ":00" : "") + "Z") : NaN;
+    var k = Math.floor(Number(kp) + 1e-6); // 4.67 is "5-", not yet Kp 5
+    if (!isFinite(start) || !isFinite(k) || k < KP_MIN || k > 9) continue;
+    out.push({ start: start, kp: k });
+  }
+  out.sort(function (a, b) {
+    return a.start - b.start;
+  });
+  return out;
+}
+
+/**
+ * Storm slots → evening windows [{ start, end, kp }] that are still ahead of `nowMs` and fall in local
+ * darkness (6 pm – 5 am at `offsetMin`): you cannot see the aurora by day. Contiguous slots join; kp is the max.
+ */
+function auroraWindows(slots, nowMs, offsetMin) {
+  var out = [];
+  var cur = null;
+  for (var i = 0; i < slots.length; i++) {
+    var s = slots[i];
+    var end = s.start + KP_SLOT_MS;
+    if (end <= nowMs) continue;
+    var h = local(s.start, offsetMin).hour;
+    if (h >= 5 && h < 18) {
+      cur = null;
+      continue;
+    }
+    if (cur && s.start <= cur.end) {
+      cur.end = end;
+      cur.kp = Math.max(cur.kp, s.kp);
+    } else {
+      cur = { start: s.start, end: end, kp: s.kp };
+      out.push(cur);
+    }
+  }
+  return out;
+}
+
+/** GET the SWPC forecast: fixed host, 10 s timeout, ≤ 256 KB, generic UA, cached 30 min. Throws on any failure. */
+function fetchKp(app, nowMs) {
+  var cache = app.store().get("weather.kp") || null;
+  if (cache && nowMs - cache.at < KP_CACHE_MS) return cache.slots;
+  var res = $http.send({ url: KP_URL, method: "GET", timeout: 10, headers: { "User-Agent": UA, Accept: "application/json" } });
+  if (res.statusCode < 200 || res.statusCode >= 300) throw new Error("SWPC HTTP " + res.statusCode);
+  var raw = String(res.raw || "");
+  if (raw.length > KP_MAX_BYTES) throw new Error("SWPC response too large");
+  var slots = parseKpForecast(JSON.parse(raw));
+  app.store().set("weather.kp", { at: nowMs, slots: slots });
+  return slots;
+}
+
+/**
+ * Stores each upcoming storm window as a `statement` alert `Aurora Kp N`
+ * (cap_id `aurora:<start ISO>`); earlier aurora records no longer predicted are deactivated. The shell
+ * renders only the integer Kp and the time (never any feed text).
+ */
+function refreshAurora(app, hash, owner, nowMs, off) {
+  var lib = require(__hooks + "/lib/agenda-core.js");
+  var wins = auroraWindows(fetchKp(app, nowMs), nowMs, off);
+  var seen = {};
+  for (var i = 0; i < wins.length; i++) {
+    var w = wins[i];
+    var iso = new Date(w.start).toISOString();
+    var id = lib.projectedId(hash, owner, "weather:aurora:" + iso);
+    seen[id] = true;
+    save(app, "weather_alerts", id, owner, {
+      cap_id: "aurora:" + iso,
+      event: "Aurora Kp " + w.kp,
+      kind: "statement",
+      headline: "Possible Northern Lights",
+      onset: iso,
+      ends: new Date(w.end).toISOString(),
+      active: true,
+    });
+  }
+  var old = app.findRecordsByFilter("weather_alerts", "owner = {:o} && active = true && cap_id ~ 'aurora:'", "", 100, 0, { o: owner });
+  for (var k = 0; k < old.length; k++) {
+    if (!seen[old[k].id]) {
+      old[k].set("active", false);
+      app.save(old[k]);
+    }
+  }
+  return wins.length;
+}
+
+function isAurora(a) {
+  return String((a && a.cap_id) || "").indexOf("aurora:") === 0;
+}
+
 // ---- place resolution (§3.3) ------------------------------------------------------------------------
 
 /** The current place, or the Milford fallback when there is none or its fix is older than 24 h. */
@@ -994,6 +1121,10 @@ function refreshOwner(app, hash, owner, nowMs) {
       slots: days[d].slots,
     });
   }
+  // CA-19: aurora is an enhancement, never a dependency: a SWPC failure changes nothing else.
+  guarded("aurora", function () {
+    refreshAurora(app, hash, owner, nowMs, off);
+  });
   return { hours: hourly7.length, alerts: active.length, fallback: place.fallback };
 }
 
@@ -1035,7 +1166,7 @@ function refreshAlerts(app, hash, owner, place, nowMs, off) {
   }
   var stale = app.findRecordsByFilter("weather_alerts", "owner = {:o} && active = true", "", 500, 0, { o: owner });
   for (var s = 0; s < stale.length; s++) {
-    if (!seen[stale[s].id]) {
+    if (!seen[stale[s].id] && !isAurora({ cap_id: stale[s].getString("cap_id") })) {
       stale[s].set("active", false);
       app.save(stale[s]);
     }
@@ -1054,7 +1185,9 @@ function maybeBrief(app, hash, owner, nowMs) {
   var date = briefDue(nowMs, off, settings, last);
   if (!date) return null;
   if (inQuietHours(settings, nowMs, off)) return null; // a brief moved into quiet hours waits (ADR-015 #3)
-  var alerts = app.findRecordsByFilter("weather_alerts", "owner = {:o} && deleted = false && active = true", "", 50, 0, { o: owner }).map(plain);
+  var alerts = app.findRecordsByFilter("weather_alerts", "owner = {:o} && deleted = false && active = true", "", 50, 0, { o: owner }).map(plain).filter(function (a) {
+    return !isAurora(a);
+  });
   var prevBaseline = last && last.content && last.content.baseline ? last.content.baseline : snap.baseline ? snap.baseline.days : null;
   var b = buildBrief(date, snap.hourly, snap.daily, alerts, prevBaseline, snap.place_name, snap.fallback);
   var content = b.content;
@@ -1132,6 +1265,13 @@ module.exports = {
   wetWindow: wetWindow,
   buildBrief: buildBrief,
   resolvePlace: resolvePlace,
+  KP_URL: KP_URL,
+  KP_MAX_BYTES: KP_MAX_BYTES,
+  parseKpForecast: parseKpForecast,
+  auroraWindows: auroraWindows,
+  fetchKp: fetchKp,
+  refreshAurora: refreshAurora,
+  isAurora: isAurora,
   refreshOwner: refreshOwner,
   refreshAlerts: refreshAlerts,
   maybeBrief: maybeBrief,

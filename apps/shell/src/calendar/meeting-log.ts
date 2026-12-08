@@ -44,6 +44,7 @@ export interface MeetingPlan {
 }
 
 /** One line, no control characters, <= 80 chars. */
+// eslint-disable-next-line no-control-regex
 export const sanitizeTitle = (t: string) => t.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
 
 /** `meeting:<eventId>:<YYYY-MM-DD>:<personId>`: the same meeting with the same person is the same key forever. */

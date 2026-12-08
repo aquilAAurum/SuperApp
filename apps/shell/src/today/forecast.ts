@@ -22,6 +22,8 @@ export interface ForecastSlot {
   out_why: string;
   drive: string;
   drive_why: string;
+  /** Measurable precipitation in the slot (qpf + snow + ice, inches); absent when none (CA-17). */
+  precip?: number;
 }
 
 export interface ForecastDay {
@@ -74,7 +76,9 @@ export function toForecastDays(records: readonly Record<string, unknown>[]): For
     const good: ForecastSlot[] = [];
     for (const s of slots as Record<string, unknown>[]) {
       if (!s || typeof s.t !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(s.t)) continue;
+      const precip = (num(s.qpf) ?? 0) + (num(s.snow) ?? 0) + (num(s.ice) ?? 0);
       good.push({
+        ...(precip > 0 ? { precip } : {}),
         t: s.t,
         temp: num(s.temp),
         pop: num(s.pop),
