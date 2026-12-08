@@ -90,7 +90,7 @@ export async function mockPocketBase(page: Page): Promise<MockServer> {
     }
     const json = (status: number, body: unknown) => route.fulfill({ status, headers: { ...cors, 'content-type': 'application/json' }, body: JSON.stringify(body) }).catch(() => undefined);
     if (url.pathname === '/api/sa/ops' && req.method() === 'POST') {
-      const res = state.ops.apply(req.postDataJSON());
+      const res = state.ops.applyClient(req.postDataJSON());
       if (state.opsDelayMs) await new Promise((r) => setTimeout(r, state.opsDelayMs));
       return json(res.status, res.body);
     }

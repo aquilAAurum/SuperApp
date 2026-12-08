@@ -17,6 +17,7 @@
     glanceProgress,
     initialsOf,
     isFyi,
+    routeOfLink,
     isOpen,
     minutesOf,
     nowNext,
@@ -150,8 +151,13 @@
   };
 
   /** Domain hue per source app (spec §3); unknown apps use the accent. */
-  const domainOf = (app: string) => (app === 'contacts' ? 'contacts' : app === 'eatwell' ? 'health' : app === 'weather' || app === 'news' ? 'news' : 'accent');
+  const domainOf = (app: string) => (app === 'contacts' ? 'contacts' : app === 'eatwell' ? 'health' : app === 'weather' || app === 'news' || app === 'aerie' ? 'news' : 'accent');
   const glanceFor = (app: string): Glance | undefined => $glances.find((g) => g.app_id === app);
+  /** The route inside the app that its own glance links to (Aerie's town alert); '/' otherwise. T-75: own app only. */
+  const glanceRoute = (app: string): string => {
+    const g = glanceFor(app);
+    return g?.deep_link && appOfLink(g.deep_link) === app ? routeOfLink(g.deep_link) : '/';
+  };
 
   /** One live metric per app tile (spec §4.6). */
   function metric(appId: string): { text: string; alert: boolean; testid?: string; progress?: number | null; detail?: string | null } {
@@ -587,7 +593,7 @@
         {#each apps as { status, bundle } (status.appId)}
           {@const m = metric(status.appId)}
           <li>
-            <button type="button" class="tile dom-{domainOf(status.appId)}" data-testid={`tile-${status.appId}`} data-state={status.state} disabled={status.state === 'disabled'} onclick={() => onOpen(status.appId)}>
+            <button type="button" class="tile dom-{domainOf(status.appId)}" data-testid={`tile-${status.appId}`} data-state={status.state} disabled={status.state === 'disabled'} onclick={() => onOpen(status.appId, glanceRoute(status.appId))}>
               <span class="well" aria-hidden="true"><Glyph name={status.appId} /></span>
               <span class="tname">{bundle!.manifest.name}</span>
               <span class="tmetric num" class:alert={m.alert} data-testid={m.testid}>{m.text}</span>

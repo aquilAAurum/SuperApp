@@ -15,6 +15,13 @@ var RESERVED = ["id", "version", "deleted", "owner", "origin_device", "created",
  */
 var SYNCED_MARKER_FIELDS = ["version", "deleted", "owner", "origin_device"];
 
+/**
+ * Server-derived collections (written only by hooks on the mini PC). They carry the synced markers so
+ * the phone mirrors them read-only, which would otherwise make them look writable through ops (T-80,
+ * T-86: a forged op must not write fake items or source health). applyOp refuses them for every user.
+ */
+var SERVER_DERIVED = ["aerie_items", "aerie_feeds", "weather_snapshots", "weather_alerts", "weather_briefs", "core_forecast"];
+
 function isObject(v) {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
@@ -90,6 +97,7 @@ function applyOp(store, op, ctx) {
     return replay;
   }
 
+  if (SERVER_DERIVED.indexOf(op.collection) >= 0) return err(403, "SCOPE_DENIED", "collection is written by the server only");
   if (!store.isSynced(op.collection)) return err(403, "SCOPE_DENIED", "collection is not writable through ops");
 
   var existing = store.findRecord(op.collection, op.recordId);
@@ -126,4 +134,4 @@ function applyOp(store, op, ctx) {
   return res;
 }
 
-module.exports = { applyOp: applyOp, validateOp: validateOp, cleanPayload: cleanPayload, SYNCED_MARKER_FIELDS: SYNCED_MARKER_FIELDS, RESERVED: RESERVED };
+module.exports = { applyOp: applyOp, validateOp: validateOp, cleanPayload: cleanPayload, SYNCED_MARKER_FIELDS: SYNCED_MARKER_FIELDS, SERVER_DERIVED: SERVER_DERIVED, RESERVED: RESERVED };
