@@ -18,6 +18,7 @@
       "recipes.import",
       "core.dietary_profile.read",
       "core.dietary_profile.write",
+      "core.people.read",
       "device.haptics"
     ]
   },
@@ -32,7 +33,9 @@
       "recipes.menu.send",
       "recipes.groceries.send"
     ],
-    "listens": []
+    "listens": [
+      "eatwell.recipes.export"
+    ]
   },
   "deepLinks": [
     "/recipe/:id",
