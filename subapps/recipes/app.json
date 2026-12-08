@@ -1,0 +1,53 @@
+{
+  "id": "recipes",
+  "name": "Recipe Book",
+  "version": "0.1.0",
+  "sdk": ">=1.8 <2.0",
+  "entry": "index.html",
+  "formFactors": [
+    "phone",
+    "tablet"
+  ],
+  "scopes": {
+    "required": [
+      "data.own",
+      "nav.open"
+    ],
+    "optional": [
+      "apps.launch",
+      "recipes.import",
+      "core.dietary_profile.read",
+      "core.dietary_profile.write",
+      "device.haptics"
+    ]
+  },
+  "collections": [
+    "recipes_recipes",
+    "recipes_events",
+    "recipes_event_items",
+    "recipes_event_guests"
+  ],
+  "events": {
+    "emits": [
+      "recipes.menu.send",
+      "recipes.groceries.send"
+    ],
+    "listens": []
+  },
+  "deepLinks": [
+    "/recipe/:id",
+    "/import?url"
+  ],
+  "intents": [
+    {
+      "action": "share.receive",
+      "types": [
+        "text/plain"
+      ]
+    }
+  ],
+  "car": null,
+  "background": {
+    "tasks": []
+  }
+}
