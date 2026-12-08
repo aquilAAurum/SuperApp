@@ -72,8 +72,11 @@ describe('TodayService', () => {
     await today.dismissSuggestion('reach:person000000001');
     await today.reload();
     expect(today.items.get().find((i) => i.title === 'Lunch')).toMatchObject({ start: '2026-11-28T12:00', end: '2026-11-28T12:30', source_app: 'shell' });
-    expect([...today.dismissed.get()]).toEqual(['lunch', 'reach:person000000001']);
-    expect(JSON.parse(prefs.get(PREF_DISMISSED)!)).toEqual({ day: '2026-11-28', keys: ['lunch', 'reach:person000000001'] });
+    expect([...today.dismissed.get()]).toEqual(['lunch', 'reach:person000000001', 'reach:*']);
+    expect(JSON.parse(prefs.get(PREF_DISMISSED)!)).toEqual({ day: '2026-11-28', keys: ['lunch', 'reach:person000000001', 'reach:*'] });
+    await today.undismissSuggestion(['reach:person000000001', 'reach:*']);
+    expect([...today.dismissed.get()]).toEqual(['lunch']);
+    expect(JSON.parse(prefs.get(PREF_DISMISSED)!)).toEqual({ day: '2026-11-28', keys: ['lunch'] });
     prefs.set(PREF_DISMISSED, JSON.stringify({ day: '2026-11-27', keys: ['lunch'] }));
     await today.loadDismissed();
     expect(today.dismissed.get().size).toBe(0);
@@ -111,6 +114,28 @@ describe('TodayService', () => {
     await today.cancelReachOut(id);
     await today.reload();
     expect(today.items.get()).toHaveLength(0);
+  });
+
+  it('CA-22: accepting a scheduled free-slot suggestion books the timed call on its day and removes the all-day reminder', async () => {
+    const { today } = setup();
+    const rid = await today.scheduleReachOut('abcdefghij12345', 'Ava Torres', '2026-11-29', 'reachout000002');
+    await today.reload();
+    expect(today.items.get().find((i) => i.id === rid)).toMatchObject({ deep_link: 'superapp://contacts/person/abcdefghij12345' });
+    await today.acceptSuggestion({
+      key: `sched:2026-11-29:${rid}`,
+      title: 'Call Ava T.',
+      kind: 'task',
+      startMin: 9 * 60,
+      endMin: 9 * 60 + 15,
+      day: '2026-11-29',
+      reminderId: rid,
+      person: 'abcdefghij12345',
+      deepLink: 'superapp://contacts/person/abcdefghij12345',
+    });
+    await today.reload();
+    const items = today.items.get();
+    expect(items.find((i) => i.id === rid)).toBeUndefined();
+    expect(items.filter((i) => i.title === 'Call Ava T.')).toEqual([expect.objectContaining({ start: '2026-11-29T09:00', end: '2026-11-29T09:15', all_day: false })]);
   });
 
   it('P23-W2/W7: forecast stays empty until Today has loaded it; a failed read is simply no forecast', async () => {

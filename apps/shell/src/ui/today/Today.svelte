@@ -158,6 +158,12 @@
   // ADR-012 #5: local suggestions, never synced; Accept makes a normal item, Dismiss hides it today.
   const suggestions = $derived(suggestBlocks(plan, piles, $glances, $now, $dismissed));
 
+  async function dismiss(sg: Suggestion) {
+    const undoKeys = sg.key.startsWith('reach:') ? [sg.key, 'reach:*'] : [sg.key];
+    await shell.today.dismissSuggestion(sg.key);
+    showToast(`Dismissed ${sg.title} for today.`, 'info', 5000, { label: 'Undo', run: () => void shell.today.undismissSuggestion(undoKeys).catch(() => undefined) });
+  }
+
   async function accept(sg: Suggestion) {
     try {
       await shell.today.acceptSuggestion(sg);
@@ -553,14 +559,14 @@
     {#if suggestions.length}
       <ul class="suggest" aria-label="Suggested" data-testid="suggestions">
         {#each suggestions as sg (sg.key)}
-          <li class="sg" data-testid={`suggest-${sg.key}`}>
+          <li class="sg swipeable" use:swipeResolve={{ enabled: true, onResolve: () => void dismiss(sg), onArm: () => shell.tick() }} data-testid={`suggest-${sg.key}`}>
             <time class="time num">{fmtClock(sg.startMin)}</time>
             <div class="sgbody">
               <span class="t">{sg.title}</span>
               <span class="meta">Suggested · {sg.reason}</span>
             </div>
             <button type="button" class="sgadd" onclick={() => accept(sg)} aria-label={`Add ${sg.title} at ${fmtClock(sg.startMin)}`}>Add</button>
-            <button type="button" class="link" onclick={() => shell.today.dismissSuggestion(sg.key)} aria-label={`Not today: ${sg.title}`}>Not today</button>
+            <button type="button" class="link" onclick={() => void dismiss(sg)} aria-label={`Not today: ${sg.title}`}>Not today</button>
           </li>
         {/each}
       </ul>

@@ -234,7 +234,7 @@ export class TodayService {
     const { record } = await this.deps.sync.data.create(
       'shell',
       'core_agenda',
-      { kind: 'reminder', title, start: day, end: '', all_day: true, status: 'open', priority: 0, source_app: 'shell', person: personId },
+      { kind: 'reminder', title, start: day, end: '', all_day: true, status: 'open', priority: 0, source_app: 'shell', person: personId, deep_link: `superapp://contacts/person/${personId}` },
       recordId,
     );
     this.deps.logger.info('today.reachout_scheduled', { days: Math.round((Date.parse(day) - Date.parse(ymd(this.clock()))) / 86_400_000) });
@@ -259,14 +259,24 @@ export class TodayService {
   async dismissSuggestion(key: string): Promise<void> {
     const keys = new Set(this.dismissed.get());
     keys.add(key);
+    if (key.startsWith('reach:')) keys.add('reach:*'); // one reach-out suggestion per day, no whac-a-mole
     this.dismissed.set(keys);
     await this.deps.setPref(PREF_DISMISSED, JSON.stringify({ day: ymd(this.clock()), keys: [...keys] }));
     this.deps.logger.info('today.suggestion_dismissed', { kind: key.split(':')[0] });
   }
 
+  /** Undo of {@link dismissSuggestion}: restores exactly the given keys. */
+  async undismissSuggestion(keysToRemove: readonly string[]): Promise<void> {
+    const keys = new Set(this.dismissed.get());
+    for (const k of keysToRemove) keys.delete(k);
+    this.dismissed.set(keys);
+    await this.deps.setPref(PREF_DISMISSED, JSON.stringify({ day: ymd(this.clock()), keys: [...keys] }));
+  }
+
   /** Accept a suggested block: it becomes an ordinary shell item, and stops being suggested. */
-  async acceptSuggestion(s: { key: string; title: string; kind: 'event' | 'task'; startMin: number; endMin: number; person?: string; deepLink?: string }): Promise<void> {
-    await this.quickAdd({ title: s.title, kind: s.kind, day: ymd(this.clock()), timeMin: s.startMin, durationMin: s.endMin - s.startMin, ...(s.person ? { person: s.person } : {}), ...(s.deepLink ? { deepLink: s.deepLink } : {}) });
+  async acceptSuggestion(s: { key: string; title: string; kind: 'event' | 'task'; startMin: number; endMin: number; person?: string; deepLink?: string; day?: string; reminderId?: string }): Promise<void> {
+    await this.quickAdd({ title: s.title, kind: s.kind, day: s.day ?? ymd(this.clock()), timeMin: s.startMin, durationMin: s.endMin - s.startMin, ...(s.person ? { person: s.person } : {}), ...(s.deepLink ? { deepLink: s.deepLink } : {}) });
+    if (s.reminderId) await this.cancelReachOut(s.reminderId).catch(() => undefined);
     await this.dismissSuggestion(s.key);
     this.deps.logger.info('today.suggestion_accepted', { kind: s.key.split(':')[0] });
   }

@@ -86,6 +86,7 @@
     scheduling = true;
     try {
       const id = await shell.today.scheduleReachOut(sheet.personId, sheet.name, day, newRecordId());
+      if (day > ymd(new Date())) void shell.today.dismissSuggestion(`reach:${sheet.personId}`).catch(() => undefined);
       showToast(`Reach-out for ${first} set for ${label}.`, 'info', 6000, { label: 'Undo', run: () => void shell.today.cancelReachOut(id).catch(() => undefined) });
       close();
     } catch {
