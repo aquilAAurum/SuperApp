@@ -134,7 +134,18 @@ jobs:
           node-version-file: .nvmrc
       - name: Run tools/install-windows.ps1 (no winget, no service, no Tailscale)
         shell: powershell
-        run: .\tools\install-windows.ps1 -InstallDir "$env:RUNNER_TEMP\pocketbase" -SkipTools -SkipTailscale -NoService
+        run: .\tools\install-windows.ps1 -InstallDir "$env:RUNNER_TEMP\pocketbase" -NtfyDir "$env:RUNNER_TEMP\ntfy" -SkipTools -SkipTailscale -NoService
+      - name: Start the installed ntfy with the generated server.yml (catches invalid YAML)
+        shell: powershell
+        run: |
+          $ntfyDir = "$env:RUNNER_TEMP\ntfy"
+          $p = Start-Process -FilePath "$ntfyDir\ntfy.exe" -ArgumentList @('serve', '--config', "$ntfyDir\server.yml") -RedirectStandardOutput "$ntfyDir\out.log" -RedirectStandardError "$ntfyDir\err.log" -PassThru
+          $healthy = $false
+          for ($i = 0; $i -lt 40 -and -not $healthy; $i++) {
+            try { $healthy = [bool](Invoke-RestMethod http://127.0.0.1:8091/v1/health -TimeoutSec 2).healthy } catch { Start-Sleep -Milliseconds 500 }
+          }
+          if (-not $healthy) { Get-Content "$ntfyDir\server.yml", "$ntfyDir\out.log", "$ntfyDir\err.log"; Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue; exit 1 }
+          Stop-Process -Id $p.Id -Force
       - name: Start the installed PocketBase and run the integration tests against it
         shell: powershell
         run: |

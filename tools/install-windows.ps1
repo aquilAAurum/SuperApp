@@ -183,6 +183,11 @@ if (-not $SkipNtfy) {
 }
 
 # --- 3. Migrations and hooks ------------------------------------------------
+# A running service holds pb_data open; stop it before migrating (section 5 restarts it).
+if (-not $NoService) {
+  $svc = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
+  if ($svc -and $svc.Status -eq 'Running') { Stop-Service -Name $ServiceName }
+}
 foreach ($dir in 'pb_migrations', 'pb_hooks') {
   $dest = Join-Path $InstallDir $dir
   if (Test-Path $dest) { Remove-Item -Recurse -Force $dest }
@@ -235,9 +240,11 @@ if (-not $NoService) {
 # --- 5b. ntfy service --------------------------------------------------------
 # Listens on localhost only; the phone's ntfy app reaches it over the tailnet (section 6).
 function Write-NtfyConfig([string]$BaseUrl) {
+  # Single-quoted YAML keeps Windows backslashes literal (double quotes would read \s, \c as escapes).
+  $cachePath = (Join-Path $NtfyDir 'cache.db').Replace("'", "''")
   $lines = @(
     "listen-http: `"127.0.0.1:$NtfyPort`"",
-    "cache-file: `"$(Join-Path $NtfyDir 'cache.db')`"",
+    "cache-file: '$cachePath'",
     'cache-duration: "24h"',
     'behind-proxy: true'
   )
@@ -288,7 +295,11 @@ if (-not $SkipTailscale -and (Get-Command tailscale -ErrorAction SilentlyContinu
 
 # PocketBase needs to know where ntfy is: localhost to publish, the tailnet URL to tell the phone.
 if (-not $SkipNtfy -and -not $NoService) {
-  $envExtra = @("SUPRA_NTFY_URL=http://127.0.0.1:$NtfyPort")
+  # Keep any env vars already set on the service; only replace the two ntfy ones.
+  $existingEnv = @(& nssm get $ServiceName AppEnvironmentExtra 2>$null)
+  if ($LASTEXITCODE -ne 0) { $existingEnv = @() }
+  $envExtra = @($existingEnv | ForEach-Object { "$_".Trim() } | Where-Object { $_ -and $_ -notlike 'SUPRA_NTFY_URL=*' -and $_ -notlike 'SUPRA_NTFY_PUBLIC_URL=*' })
+  $envExtra += "SUPRA_NTFY_URL=http://127.0.0.1:$NtfyPort"
   if ($ntfyPublicUrl) { $envExtra += "SUPRA_NTFY_PUBLIC_URL=$ntfyPublicUrl" }
   & nssm set $ServiceName AppEnvironmentExtra @envExtra | Out-Null
   Restart-Service -Name $ServiceName -ErrorAction SilentlyContinue

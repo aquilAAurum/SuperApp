@@ -3,15 +3,18 @@
 // bottom fetches with $http and writes glances. Logs never carry headlines or URLs, only counts.
 
 var MAX_BYTES = 1024 * 1024;
+/** Only YouTube channel pages (channel-id discovery) may be bigger: they run past 1 MB. Feeds stay at MAX_BYTES. */
+var MAX_YOUTUBE_HTML_BYTES = 4 * 1024 * 1024;
 var MAX_AGE_MS = 48 * 3600 * 1000;
 var HEADLINES = 2;
 
 /** Starter sources (Nick, 2026-11-29). Settings → Digest offers them when the list is empty. */
 var STARTERS = [
-  { name: "Milford Daily News", kind: "feed", input: "https://www.milforddailynews.com/section/feed" },
-  { name: "Milford Free Press", kind: "feed", input: "https://www.milfordfreepress.com/categories/news/feed/" },
-  { name: "Milford TV", kind: "youtube", input: "https://www.youtube.com/user/MyMilfordTV" },
-  { name: "Local Raydio", kind: "youtube", input: "https://www.youtube.com/@LocalRaydio" },
+  { name: "Milford Daily News", kind: "feed", input: "https://news.google.com/rss/search?q=site:milforddailynews.com&hl=en-US&gl=US&ceid=US:en" },
+  { name: "Milford Free Press", kind: "feed", input: "https://news.google.com/rss/search?q=site:milfordfreepress.com&hl=en-US&gl=US&ceid=US:en" },
+  { name: "Milford TV", kind: "youtube", input: "https://www.youtube.com/channel/UCDLGK0i4xf5qqHxdohy8Mng" },
+  { name: "Local Raydio", kind: "youtube", input: "https://www.youtube.com/channel/UCTdvqBrWgImytR7wLZY8NtA" },
+  { name: "Town of Milford News", kind: "feed", input: "https://www.milfordma.gov/RSSFeed.aspx?ModID=1&CID=All-newsflash.xml" },
 ];
 
 var MAX_HOPS = 5;
@@ -223,10 +226,11 @@ function fetchChecked(send, url, opts) {
   }
 }
 
-/** T-79 / F-2: the 1 MB cap, from the declared Content-Length first, then the bytes received. */
-function sizeError(headers, length) {
+/** T-79 / F-2: the size cap (1 MB unless `max` is given), from the declared Content-Length first, then the bytes received. */
+function sizeError(headers, length, max) {
+  var cap = max || MAX_BYTES;
   var declared = Number(header(headers, "Content-Length"));
-  if ((declared && declared > MAX_BYTES) || length > MAX_BYTES) return "response over 1 MB";
+  if ((declared && declared > cap) || length > cap) return "response over " + cap / (1024 * 1024) + " MB";
   return null;
 }
 
@@ -386,11 +390,11 @@ var HEADERS = { "User-Agent": "Supra-digest/1.0", Accept: "application/rss+xml, 
  * bytes are turned into text. `toText` turns the body into a string (PocketBase's `toString`).
  */
 function makeFetchText(send, toText, opts) {
-  return function (url) {
+  return function (url, o) {
     var r = fetchChecked(send, url, opts);
     var res = r.res;
     if (res.statusCode < 200 || res.statusCode >= 300) throw new Error("HTTP " + res.statusCode);
-    var tooBig = sizeError(res.headers, res.body ? res.body.length : 0);
+    var tooBig = sizeError(res.headers, res.body ? res.body.length : 0, o && o.maxBytes);
     if (tooBig) throw new Error(tooBig);
     return toText(res.body);
   };
@@ -409,8 +413,8 @@ function pbSend(url) {
   return $http.send({ url: url, method: "GET", timeout: 10, headers: HEADERS });
 }
 
-function fetchText(url) {
-  return makeFetchText(pbSend, toString)(url);
+function fetchText(url, o) {
+  return makeFetchText(pbSend, toString)(url, o);
 }
 
 /** Resolves a source's feed URL once (homepage discovery, /feed/ and /rss, or YouTube's channel id). */
@@ -421,7 +425,7 @@ function resolveFeed(src, fetchFn) {
     if (!page) return { url: null, error: "Not a YouTube channel, /user/ link or @handle" };
     var direct = /channel\/(UC[0-9A-Za-z_-]{22})/.exec(page);
     if (direct) return { url: youtubeFeed(direct[1]) };
-    var id = youtubeChannelId(get(page));
+    var id = youtubeChannelId(get(page, { maxBytes: MAX_YOUTUBE_HTML_BYTES }));
     return id ? { url: youtubeFeed(id) } : { url: null, error: "Channel id not found on the page" };
   }
   var u = safeUrl(src.input);
@@ -509,6 +513,7 @@ module.exports = {
   STARTERS: STARTERS,
   MAX_AGE_MS: MAX_AGE_MS,
   MAX_BYTES: MAX_BYTES,
+  MAX_YOUTUBE_HTML_BYTES: MAX_YOUTUBE_HTML_BYTES,
   MAX_HOPS: MAX_HOPS,
   safeUrl: safeUrl,
   checkUrl: checkUrl,
