@@ -46,16 +46,33 @@
       details.c-form summary { cursor: pointer; min-height: 40px; display: flex; align-items: center; }
       .c-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
       .c-people-top { position: sticky; top: 0; z-index: 2; background: var(--bg); padding: 4px 0 8px; display: grid; gap: 8px; }
-      .c-seg { display: grid; grid-template-columns: repeat(4, 1fr); border: 1px solid var(--border); border-radius: var(--r); overflow: hidden; }
-      .c-seg-btn { border: 0; border-radius: 0; border-left: 1px solid var(--border); background: var(--surface); min-height: 44px; padding: 4px 6px; display: flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1.15; font-size: .85rem; }
+      .c-seg { display: grid; grid-template-columns: repeat(5, 1fr); border: 1px solid var(--border); border-radius: var(--r); overflow: hidden; }
+      .c-seg-btn { border: 0; border-radius: 0; border-left: 1px solid var(--border); background: var(--surface); min-height: 44px; padding: 4px 2px; min-width: 0; overflow-wrap: anywhere; display: flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1.15; font-size: .85rem; }
       .c-seg-btn:first-child { border-left: 0; }
       .c-seg-btn[aria-pressed='true'] { background: var(--accent); color: var(--accent-text); font-weight: 600; }
       .c-seg-n { font-size: .75rem; opacity: .8; font-variant-numeric: tabular-nums; }
-      .c-letters { display: flex; gap: 2px; overflow-x: auto; scrollbar-width: none; }
-      .c-letter-btn { min-height: 40px; min-width: 32px; padding: 0 6px; border: 0; background: none; color: var(--accent); font-weight: 600; flex: none; }
+      /* C21-5: sticky right-edge Rolodex index rail; the rail itself never scrolls the page (touch-action: none). */
+      .c-rail { position: fixed; right: 0; top: 190px; bottom: 76px; z-index: 3; width: 32px; display: flex; flex-direction: column; justify-content: space-between; padding: 2px 0; background: var(--bg); border-left: 1px solid var(--border); border-radius: var(--r) 0 0 var(--r); touch-action: none; user-select: none; -webkit-user-select: none; }
+      .c-rail-btn { flex: 1 1 0; min-height: 0; min-width: 32px; padding: 0; border: 0; border-radius: 0; background: none; color: var(--accent); font-size: .75rem; font-weight: 600; line-height: 1; touch-action: none; }
+      .c-rail-btn[aria-current='true'] { background: var(--accent); color: var(--accent-text); }
+      .c-rail-pill { position: fixed; right: 48px; top: 50%; transform: translateY(-50%); z-index: 4; min-width: 64px; padding: 10px 18px; border-radius: 999px; background: var(--text); color: var(--bg); font-size: 2rem; font-weight: 700; text-align: center; pointer-events: none; }
+      #main.c-has-rail { padding-right: 44px; }
+      .c-pair-card { background: var(--surface); border-radius: var(--r); padding: 8px 12px; display: grid; gap: 4px; }
+      .c-pair-card .c-actions { margin: 4px 0 0; }
+      .c-ichips { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 8px; }
+      .c-ichip { display: inline-flex; align-items: center; gap: 2px; border: 1px solid var(--border); background: var(--surface); border-radius: 999px; padding: 0 0 0 12px; min-height: 40px; }
+      .c-ichip button { border: 0; background: none; min-height: 40px; min-width: 40px; padding: 0 8px; border-radius: 999px; }
+      .c-trail { background: var(--surface); border-left: 4px solid var(--success); border-radius: 6px; padding: 8px 12px; margin: 8px 0; font-size: .92rem; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+      .c-ms { background: var(--surface); border-radius: var(--r); padding: 8px 12px; margin: 12px 0; }
+      .c-ms ul { list-style: none; margin: 4px 0 0; padding: 0; display: grid; gap: 4px; }
+      .c-ms li { display: flex; justify-content: space-between; gap: 8px; font-size: .92rem; }
+      .c-ms .c-done { color: var(--success); font-weight: 600; }
+      .c-ms .c-ms-n { color: var(--muted); font-variant-numeric: tabular-nums; }
+      .c-sf-wide { flex-basis: 100%; }
+      .c-group-h { font-size: .8rem; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 16px 0 6px; }
       .c-letter { position: static; margin: 16px 0 6px; font-size: .9rem; color: var(--muted); }
       .c-letter:focus { outline: none; }
-      .c-letter { scroll-margin-top: 170px; }
+      .c-letter { scroll-margin-top: 130px; }
       .c-badge { display: inline-block; font-size: .8rem; font-weight: 600; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface); margin: 0 6px 6px 0; }
       .c-surprise { color: var(--warning); font-weight: 600; }
       .c-inline-select { min-height: 40px; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 0 8px; }
