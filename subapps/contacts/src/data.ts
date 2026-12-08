@@ -11,6 +11,10 @@
 import { BridgeError, type SuperApp } from '@superapp/sdk';
 import { COLLECTIONS, emptyRaw, type CollectionKey, type Raw } from './model.ts';
 
+export type { EnrichmentProposal, OrgNewsItem } from './model.ts';
+
+/** S4 collections: a server without the 1766600000 migration (or an offline mirror) just has none. */
+const OPTIONAL = new Set<CollectionKey>(['enrichment', 'orgNews']);
 const PAGE = 500;
 export const CALL_TIMEOUT_MS = 120_000;
 const RETRIES = 3;
@@ -61,7 +65,7 @@ export async function watchAll(sa: SuperApp, onChange: (raw: Raw) => void, onSta
     let done = 0;
     for (const k of which) {
       if (report) onState({ phase: 'loading', done, total: which.length });
-      (raw as unknown as Record<string, unknown[]>)[k] = await listAll(sa, COLLECTIONS[k]);
+      (raw as unknown as Record<string, unknown[]>)[k] = OPTIONAL.has(k) ? await listAll(sa, COLLECTIONS[k]).catch(() => (raw as unknown as Record<string, unknown[]>)[k] ?? []) : await listAll(sa, COLLECTIONS[k]);
       done++;
     }
     onChange({ ...raw });
@@ -95,8 +99,12 @@ export async function watchAll(sa: SuperApp, onChange: (raw: Raw) => void, onSta
   // Subscribing makes the shell track each collection and catch up from the server in the background.
   const subs: string[] = [];
   for (const k of keys) {
-    const r = await withRetry(() => sa.call<{ subscriptionId: string }>('data.subscribe', { collection: COLLECTIONS[k] }, { timeoutMs: CALL_TIMEOUT_MS }));
-    subs.push(r.subscriptionId);
+    try {
+      const r = await withRetry(() => sa.call<{ subscriptionId: string }>('data.subscribe', { collection: COLLECTIONS[k] }, { timeoutMs: CALL_TIMEOUT_MS }));
+      subs.push(r.subscriptionId);
+    } catch (err) {
+      if (!OPTIONAL.has(k)) throw err;
+    }
   }
   run(keys, true);
   return {

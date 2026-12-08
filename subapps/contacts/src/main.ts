@@ -85,6 +85,11 @@ import {
   findOrphanedOrgs,
   planMerge,
   defaultSurvivor,
+  proposedFactsFor,
+  orgNewsFor,
+  orgNewsSinceTouch,
+  type OrgNewsItem,
+  type EnrichmentProposal,
   type Circle,
   type HealthModel,
   type MergeOverrides,
@@ -169,12 +174,16 @@ function say(text: string): void {
 
 function go(next: View, push = true): void {
   if (push && !(view.name === next.name && view.name !== 'card')) history.push(view);
+  if (!(next.name === 'card' && view.name === 'card' && next.id === view.id)) graphReturn = null;
   view = next;
   render(true);
 }
 function back(): void {
+  const ret = view.name === 'card' ? graphReturn : null;
+  graphReturn = null;
   view = history.pop() ?? { name: 'today' };
   render(true);
+  if (ret && model) openGraph(ret); // "Open card" from the graph: Back returns to the same selection
 }
 
 /*
@@ -254,6 +263,8 @@ const GLYPH: Record<string, () => SVGSVGElement> = {
   dormant: () => glyph([['path', { d: 'M11 2.5a6 6 0 1 0 2.5 8A5 5 0 0 1 11 2.5z' }]]),
   executive: () => glyph([['path', { d: 'M3 11.5 8 5l5 6.5z', ...SOLID }]]),
   check: () => glyph([['path', { d: 'M3 8.5 6.5 12 13 4.5', 'stroke-width': '2' }]]),
+  sparkle: () => glyph([['path', { d: 'M8 1.5 9.8 6.2 14.5 8 9.8 9.8 8 14.5 6.2 9.8 1.5 8 6.2 6.2z', ...SOLID }]]),
+  external: () => glyph([['path', { d: 'M9 2.5h4.5V7M13.5 2.5 7.5 8.5M12 9.5v3.5H3V4h3.5' }]]),
 };
 const CIRCLE_NAME: Record<Circle, string> = {
   inner: 'Circle: Inner, close contact',
@@ -588,6 +599,8 @@ function renderCard(m: Model, id: string, mode?: CardMode): Node[] {
     );
   }
   if (doc) out.push(...doc.note);
+  if (doc && e.kind === 'organization' && o) out.push(orgExtras(id));
+  if (doc && e.kind === 'person') out.push(...(newsSinceTouchSection(m, id) ?? []));
   if (pendingAddEmail?.id === id && !mode) out.push(addEmailNotice(m, id, pendingAddEmail.email));
   if (e.kind === 'person' && !mode) out.push(...contextNotice(m, id));
   if (e.kind === 'person' && mode === 'contexts') out.push(contextsForm(m, id));
@@ -1198,6 +1211,8 @@ function logForm(m: Model, id: string): HTMLElement {
       if (!ok) return;
       applyLocal({ interaction: created ?? { ...w.interaction, id: `local${Date.now()}` }, ...(p && w.personPatch ? { person: { id: p.id, patch: w.personPatch } } : {}) });
       go({ name: 'card', id }, false);
+      const news = model ? orgNewsSinceTouch(model, id) : null;
+      if (news?.mode === 'caught_up' && news.orgTitle) say(`Caught up on ${news.orgTitle} news`);
     });
   });
   queueMicrotask(() => group.querySelector('button')?.focus());
@@ -1229,54 +1244,159 @@ async function write(form: HTMLFormElement, fn: () => Promise<unknown>, ok: stri
 
 // ------------------------------------------------------------------ graph (full-screen overlay)
 let graph: { destroy(): void } | null = null;
-function openGraph(focusId?: string): void {
+/** Discovery Graph v2 view state kept while the graph is re-mounted (hub toggle, link added) or left and re-entered. */
+const HIDE_HUBS_KEY = 'contacts.graph.hideCatchAll';
+const gstate: { hops: 1 | 2; trustedOnly: boolean; selectedId: string | null; hideCatchAll: boolean } = {
+  hops: 1,
+  trustedOnly: false,
+  selectedId: null,
+  hideCatchAll: readHideCatchAll(),
+};
+/** Entity whose graph selection Back from an opened card should restore (D03 C.3 "Open card"). */
+let graphReturn: string | null = null;
+function readHideCatchAll(): boolean {
+  try {
+    return localStorage.getItem(HIDE_HUBS_KEY) !== 'false';
+  } catch {
+    return true; // sandboxed opaque-origin iframe: localStorage throws
+  }
+}
+function hideCatchAllPref(): boolean {
+  return gstate.hideCatchAll;
+}
+function setHideCatchAllPref(on: boolean): void {
+  gstate.hideCatchAll = on; // in-memory so the choice sticks even when storage is unavailable
+  try {
+    localStorage.setItem(HIDE_HUBS_KEY, String(on));
+  } catch {
+    /* private mode: the choice lasts for this session only */
+  }
+}
+/** Re-draw the graph in place from the current model, keeping selection, focus and positions. */
+function remountGraph(selectId: string | null, highlightId?: string): void {
+  graph?.destroy();
+  graph = null;
+  openGraph(selectId ?? undefined, highlightId);
+}
+/** "+ Link … here" from the graph drawer: reuse or create the entity, add the edge, offer Undo. */
+async function graphAddLink(req: { fromId: string; name: string; kind: string; relation: string }): Promise<{ ok: boolean; error?: string }> {
+  const m = model;
+  if (!m) return { ok: false, error: "Contacts isn't ready yet." };
+  const kind = req.kind as AddKind;
+  const plan = planLinkedAdd(m, req.fromId, req.name, kind, req.relation);
+  if (!plan.ok) return { ok: false, error: /already linked/.test(plan.error) ? 'Those two are already linked.' : plan.error };
+  const from = m.entities.get(req.fromId);
+  if (!from) return { ok: false, error: 'That node is no longer in Contacts.' };
+  const undo: MergeWrite[] = [];
+  let target = plan.existing ?? '';
+  try {
+    if (!target) {
+      const ent = (await sa.data.create<Record<string, unknown>>(COLLECTIONS.entities, { kind, kind_source: 'default', title: plan.title, title_key: plan.title.toLowerCase() })).record;
+      target = String(ent.id);
+      undo.push({ op: 'delete', collection: COLLECTIONS.entities, id: target });
+      applyLocal({ newEntity: ent });
+      if (kind === 'person') {
+        const p = (await sa.data.create<Record<string, unknown>>(COLLECTIONS.people, { entity: target, display_name: plan.title })).record;
+        undo.push({ op: 'delete', collection: COLLECTIONS.people, id: String(p.id) });
+        applyLocal({ newPerson: p });
+      }
+      if (kind === 'organization') {
+        const o = (await sa.data.create<Record<string, unknown>>(COLLECTIONS.organizations, { entity: target, name: plan.title })).record;
+        undo.push({ op: 'delete', collection: COLLECTIONS.organizations, id: String(o.id) });
+        applyLocal({ newOrg: o });
+      }
+    }
+    if (plan.edge) {
+      const edge = plan.edge(target);
+      const rec = (await sa.data.create<Record<string, unknown>>(COLLECTIONS.edges, edge)).record;
+      undo.push({ op: 'delete', collection: COLLECTIONS.edges, id: String(rec.id) });
+      applyLocal({ newEdge: rec });
+      // A first "works at" also sets the person's current organization.
+      const personId = kind === 'organization' && from.kind === 'person' ? from.id : kind === 'person' && from.kind === 'organization' ? target : '';
+      const orgId = personId === from.id ? target : from.id;
+      if (edge.relation === 'works_at' && personId) {
+        const p = model!.personByEntity.get(personId);
+        if (p && !p.current_org) {
+          await sa.data.update(COLLECTIONS.people, p.id, { current_org: orgId });
+          undo.push({ op: 'update', collection: COLLECTIONS.people, id: p.id, data: { current_org: '' } });
+          applyLocal({ person: { id: p.id, patch: { current_org: orgId } } });
+        }
+      }
+    }
+  } catch (err) {
+    await runWrites(undo.slice().reverse(), true, true).catch(() => undefined); // atomic: put back whatever was written
+    const code = err instanceof BridgeError ? err.code : 'UNKNOWN';
+    return { ok: false, error: `Couldn't add the link (${code}). Nothing changed.` };
+  }
+  remountGraph(req.fromId, target);
+  toast(`Linked ${from.title} → ${plan.title}.`, 'ok', {
+    label: 'Undo',
+    run: () => void runWrites(undo.slice().reverse()).then(() => graph && remountGraph(req.fromId)).catch(() => toast("Couldn't undo the link.", 'error')),
+  });
+  return { ok: true };
+}
+function openGraph(focusId?: string, highlightId?: string): void {
   if (!model) return;
   const m = model;
   $('app').hidden = true;
+  $('graph-css')?.remove();
   const style = h('style', { id: 'graph-css', text: viewerCss });
   document.head.append(style);
   const root = $('graph');
   const closeBtn = h('button', { type: 'button', class: 'btn', id: 'graph-back', onclick: () => closeGraph() }, '← Contacts');
   root.replaceChildren(
-    h('canvas', { id: 'c', 'aria-label': 'Contact graph. Use search to find a person, organization, role or project.' }),
+    h('canvas', { id: 'c', 'aria-label': 'Contacts graph. Arrow keys move between connected nodes. Enter selects. L shows as list.' }),
     h(
       'div',
       { class: 'bar' },
       closeBtn,
       h('div', { class: 'search' }, h('input', { id: 'q', type: 'search', placeholder: 'Search', 'aria-label': 'Search the graph', role: 'combobox', 'aria-controls': 'res', 'aria-expanded': 'false', autocomplete: 'off' }), h('ul', { id: 'res', class: 'res', role: 'listbox', 'aria-label': 'Matches' })),
       h('button', { class: 'btn', id: 'filters', type: 'button', 'aria-expanded': 'false', 'aria-controls': 'drawer' }, 'Filters'),
-      h(
-        'select',
-        { class: 'btn', id: 'color', 'aria-label': 'Colour by' },
-        ...[
-          ['kind', 'Colour: type'],
-          ['community', 'Colour: cluster'],
-          ['reach', 'Colour: reach-out'],
-          ['seniority', 'Colour: seniority'],
-          ['relationship', 'Colour: relationship'],
-        ].map(([v, t]) => h('option', { value: v, text: t })),
-      ),
       h('button', { class: 'btn', id: 'fit', type: 'button' }, 'Fit'),
     ),
     h('aside', { class: 'drawer', id: 'drawer', 'aria-label': 'Filters' }),
-    h('aside', { class: 'panel', id: 'panel', 'aria-live': 'polite' }),
-    h('div', { class: 'legend', id: 'legend' }),
+    h('aside', { class: 'panel', id: 'panel' }),
     h('div', { class: 'stats', id: 'stats' }),
   );
   root.hidden = false;
-  const mount = (globalThis as unknown as { mountSupraGraph: (d: unknown, o: Record<string, (id: string) => void>) => { destroy(): void; select?: (id: string) => void } }).mountSupraGraph;
-  graph = mount(graphData(m), {
-    onOpen: (eid) => (closeGraph(), go({ name: 'card', id: eid })),
-    onEdit: (eid) => (closeGraph(), go({ name: 'card', id: eid, mode: 'edit' })),
-    onAdd: (eid) => (closeGraph(), go({ name: 'link', from: eid, back: 'graph' })),
+  const hide = hideCatchAllPref();
+  const mount = (globalThis as unknown as { mountSupraGraph: (d: unknown, o: Record<string, unknown>) => { destroy(): void } }).mountSupraGraph;
+  graph = mount(graphData(m, { hideCatchAll: hide }), {
+    v2: true,
+    hideCatchAll: hide,
+    hops: gstate.hops,
+    trustedOnly: gstate.trustedOnly,
+    selectId: focusId,
+    highlightId,
+    onState: (s: { selectedId: string | null; hops: 1 | 2; trustedOnly: boolean }) => Object.assign(gstate, s),
+    onHideCatchAll: (on: boolean) => {
+      setHideCatchAllPref(on);
+      remountGraph(gstate.selectedId);
+      say(on ? 'Catch-all hubs hidden' : 'Catch-all hubs shown');
+    },
+    onNotify: (text: string) => toast(text, 'error'),
+    suggest: (kind: string, text: string, fromId: string) =>
+      search(model ?? m, text, { kinds: kind === 'organization' ? ['organization', 'group'] : [kind], limit: 7 })
+        .filter((x) => x.entity.id !== fromId)
+        .map((x) => ({ id: x.entity.id, title: x.entity.title })),
+    relations: (fromId: string, kind: string) => linkRelations((model ?? m).entities.get(fromId)?.kind ?? null, kind as AddKind).map((r) => [r, RELATION_LABEL[r] ?? r.replace(/_/g, ' ')]),
+    onAddLink: graphAddLink,
+    // Open card keeps the graph selection: Back from the card re-enters the graph on the same node.
+    onOpen: (eid: string) => {
+      closeGraph();
+      go({ name: 'card', id: eid });
+      graphReturn = eid;
+    },
+    onEdit: (eid: string) => (closeGraph(), go({ name: 'card', id: eid, mode: 'edit' })),
+    onAdd: (eid: string) => (closeGraph(), go({ name: 'link', from: eid, back: 'graph' })),
   });
-  if (focusId) (window as unknown as { __supraGraph?: { select(id: string): void } }).__supraGraph?.select(focusId);
   closeBtn.focus();
   syncBack();
 }
 function closeGraph(): void {
   graph?.destroy();
   graph = null;
+  gstate.selectedId = null;
   $('graph').replaceChildren();
   $('graph').hidden = true;
   $('graph-css')?.remove();
@@ -1605,6 +1725,290 @@ async function launch(m: Model, id: string, t: ReachTarget, identity: Identity |
       : (err as Error).message;
     toast(`Couldn't open ${t.label} (${code}). ${why}`, 'error');
   }
+}
+
+// ------------------------------------------------------------------ S4: enrichment review and company news (P25-C8, D03 §D.1-D.2)
+// The client never fetches anything: "Enrich org" only stamps enrich_requested_at and the Mini PC does the lookup.
+// Every server-originated string (descriptions, headlines, sources) is untrusted and shown with textContent only.
+const FACT_LABEL: Record<string, string> = { description: 'Description', hq_location: 'HQ', website: 'Website', domain: 'Domain', industry: 'Industry', rss_url: 'RSS feed' };
+const QUEUED_MS = 10 * 60_000;
+/** Review panel and headline count survive the card re-drawing itself after a write. */
+let reviewOpen = false;
+let newsShown = 10;
+
+const newsAge = (iso: string, today: string): string => formatRecency(String(iso).slice(0, 10), today).text;
+const sinceText = (lastTouch: string | null, today: string): string => {
+  const t = formatRecency(lastTouch, today).text;
+  return t === 'Today' ? 'today' : t;
+};
+
+/** Opens a headline through the shell (launcher.open); Contacts never navigates itself. */
+async function openExternal(url: string): Promise<void> {
+  try {
+    await sa.call('launcher.open', { target: url }, { timeoutMs: 60_000 });
+  } catch (err) {
+    const code = err instanceof BridgeError ? err.code : 'UNKNOWN';
+    toast(`Couldn't open the link (${code}).`, 'error');
+  }
+}
+
+/** One headline: a 56 px+ button that opens the https: link; anything else is a non-interactive title. */
+function newsRow(m: Model, n: OrgNewsItem): HTMLLIElement {
+  const via = n.via === 'google_news' ? 'via Google News' : 'company feed';
+  const age = newsAge(n.published_at, m.today);
+  if (!n.host || !/^https:\/\//i.test(String(n.url))) {
+    return h('li', null, h('div', { class: 'c-row c-static', 'data-testid': 'news-row' }, h('span', { class: 'c-row-title c-news-title', text: n.title }), h('span', { class: 'c-row-sub', text: `${age} · ${via}` })));
+  }
+  return h(
+    'li',
+    null,
+    h(
+      'button',
+      { type: 'button', class: 'c-row', 'data-testid': 'news-row', onclick: () => void openExternal(n.url) },
+      h('span', { class: 'c-row-title c-news-title', text: n.title }),
+      h('span', { class: 'c-row-sub', text: `${n.host} · ${age} · ${via}` }),
+      h('span', { class: 'c-ext' }, GLYPH.external!()),
+      h('span', { class: 'c-sr', text: ' Opens in your browser.' }),
+    ),
+  );
+}
+
+function newsList(m: Model, items: OrgNewsItem[]): HTMLElement {
+  return h('ul', { class: 'c-list', 'data-testid': 'news-list' }, ...items.map((n) => newsRow(m, n)));
+}
+
+/** The company news switch: word + glyph + state, never colour alone. */
+function newsSwitch(on: boolean, onToggle: () => void): HTMLButtonElement {
+  return h('button', { type: 'button', class: 'c-switch', role: 'switch', 'aria-checked': String(on), 'data-testid': 'news-switch', onclick: onToggle },
+    h('span', { class: 'c-switch-state' }, on ? GLYPH.check!() : null, on ? 'On' : 'Off'),
+    h('span', { class: 'c-switch-label', text: 'Show company news' }));
+}
+
+function proposalCurrent(o: Raw['organizations'][number], field: string): string {
+  const v = (o as unknown as Record<string, unknown>)[field];
+  return typeof v === 'string' ? v.trim() : '';
+}
+
+/** Org card extras (D03 §D.1): description, Enrich org, review banner, news switch, RSS feed, company news. */
+function orgExtras(id: string): HTMLElement {
+  const root = h('div', { class: 'c-orgx', 'data-testid': 'org-extras' });
+  newsShown = 10;
+  const redrawCard = (field: string) => {
+    // The property strip shows industry and website; redraw the card so it shows the accepted value.
+    if ((field === 'industry' || field === 'website') && !docBusy()) render(false);
+  };
+  const decide = async (ps: EnrichmentProposal[], accept: boolean): Promise<void> => {
+    const m = model!;
+    const o = m.orgByEntity.get(id);
+    if (!o || !ps.length) return;
+    const now = new Date().toISOString();
+    const ws: MergeWrite[] = [];
+    const undo: MergeWrite[] = [];
+    const orgPatch: Record<string, unknown> = {};
+    const orgBack: Record<string, unknown> = {};
+    for (const p of ps) {
+      const known = p.field in FACT_LABEL;
+      if (accept && known) {
+        orgPatch[p.field] = p.value;
+        orgBack[p.field] = proposalCurrent(o, p.field);
+      }
+      ws.push({ op: 'update', collection: COLLECTIONS.enrichment, id: p.id, data: accept ? { status: known ? 'applied' : 'accepted', decided_at: now, ...(known ? { applied_at: now } : {}) } : { status: 'rejected', decided_at: now } });
+      undo.push({ op: 'update', collection: COLLECTIONS.enrichment, id: p.id, data: { status: 'proposed', decided_at: '', applied_at: '' } });
+    }
+    if (Object.keys(orgPatch).length) {
+      ws.unshift({ op: 'update', collection: COLLECTIONS.organizations, id: o.id, data: orgPatch });
+      undo.unshift({ op: 'update', collection: COLLECTIONS.organizations, id: o.id, data: orgBack });
+    }
+    const what = ps.length === 1 ? (FACT_LABEL[ps[0]!.field] ?? ps[0]!.field).toLowerCase() : `${ps.length} facts`;
+    try {
+      await runWrites(ws);
+    } catch (err) {
+      toast(`Couldn't save (${err instanceof BridgeError ? err.code : 'UNKNOWN'}). Nothing changed.`, 'error');
+      return;
+    }
+    paint('review');
+    for (const f of Object.keys(orgPatch)) redrawCard(f);
+    toast(accept ? `Accepted ${what}.` : `Rejected ${what}.`, 'ok', {
+      label: 'Undo',
+      run: () => void runWrites(undo).then(() => (paint('review'), Object.keys(orgPatch).forEach(redrawCard))).catch(() => toast("Couldn't undo.", 'error')),
+    });
+  };
+
+  function paint(focusKey?: string): void {
+    const m = model!;
+    const e = m.entities.get(id);
+    const o = m.orgByEntity.get(id);
+    root.replaceChildren();
+    if (!e || !o) return;
+    const out: Node[] = [];
+    if (o.description?.trim()) out.push(h('p', { class: 'c-notes', 'data-testid': 'org-description', text: o.description.trim() }));
+
+    // Enrich org (writes a request stamp; the Mini PC does the lookup, ADR-003)
+    const requested = o.enrich_requested_at ? Date.parse(o.enrich_requested_at) : NaN;
+    const queued = Number.isFinite(requested) && Date.now() - requested < QUEUED_MS && (!o.enriched_at || o.enrich_requested_at! > o.enriched_at);
+    const enrich = h('button', { type: 'button', 'data-testid': 'enrich-org', 'data-k': 'enrich', disabled: queued, 'aria-busy': queued ? 'true' : null }, GLYPH.sparkle!(), queued ? ' Enriching…' : ' Enrich org');
+    enrich.addEventListener('click', () => {
+      enrich.disabled = true;
+      const stamp = new Date().toISOString();
+      void runWrites([{ op: 'update', collection: COLLECTIONS.organizations, id: o.id, data: { enrich_requested_at: stamp } }])
+        .then(() => {
+          say('Looking up public sources');
+          paint('enrich');
+        })
+        .catch((err) => {
+          enrich.disabled = false;
+          toast(`Couldn't ask for a refresh (${err instanceof BridgeError ? err.code : 'UNKNOWN'}).`, 'error');
+        });
+    });
+    const enrichedNote = queued ? 'Queued for Mini PC refresh' : o.enriched_at ? `Last enriched ${sinceText(String(o.enriched_at).slice(0, 10), m.today)}` : '';
+    out.push(h('div', { class: 'c-actions' }, enrich));
+    if (enrichedNote) out.push(h('p', { class: 'c-sub', 'data-testid': 'enrich-status', text: enrichedNote }));
+
+    // Review banner
+    const proposals = proposedFactsFor(m, id);
+    if (proposals.length) {
+      const toggle = h('button', { type: 'button', 'data-k': 'review', 'aria-expanded': String(reviewOpen), 'aria-controls': reviewOpen ? 'enrich-review' : null, 'data-testid': 'enrich-review-toggle', onclick: () => ((reviewOpen = !reviewOpen), paint('review')) }, reviewOpen ? 'Hide' : 'Review');
+      out.push(h('div', { class: 'c-notice c-enrich', role: 'group', 'aria-label': 'New facts', 'data-testid': 'enrich-banner' }, h('span', { class: 'c-spark' }, GLYPH.sparkle!()), h('strong', { text: ` New facts found for ${e.title} (${proposals.length}) ` }), toggle));
+      if (reviewOpen) {
+        const emptyOnes = proposals.filter((p) => p.field in FACT_LABEL && !proposalCurrent(o, p.field));
+        const list = h('ul', { class: 'c-list c-props', id: 'enrich-review', 'data-testid': 'enrich-list' });
+        for (const p of proposals) {
+          const label = FACT_LABEL[p.field] ?? p.field;
+          const cur = proposalCurrent(o, p.field);
+          const known = p.field in FACT_LABEL;
+          const value = h('p', { class: 'c-prop-val', text: p.value });
+          const longText = p.value.length > 160;
+          const more = longText ? h('button', { type: 'button', class: 'c-link' }, 'Show more') : null;
+          if (longText) value.classList.add('c-clamp4');
+          more?.addEventListener('click', () => {
+            const clamped = value.classList.toggle('c-clamp4');
+            more.textContent = clamped ? 'Show more' : 'Show less';
+          });
+          list.append(
+            h('li', { class: 'c-prop', 'data-field': p.field },
+              h('strong', { text: label }),
+              known ? h('p', { class: 'c-sub', text: `Current: ${cur || 'Empty'}` }) : null,
+              h('p', { class: 'c-sub c-prop-lab', text: 'Proposed:' }),
+              value,
+              more,
+              known && cur && cur !== p.value ? h('p', { class: 'c-warn' }, h('span', { 'aria-hidden': 'true', text: '▲ ' }), 'Replaces your value') : null,
+              h('p', { class: 'c-sub', text: `from ${p.source}` }),
+              h('div', { class: 'c-actions' },
+                h('button', { type: 'button', class: 'c-primary', 'aria-label': `Accept ${label.toLowerCase()}`, onclick: () => void decide([p], true) }, 'Accept'),
+                h('button', { type: 'button', 'aria-label': `Reject ${label.toLowerCase()}`, onclick: () => void decide([p], false) }, 'Reject'))),
+          );
+        }
+        out.push(list);
+        if (proposals.length >= 3 && emptyOnes.length)
+          out.push(h('div', { class: 'c-actions' }, h('button', { type: 'button', 'data-testid': 'accept-all-facts', 'aria-label': `Accept all ${emptyOnes.length} facts that fill empty fields`, onclick: () => void decide(emptyOnes, true) }, 'Accept all')));
+      }
+    }
+
+    // Company news switch and RSS feed
+    out.push(
+      newsSwitch(!!o.news_enabled, () => {
+        void runWrites([{ op: 'update', collection: COLLECTIONS.organizations, id: o.id, data: { news_enabled: !o.news_enabled } }])
+          .then(() => {
+            say(o.news_enabled ? 'Company news is off' : 'Company news is on');
+            paint('switch');
+          })
+          .catch((err) => toast(`Couldn't save (${err instanceof BridgeError ? err.code : 'UNKNOWN'}).`, 'error'));
+      }),
+    );
+    const rss = h('input', { id: 'org-rss', value: o.rss_url ?? '', maxLength: 500, autocomplete: 'off', inputMode: 'url', placeholder: 'https://example.com/feed.xml', 'data-testid': 'rss-input' });
+    const rssErr = h('p', { class: 'c-error', hidden: true });
+    const rssHost = (): string => {
+      try {
+        return new URL(rss.value).hostname;
+      } catch {
+        return '';
+      }
+    };
+    const rssNote = h('p', { class: 'c-sub', text: rssHost() ? `Feed host: ${rssHost()}` : '' });
+    rss.addEventListener('change', () => {
+      const v = rss.value.trim();
+      if (v && !/^https:\/\//i.test(v)) {
+        rssErr.textContent = 'Use an https:// address.';
+        rssErr.hidden = false;
+        return;
+      }
+      rssErr.hidden = true;
+      if (v === (o.rss_url ?? '')) return;
+      void runWrites([{ op: 'update', collection: COLLECTIONS.organizations, id: o.id, data: { rss_url: v } }])
+        .then(() => {
+          rssNote.textContent = rssHost() ? `Feed host: ${rssHost()}` : '';
+          say('RSS feed saved');
+        })
+        .catch((err) => toast(`Couldn't save (${err instanceof BridgeError ? err.code : 'UNKNOWN'}).`, 'error'));
+    });
+    out.push(h('div', { class: 'c-field' }, h('label', { class: 'c-label', for: 'org-rss', text: 'RSS feed' }), rss, rssErr, rssNote));
+
+    // Company news
+    if (o.news_enabled) {
+      const items = orgNewsFor(m, id).slice(0, 50);
+      const sec = h('section', { 'aria-labelledby': 'org-news-h', 'data-testid': 'org-news' }, h('h3', { id: 'org-news-h', text: 'Company news' }));
+      if (!items.length) sec.append(h('p', { class: 'c-empty', text: "No headlines yet. We'll look again soon." }));
+      else {
+        sec.append(newsList(m, items.slice(0, newsShown)));
+        if (items.length > newsShown) sec.append(h('button', { type: 'button', 'data-k': 'more', onclick: () => ((newsShown = 50), paint('more')) }, 'Show more'));
+      }
+      out.push(sec);
+    }
+    root.append(...out);
+    if (focusKey) {
+      const key = focusKey === 'switch' ? '.c-switch' : `[data-k="${focusKey}"]`;
+      (root.querySelector<HTMLElement>(key) ?? root.querySelector<HTMLElement>('[data-k="enrich"]'))?.focus();
+    }
+  }
+  paint();
+  return root;
+}
+
+/** "News since last touch" on a person's card, directly after the note and Links line (D03 §D.2). */
+function newsSinceTouchSection(m: Model, personId: string): Node[] | null {
+  const r = orgNewsSinceTouch(m, personId);
+  if (r.mode === 'no_org') return null;
+  const org = r.orgTitle ?? 'this organization';
+  const count = r.items.length;
+  const listing = r.mode === 'since_touch' || r.mode === 'latest';
+  const summary = h('summary', { text: `News since last touch${listing && count ? ` · ${count}` : ''}`, 'aria-label': listing && count ? `News since last touch, ${count} new ${count === 1 ? 'headline' : 'headlines'}` : null });
+  const details = h('details', { class: 'c-more c-news', 'data-testid': 'news-since-touch', open: listing && count > 0 }, summary);
+  if (listing && count) {
+    details.append(
+      h('p', { class: 'c-sub', text: r.mode === 'since_touch' ? `Since your last touch, ${sinceText(r.lastTouch, m.today)}` : 'Latest headlines (no touch logged yet)' }),
+      newsList(m, r.items),
+    );
+  } else if (r.mode === 'caught_up') {
+    details.append(h('p', { class: 'c-sub c-caught', 'data-testid': 'news-caught-up' }, h('span', { 'aria-hidden': 'true', text: '✓ ' }), r.lastTouch ? `You're all caught up. Nothing new at ${org} since ${sinceText(r.lastTouch, m.today)}.` : `No headlines yet at ${org}. We'll look again soon.`));
+    if (r.latest.length) {
+      const slot = h('div', { 'data-testid': 'news-latest' });
+      const btn = h('button', { type: 'button', 'data-testid': 'show-latest' }, 'Show latest headlines');
+      btn.addEventListener('click', () => {
+        slot.replaceChildren(newsList(m, r.latest));
+        btn.remove();
+      });
+      details.append(btn, slot);
+    }
+  } else if (r.mode === 'disabled' && r.orgEntityId) {
+    const o = m.orgByEntity.get(r.orgEntityId);
+    details.append(h('p', { class: 'c-sub', text: `Turn on company news for ${org} to see headlines here.` }));
+    if (o) {
+      details.append(
+        h('button', { type: 'button', class: 'c-primary', 'data-testid': 'news-turn-on', onclick: () => {
+          void runWrites([{ op: 'update', collection: COLLECTIONS.organizations, id: o.id, data: { news_enabled: true } }])
+            .then(() => {
+              if (!docBusy()) render(false);
+              toast(`Company news is on for ${org}.`, 'ok', {
+                label: 'Undo',
+                run: () => void runWrites([{ op: 'update', collection: COLLECTIONS.organizations, id: o.id, data: { news_enabled: false } }]).then(() => !docBusy() && render(false)).catch(() => toast("Couldn't undo.", 'error')),
+              });
+            })
+            .catch((err) => toast(`Couldn't save (${err instanceof BridgeError ? err.code : 'UNKNOWN'}).`, 'error'));
+        } }, 'Turn on'),
+      );
+    }
+  }
+  return [details];
 }
 
 // ------------------------------------------------------------------ settings: sending accounts (0.4.0)
@@ -2086,19 +2490,28 @@ function vaultSection(m: Model): Node[] {
   return [...out, h('p', { class: 'c-sub', 'data-testid': 'vault-status', text: 'Not recorded as retired yet. Until it is, a push from the vault would replace edits made here.' }), btn];
 }
 
+let allOffArmed = false;
+let allOffTimer: ReturnType<typeof setTimeout> | null = null;
+
 /** Settings › Reach-out cadence (0.7.0): everyone Off at once, then People › Select to move people back in. */
 function cadenceSettings(m: Model): Node[] {
   const people = [...m.personByEntity.keys()];
   const on = people.filter((eid) => cadenceKey(m, eid) !== '0').length;
-  let armed = false;
+  const armedLabel = `Tap again: turn off reach-outs for ${on} ${on === 1 ? 'person' : 'people'}`;
+  const showArmed = (b: HTMLElement): void => { b.textContent = armedLabel; b.classList.add('c-danger'); };
   const btn = h('button', { type: 'button', 'data-testid': 'all-off', disabled: !on }, on ? `Set all ${on} to Off` : 'Everyone is Off');
+  // Armed state lives at module level so a background re-render (sync) between the two taps doesn't disarm it.
+  if (on && allOffArmed) showArmed(btn);
   btn.addEventListener('click', () => {
-    if (!armed) {
-      armed = true;
-      btn.textContent = `Tap again: turn off reach-outs for ${on} ${on === 1 ? 'person' : 'people'}`;
-      btn.classList.add('c-danger');
+    if (!allOffArmed) {
+      allOffArmed = true;
+      if (allOffTimer) clearTimeout(allOffTimer);
+      allOffTimer = setTimeout(() => { allOffArmed = false; allOffTimer = null; }, 5000);
+      showArmed(btn);
       return;
     }
+    allOffArmed = false;
+    if (allOffTimer) { clearTimeout(allOffTimer); allOffTimer = null; }
     void bulkCadence(m, people, 0, btn);
   });
   return [
