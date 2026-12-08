@@ -1,7 +1,7 @@
 ---
 id: ADR-023
 title: The Aerie ingestion and shared Digest archive (amends ADR-014)
-status: Proposed
+status: Accepted
 date: 2026-12-07
 decided_by: nick
 supersedes: []
