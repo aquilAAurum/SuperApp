@@ -15,9 +15,13 @@ import { ImportError, planImport, summary as importSummary, type ImportPlan } fr
 import { nextReminder, REMINDER_ID, REMINDER_MEALS, reminderTime } from './reminders.ts';
 import {
   aisleFor,
+  cleanSearchName,
   copyWeek,
   formatIngredient,
+  GROCERY_STORES,
   groceriesForWeek,
+  storeSearchUrl,
+  type GroceryStoreId,
   groupByAisle,
   mergeIntoList,
   parseIngredient,
@@ -1694,6 +1698,32 @@ async function addGrocery(text: string): Promise<void> {
   await save(COLLECTIONS.groceries, { name: parsed.name, ...(parsed.qty !== undefined ? { qty: parsed.qty } : {}), unit: parsed.unit ?? '', aisle: aisleFor(parsed.name), checked: false, source: 'manual' });
 }
 
+/** Small decorative "opens elsewhere" icon (T-91: the label carries the meaning). */
+function externalIcon(): SVGElement {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  for (const [k, v] of Object.entries({ viewBox: '0 0 24 24', width: '14', height: '14', 'aria-hidden': 'true', focusable: 'false', fill: 'none', stroke: 'currentColor', 'stroke-width': '2', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' })) svg.setAttribute(k, v);
+  const path = document.createElementNS(ns, 'path');
+  path.setAttribute('d', 'M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5');
+  svg.append(path);
+  return svg;
+}
+
+/** Hand the store search to the shell's launcher (apps.launch, asked on first use). Only the item name is sent (T-91). */
+async function openStore(store: GroceryStoreId, label: string, name: string, pill: HTMLElement): Promise<void> {
+  if (pill.getAttribute('aria-disabled') === 'true') return;
+  const url = storeSearchUrl(store, name);
+  if (!url) return;
+  try {
+    await sa.call('launcher.open', { target: url }, { timeoutMs: 60_000 });
+  } catch (err) {
+    const code: string = err instanceof BridgeError ? err.code : '';
+    const denied = code === 'SCOPE_DENIED' || code === 'PERMISSION_DENIED';
+    toast(denied ? 'Open other apps is off for EatWell. Turn it on in Settings → Permissions.' : `Couldn't open ${label}.`, 'error');
+  }
+  pill.focus();
+}
+
 function groceriesView(): HTMLElement {
   const groups = groupByAisle(raw.groceries);
   const live = raw.groceries.filter((g) => !g.deleted);
@@ -1714,8 +1744,26 @@ function groceriesView(): HTMLElement {
     groceryDraft = '';
     run(addGrocery(text));
   };
-  const row = (g: Grocery) =>
-    h(
+  const row = (g: Grocery) => {
+    const cleaned = cleanSearchName(g.name);
+    const helperId = `grocery-help-${g.id}`;
+    const pills = GROCERY_STORES.map((s) =>
+      h(
+        'button',
+        {
+          type: 'button',
+          class: 'store-pill',
+          'data-testid': `grocery-store-${s.id}`,
+          'aria-label': cleaned ? `Search ${cleaned} at ${s.label}` : `Search at ${s.label}`,
+          'aria-disabled': cleaned ? null : 'true',
+          'aria-describedby': cleaned ? null : helperId,
+          onclick: (ev: Event) => openStore(s.id, s.label, g.name, ev.currentTarget as HTMLElement),
+        },
+        s.label,
+        externalIcon(),
+      ),
+    );
+    return h(
       'li',
       { class: `grocery${g.checked ? ' done' : ''}` },
       h(
@@ -1724,8 +1772,10 @@ function groceriesView(): HTMLElement {
         h('span', { class: 'box', 'aria-hidden': 'true' }, g.checked ? '✓' : ''),
         h('span', { class: 'grocery-name' }, formatIngredient(g)),
       ),
+      h('div', { class: 'grocery-stores' }, ...pills, cleaned ? null : h('span', { id: helperId, class: 'muted small' }, 'Add a name to search.')),
       btn('×', () => run(sa.data.delete(COLLECTIONS.groceries, g.id)), 'icon', { 'aria-label': `Remove ${g.name}` }),
     );
+  };
   return h(
     'div',
     { class: 'view' },
