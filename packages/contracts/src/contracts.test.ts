@@ -248,3 +248,15 @@ describe('methods', () => {
   });
 });
 
+// I-3 (API 1.7, P23-I3): launcher.open takes an https: target up to 2048 characters; the 128 cap for other
+// schemes is enforced by the shell (parseLaunchTarget), the schema only bounds the whole field.
+describe('launcher.open target length (API 1.7)', () => {
+  const open = compileParamValidators()['launcher.open'];
+  const https = (n: number) => 'https://news.example.test/a/'.padEnd(n, 'x');
+  it('accepts a 2048-character target and refuses 2049', () => {
+    expect(open({ target: https(2048) })).toBe(true);
+    expect(open({ target: https(2049) })).toBe(false);
+    expect(open({ target: '' })).toBe(false);
+  });
+});
+

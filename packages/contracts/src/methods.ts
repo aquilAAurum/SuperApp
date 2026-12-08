@@ -9,7 +9,11 @@ import { parseTopic } from './topics.ts';
 import { HEALTH_READ_METRICS, HEALTH_WRITE_TYPES, MEAL_TYPES } from './health.ts';
 import { FILE_MAX_BASE64 } from './files.ts';
 
-export type JsonSchema = Record<string, unknown>;
+/** `launcher.open` target length caps (API 1.7, I-3): `https:` URLs up to 2048, anything else up to 128. */
+export const LAUNCH_TARGET_MAX_LEN = 128;
+export const LAUNCH_URL_MAX_LEN = 2048;
+
+export type JsonSchema =Record<string, unknown>;
 
 export interface MethodSpec {
   params: JsonSchema;
@@ -146,8 +150,9 @@ export const METHODS = {
   'nav.back': { params: obj(), scopes: none, since: 'M5' },
   'nav.share': { params: obj({ title: str(200), text: str(4000), url: str(2048) }), scopes: fixed('nav.open'), since: 'M4' },
 
-  // launcher (M4)
-  'launcher.open': { params: obj({ target: str(128), device: DEVICE }, ['target']), scopes: fixed('apps.launch'), since: 'M4' },
+  // launcher (M4). API 1.7 (I-3): an `https:` target may be up to 2048 characters (a long news link); every
+  // other target stays within 128 (LAUNCH_TARGET_MAX_LEN), which the shell enforces (T-44, T-81).
+  'launcher.open': { params: obj({ target: str(LAUNCH_URL_MAX_LEN), device: DEVICE }, ['target']), scopes: fixed('apps.launch'), since: 'M4' },
 
   // files (M4)
   // API 1.5 (ADR-017): `capture` asks for a new photo from the camera instead of the file picker.
