@@ -1,0 +1,236 @@
+# Feature Name: Recipe Book (`recipes` subapp)
+
+**Feature ID:** SA-2026-016
+**Status:** Approved (Nick, 2026-12-08; RB-Q1..RB-Q6 accepted as recommended)
+- **Doc ID:** D02 (PRD) · **Producer:** Qz (`gemini-antigravity`) · **Consumers:** Anansi (D03), Mara (D04), Priya (D18), Jane, Jules, Russ, Kumi Wai
+- **Version:** 1.0 · **Date:** 2026-12-08 (EST)
+- **Owner(s):** Qz (content), Nick (approval)
+- **Subapp id:** `recipes` · **Display name:** `Recipe Book` (`RB-Q1`)
+- **Depends on:** SA-2026-003 (data & sync), SA-2026-004 S4 (Share-to-Supra `share.receive`, `launcher.open`), SA-2026-005 (M5 inter-app message bus `bus.emit`/`bus.on` + `nav.open`), SA-2026-008 (EatWell menu planner, grocery list & trigger engine), ADR-009 (subapp updates by pull), ADR-017 / ADR-023 (Mini PC server-side fetch & SSRF hardening).
+
+---
+
+## 1. Problem & Goal
+
+Recipes currently live scattered across browser tabs, YouTube bookmarks, pasted notes, and a lightweight `eatwell_recipes` list inside EatWell. EatWell is intentionally built to be a calm daily food diary, meal planner, and grocery checkout list — not a full recipe manager or large-gathering event planner. At the same time, planning either a normal week or a large gathering (holidays, cookouts, family dinners) requires pulling real recipes, checking FODMAP and allergen safety for yourself and guests, sorting ideas into **Confirmed** vs **Maybe**, and sending finalized dishes and scaled ingredients straight into EatWell's weekly menu and grocery list (where the `Target` and `Shaw's` deep-link pills already live).
+
+**Goal:** Build a dedicated **Recipe Book** subapp inside Supra that is the single canonical home for recipes and gathering menus — ingesting recipes cleanly from web pages, YouTube videos, or copy-and-paste, flagging FODMAPs and allergens per ingredient, managing large gatherings with **Confirmed vs Maybe** menus, and integrating cleanly with EatWell via Supra's inter-app communication so:
+1. **Recipe Book pushes** single recipes or confirmed gathering menus directly to EatWell's **Meal Plan** and **Grocery List**.
+2. **EatWell pulls** directly from Recipe Book's canonical library alongside its food directory (`eatwell_foods` + USDA SR28) when building weekly menus and logging meals — even offline.
+
+---
+
+## 2. Product Principles (Input to Anansi D03)
+
+1. **Single source of truth.** Recipes live in Recipe Book; EatWell consumes them via `core_recipes` rather than maintaining a disconnected second recipe book (`RB-Q2`).
+2. **Propose, never blindly auto-save.** Every web, YouTube, or pasted import opens an editable **Draft Review** sheet so messy sites or video descriptions can be verified and trimmed in seconds before saving.
+3. **Calm cook mode.** Reading a saved recipe in the kitchen stays clean, high-contrast, and distraction-free — big legible text, tap-to-check ingredients, clear steps, zero ad/blog-story bloat.
+4. **Label-reading help, not medical advice (Priya / D18).** FODMAP and allergen flags use deterministic ingredient matching to surface cautions early, never claiming clinical certainty or detecting cross-contamination / unlabelled sub-ingredients.
+5. **Zero external fetches from the phone WebView (ADR-003).** All web page and YouTube scraping runs through a hardened Mini PC PocketBase route; copy-and-paste parsing and cooking work 100% offline.
+
+---
+
+## 3. Core Features & User Flows
+
+### 3.1 Recipe Ingestion (3 Channels)
+
+All three channels land on the same **Draft Review & Edit** screen showing extracted title, yield/servings, prep/cook times, structured ingredient lines (`qty`, `unit`, `name`), numbered steps, source URL/video timestamp links, and live FODMAP/allergen flags.
+
+| Channel | How It Starts | Parsing Strategy | Offline? |
+| :--- | :--- | :--- | :--- |
+| **1. Web Page URL** | Paste URL in Recipe Book **or** Android **Share → Supra → Recipe Book** from Chrome/browser (`share.receive` `text/plain`). | Mini PC fetches `https://` URL via SSRF-hardened PocketBase hook (`/api/sa/recipes/import`). **Tier 1 (deterministic):** extracts `schema.org/Recipe` JSON-LD, Microdata, or RDFa (~85–90% of recipe sites, zero AI cost). **Tier 2 (heuristic fallback):** strips boilerplate/nav/ads and extracts ingredient + instruction blocks into Draft Review. | Mini PC required for fetch; saved recipe is 100% offline. |
+| **2. YouTube Video URL** | Paste `youtube.com/watch`, `youtu.be`, or `/shorts/` URL **or** Android **Share → Supra → Recipe Book** from the YouTube app. | Mini PC fetches video metadata (title, channel, duration) + **video description** (most cooking channels list full ingredients/measurements in the description) + **public captions/transcript** when available (zero YouTube API key required). Extracts ingredients & steps, preserving timestamp deep-links (`https://youtu.be/<id>?t=<sec>` via `launcher.open`) so tapping a step can jump right to that moment in YouTube. | Mini PC required for fetch; saved recipe is 100% offline. |
+| **3. Copy & Paste** | Tap **+ Add → Paste text** (or share raw text from Notes/Messages via `share.receive`). | Runs **100% locally in the subapp** using deterministic line/section parsing (reusing EatWell's `parseIngredient()` for vulgar fractions, ranges, units, and ingredient names). Splits title, yield, ingredients, and numbered steps cleanly. | **100% offline.** |
+
+Optional AI Cleanup (R2 / Opt-In via `ai.chat`, `RB-Q3`): For unstructured YouTube transcripts or blog posts without `schema.org/Recipe` markup, an explicit **"Clean up with AI"** button in Draft Review can structure raw text into clean ingredients and steps when the owner enables `ai.chat`. R1 requires zero external AI API keys.
+
+---
+
+### 3.2 Recipe Library & Cook View
+
+- **Library Screen:** Fast search across title, ingredients, and tags; filter pills for **Course** (`Breakfast`, `Lunch`, `Dinner`, `Side`, `Appetizer`, `Dessert`, `Snack`, `Drink`), **Favorites**, **Dietary-Safe** (`Low-FODMAP`, `Flare-safe`, `My avoid list clear`, or specific top-9 allergen exclusions), and custom tags (e.g., `Weeknight`, `Grill`, `Make-ahead`).
+- **Recipe Detail & Cook View:**
+  - Header: title, source attribution link (opens original web page or YouTube video via `launcher.open`), yield, prep/cook time, favorite toggle, and **FODMAP + Allergen badge strip**.
+  - **Dynamic Serving Scaler:** `½×`, `1×`, `2×`, or exact target servings — recalculates every ingredient quantity live (clean fractions like `1½ cups`).
+  - **Ingredients List:** Tap-to-check off while cooking, with inline FODMAP/allergen indicator pills on flagged ingredients.
+  - **Steps List:** Numbered steps (with optional YouTube timestamp chips when imported from video) + tap-to-highlight active step.
+  - **Nutrition (Optional):** Preserves `schema.org` per-serving calories/macros when present, or lets the owner enter/estimate per-serving nutrition so EatWell can log it seamlessly.
+  - **Action Bar:** **Send to Menu (EatWell)** · **Send to Grocery List (EatWell)** · **Add to Event** · **Edit**.
+
+---
+
+### 3.3 FODMAP & Allergy Cautions and Flags
+
+To guarantee Recipe Book and EatWell never disagree on whether a dish is safe, both subapps share **one deterministic trigger engine** extracted from EatWell's existing `subapps/eatwell/src/triggers.ts` and `subapps/eatwell/src/gut.ts` into a shared workspace package (`@superapp/nutrition`).
+
+- **Monash FODMAP Families (5):** `Fructans` (wheat, onion, garlic, inulin), `GOS` (legumes, cashews), `Lactose`, `Excess fructose` (honey, apple, mango, HFCS), `Polyols` (mushrooms, stone fruit, sugar alcohols) → summarized as **`Low FODMAP`** / **`FODMAP Caution`** / **`High FODMAP`**, plus **Gas risk** (`low`/`medium`/`high`) and **Flare-safe** flag.
+- **US Top-9 Allergens:** `Milk / Dairy`, `Egg`, `Peanut`, `Tree nuts`, `Soy`, `Wheat / Gluten`, `Fish`, `Shellfish`, `Sesame`.
+- **Common Sensitivities & Gut Flare Roughage:** `Onion`, `Garlic`, `Spicy`, `Caffeine`, `Alcohol`, `Sugar alcohols`, `Seeds, skins & roughage`.
+- **Per-Ingredient Cautions & Swap Hints:**
+  - Every flagged ingredient highlights the exact matched trigger(s) (e.g., *`2 cloves garlic` → High FODMAP (Fructans) · Garlic*).
+  - Built-in low-FODMAP & common allergy **swap hints** on flagged lines (e.g., *garlic → garlic-infused oil*; *onion → green onion tops / chives*; *wheat pasta → rice pasta*; *milk → lactose-free or almond milk*), clearly marked as culinary hints.
+  - Supports **manual recipe-level override notes** (e.g., *"Made with garlic-infused oil & GF pasta — tested OK"*), while never silently hiding allergen warnings.
+- **Personal Avoid Profile Sync (`RB-Q6`):** EatWell's avoid list syncs into a shared `core_dietary_profile` record so updating an avoidance in either EatWell or Recipe Book immediately updates flags in both apps (color + icon + text label — never color alone, WCAG 2.1 AA).
+- **Mandatory Disclaimer (Priya / D18):** Visible in the Dietary Flags info sheet: *"Ingredient-scanning help only, not medical advice. Cannot detect cross-contamination, 'may contain' warnings, or unlabelled sub-ingredients."*
+
+---
+
+### 3.4 Event Planner (Large Gatherings)
+
+Built for holidays, family dinners, cookouts, and multi-course hosting where brainstorming ideas and locking down a final menu happen over days or weeks.
+
+- **Gathering Record:** Event name (e.g., *"Thanksgiving 2026"*), date, target **headcount** (e.g., `14 guests`), notes, optional link to a Today/Calendar event (`core_agenda`), and **Guest Dietary Restrictions**.
+- **Guest Dietary Cautions:**
+  - Tag restrictions/allergies for the gathering — either free-text guest labels (e.g., *"Aunt Sarah — Gluten, Tree nuts"*) or linked from Supra's `core_people` (`core.people.read`, optional).
+  - Every dish in the gathering automatically displays **Safe / Caution / Conflict** indicators naming *which* guest restriction/allergy is triggered and by *which* ingredient.
+- **Confirmed vs Maybe Menu Board:**
+  - Two explicit sections grouped by **Course** (`Appetizer`, `Main`, `Side`, `Salad`, `Bread`, `Dessert`, `Drink`, `Other`):
+    - **`Confirmed`** — locked-in dishes that count toward headcount coverage and default into grocery/menu exports.
+    - **`Maybe` (Ideas)** — candidate recipes or brainstormed ideas still under consideration.
+  - Each dish card can be:
+    - A **linked Recipe** from Recipe Book with a per-event **target servings** override (e.g., `2×` → 16 servings), **or**
+    - A **free-text Idea card** (e.g., *"Store-bought sourdough rolls"* or *"Mom's apple pie"*), with optional **Who's bringing it** (`host` vs guest name), notes, and manual FODMAP/allergen tags.
+  - **1-tap Promote (`Maybe → Confirmed`) and Demote (`Confirmed → Maybe`)** with a 6-second **Undo** toast.
+- **Gathering Summary Strip:**
+  - Shows Confirmed vs Maybe dish counts per course, total planned servings vs headcount, and a **Dietary Coverage Check** (flags if a restricted guest has 0 safe Mains).
+- **Gathering Batch Actions (`RB-Q4`):**
+  - **Send Confirmed Menu to EatWell:** Sends all `Confirmed` linked recipes (scaled to chosen servings) to EatWell's Meal Plan on the event date.
+  - **Send Confirmed Ingredients to EatWell Groceries:** Defaults to **`Confirmed` host dishes** (excluding items marked *"Guest bringing"*), with a quick review modal to optionally tick specific `Maybe` items or uncheck pantry staples already on hand, merging duplicate units and pushing the batch into EatWell's Grocery List (with `Target` & `Shaw's` deep-link pills).
+
+---
+
+### 3.5 Inter-App Communication with EatWell
+
+Subapps cannot read each other's collections (`T-15`). Recipe Book and EatWell integrate through two native Supra patterns:
+
+```text
+recipes_items ──(PocketBase hook)──▶ core_recipes ──(core.recipes.read, offline mirror)──▶ EatWell
+recipes ──(bus.emit durable: recipes.menu.send / recipes.groceries.send)──▶ core_events ──(bus.on, idempotent)──▶ EatWell
+recipes -. (optional nav.open superapp://eatwell/plan | /groceries) .-> EatWell
+```
+
+1. **EatWell Pulls from Recipe Book (`core_recipes`):**
+   - PocketBase hook (`server/pb_hooks/recipes.pb.js`) projects `recipes_items` into read-only `core_recipes` (id, title, yield_servings, ingredients, per-serving nutrition, FODMAP/allergen flags, tags, favorite, source_url, deleted).
+   - EatWell declares `core.recipes.read` and lists `core_recipes` alongside `eatwell_foods` and USDA SR28 in Plan & Today pickers — works offline from the phone mirror.
+   - Legacy `eatwell_recipes`: 1-tap idempotent importer moves existing recipes into Recipe Book, then EatWell becomes read-only on `core_recipes` with an *"Edit in Recipe Book"* `nav.open` link (`RB-Q2`).
+2. **Recipe Book Pushes to EatWell (`bus.emit` / `bus.on` Durable Topics):**
+   - Implements Supra's M5 durable bus (`core_events`, `ADR-024`) so events persist and deliver reliably even when EatWell is closed:
+     - `recipes.menu.send`: `{ transferId, targetDate, meal, eventTitle?, items: [{ recipeId, name, servings, nutrition? }] }` → EatWell deduplicates by `transferId` and inserts `eatwell_plan` rows.
+     - `recipes.groceries.send`: `{ transferId, sourceLabel, items: [{ qty?, unit?, name, aisle? }] }` → EatWell deduplicates by `transferId`, runs `mergeIntoList()` + `aisleFor()`, and writes to `eatwell_groceries`.
+   - Confirmation toast offers 1-tap **"Open EatWell"** (`nav.open("superapp://eatwell/groceries")` or `/plan`).
+
+---
+
+## 4. Data Contract & Manifest
+
+### 4.1 Manifest (`subapps/recipes/app.json`)
+
+```json
+{
+  "id": "recipes",
+  "name": "Recipe Book",
+  "version": "0.1.0",
+  "sdk": ">=1.8 <2.0",
+  "entry": "index.html",
+  "formFactors": ["phone", "tablet"],
+  "scopes": {
+    "required": ["data.own", "nav.open"],
+    "optional": [
+      "apps.launch",
+      "core.people.read",
+      "core.agenda.write",
+      "core.dietary_profile.read",
+      "core.dietary_profile.write",
+      "files.read",
+      "files.write",
+      "ai.chat",
+      "device.haptics"
+    ]
+  },
+  "collections": [
+    "recipes_items",
+    "recipes_events",
+    "recipes_event_dishes",
+    "recipes_settings"
+  ],
+  "events": {
+    "emits": ["recipes.menu.send", "recipes.groceries.send"],
+    "listens": []
+  },
+  "deepLinks": ["/recipe/:id", "/import?url", "/events", "/events/:id"],
+  "intents": [{ "action": "share.receive", "types": ["text/plain"] }],
+  "car": null,
+  "background": { "tasks": [] }
+}
+```
+
+### 4.2 Collections (`server/pb_migrations/<ts>_recipes.js`)
+
+All synced collections carry standard Supra metadata (`owner`, `version`, `deleted`, writes only via `/api/sa/ops`, owner-only access rules):
+
+| Collection | Key Fields | Notes |
+| :--- | :--- | :--- |
+| `recipes_items` | `title`, `yield_servings`, `prep_min`, `cook_min`, `course`, `tags`, `ingredients` (`[{qty?, unit?, name, note?, group?}]`), `steps` (`[{text, timestamp_s?}]`), `nutrition`, `source_kind` (`web`/`youtube`/`paste`/`manual`), `source_url`, `source_author`, `notes`, `dietary_notes`, `favorite` | Canonical recipe store; hook projects to `core_recipes` |
+| `recipes_events` | `title`, `date`, `headcount`, `notes`, `agenda_id`, `guests` (`[{id, name, person_id?, avoid_ids}]`), `status` (`planning`/`finalized`/`archived`) | Large gathering events |
+| `recipes_event_dishes` | `event_id`, `status` (`confirmed`/`maybe`), `course`, `recipe_id` (nullable), `title`, `servings`, `bringing`, `manual_triggers`, `notes`, `sort_order` | Linked recipes and free-text idea cards |
+| `recipes_settings` | `unit_system`, `keep_screen_awake`, `default_target_meal` | One live record |
+| `core_recipes` *(projected)* | `recipe_id`, `title`, `yield_servings`, `ingredients`, `nutrition`, `fodmap`, `allergen_ids`, `flare_safe`, `tags`, `favorite`, `source_url` | Read-only to subapps (`core.recipes.read`); consumed by EatWell |
+| `core_dietary_profile` *(shared)* | `avoid_ids` (`string[]`), `updated_by` | Read/write by EatWell & Recipe Book (`RB-Q6`) |
+
+### 4.3 Server Route & Bridge Extension (`ADR-024`, API 1.8)
+
+- **PocketBase route `POST /api/sa/recipes/import`** (`$apis.requireAuth("users")`): accepts `{ url: string }` (`https://` only, ≤ 2048 chars), returns structured Draft Review payload without writing to DB.
+- **Bridge method `recipes.importUrl`** (API 1.8): shell proxy to `/api/sa/recipes/import`, keeping subapp CSP strictly `connect-src 'none'`.
+
+---
+
+## 5. Security, Privacy & Compliance (Input to Mara D04 & Priya D18)
+
+| Threat / Risk | Mitigation |
+| :--- | :--- |
+| **SSRF via recipe URLs** | Reuse `feed-core.js` SSRF guard on Mini PC: `https:` only, DNS resolve & block RFC1918 / loopback / link-local / Tailscale (`100.64.0.0/10`) / private IPv6 before connect, max 3 redirects (re-checked per hop), max body `2 MiB`, `10 s` timeout, generic UA (`Supra-recipes/1.0`), zero cookies/auth headers. |
+| **XSS / Malicious HTML** | Strip all HTML tags/scripts server-side; return plain UTF-8 text only; Svelte text interpolation / `textContent` only (zero `innerHTML`, strict `srcdoc` CSP). |
+| **YouTube URL / timestamp injection** | Strict host allowlist (`youtube.com`, `www.youtube.com`, `m.youtube.com`, `youtu.be`) and video-ID regex (`^[A-Za-z0-9_-]{11}$`); timestamp links built as `https://youtu.be/<id>?t=<int>` and validated by `launcher.open` (`T-44`, `T-81`). |
+| **Inter-app bus abuse / duplicates** | `bus.emit` restricted to `recipes.*` (`canEmit`); payload Ajv-validated; max 200 grocery items per transfer; EatWell deduplicates by `transferId`. |
+| **Medical / allergen liability (Priya D18)** | Explicit disclaimer that FODMAP/allergen flags are deterministic ingredient-scanning helpers, not medical advice, and cannot detect cross-contamination or unlabelled packaged sub-ingredients. |
+| **Privacy / logging** | Server logs import status, parser tier, and counts only — never guest names, dietary profiles, or recipe notes. |
+
+---
+
+## 6. Release Plan
+
+| Release | Scope | Platform Needs | Ship Path |
+| :--- | :--- | :--- | :--- |
+| **R1 — Core Cookbook, Ingestion, FODMAP/Allergens, Events & EatWell Bridge** | Shared `@superapp/nutrition` trigger engine; `recipes` subapp (Library, Cook View, Serving Scaler, Copy & Paste offline parser, Web URL + YouTube URL Mini PC importer + Draft Review, FODMAP/Allergy flags + swap hints, Event Planner Confirmed vs Maybe + Guest Dietary Cautions); `core_recipes` & `core_dietary_profile`; durable M5 `bus.emit`/`bus.on` + EatWell receivers; 1-tap `eatwell_recipes` migration. | ADR-024 (Recipe Import + Durable Bus), Bridge API 1.8, PocketBase migration + hook, Shell bus + import proxy | **Paired into P2-6 APK (alongside Glanceable, `RB-Q5`) + PocketBase deploy + `recipes` & `eatwell` subapp publish** |
+| **R2 — Hosting Polish & Optional AI Cleanup** | Opt-in *"Clean up with AI"* (`ai.chat`) in Draft Review; Make-Ahead Prep Timeline to Today (`core_agenda`); recipe photos via `files.upload`; shareable guest menu card with allergen legend. | Zero APK | Subapp publish (ADR-009) |
+| **R3 — Cookbook Photo OCR & Pantry** | Photo capture of printed cookbook pages / handwritten cards into Draft Review; pantry-staple exclusion profile. | TBD (OCR ADR if on-device) | Subapp / APK |
+
+---
+
+## 7. Acceptance Criteria (`RB-1..RB-10`)
+
+| ID | Criterion | Verification |
+| :--- | :--- | :--- |
+| **RB-1** | Web URL with `schema.org/Recipe` JSON-LD imports into Draft Review; heuristic fallback works on plain HTML; SSRF targets (`127.0.0.1`, `100.64.x.x`, `http://`, `file://`) are rejected. | Server unit + PocketBase integration tests |
+| **RB-2** | YouTube URL (`watch`, `youtu.be`, `shorts`, Share-to-Supra) extracts title, description ingredients/steps (or transcript fallback), and valid timestamp links into Draft Review. | Server unit tests with recorded YouTube fixtures |
+| **RB-3** | Copy-and-paste text parses offline into structured ingredients and steps and saves without network. | Subapp unit + Playwright E2E (offline) |
+| **RB-4** | Shared `@superapp/nutrition` engine flags all 5 Monash FODMAP groups, US top-9 allergens, sensitivities, and flare-safe status identically in Recipe Book and EatWell, with swap hints and medical disclaimer. | Shared package unit tests + Recipe Book & EatWell E2E |
+| **RB-5** | Event Planner supports gatherings with headcount, guest dietary restrictions, **Confirmed** vs **Maybe** dishes (linked recipes + ideas), 1-tap promote/demote with Undo, and conflict indicators per guest restriction. | Subapp unit + Playwright E2E |
+| **RB-6** | **Send to Menu** emits durable `recipes.menu.send`; EatWell receives it (open or later), creates scaled `eatwell_plan` item(s), and ignores duplicate `transferId` deliveries. | Bridge + PocketBase integration + cross-app E2E |
+| **RB-7** | **Send to Grocery List** (recipe or Confirmed gathering menu) emits durable `recipes.groceries.send`; EatWell merges quantities into `eatwell_groceries` with aisles, where `Target` & `Shaw's` pills work immediately. | Bridge + cross-app E2E |
+| **RB-8** | **EatWell pulls from Recipe Book:** Saving/editing a recipe updates `core_recipes`; EatWell's Plan & Add-Food pickers list it alongside `eatwell_foods` and USDA SR28, working offline. | PocketBase hook integration + EatWell E2E |
+| **RB-9** | Existing `eatwell_recipes` migrate in one tap into Recipe Book without duplicating records or breaking `eatwell_plan` history. | Unit + migration E2E |
+| **RB-10** | All Recipe Book screens pass `axe-core` WCAG 2.1 AA in Light and Dark themes with zero horizontal scroll at 360 px / 130% font. | Playwright + `axe-core` E2E |
+
+---
+
+## 8. Decisions (Locked — Nick, 2026-12-08)
+
+| # | Decision | Choice |
+| :--- | :--- | :--- |
+| **`RB-Q1`** | Display name (`id: "recipes"`) | **`Recipe Book`** |
+| **`RB-Q2`** | Legacy `eatwell_recipes` | **1-tap migrate into Recipe Book**, then EatWell read-only on `core_recipes` with *"Edit in Recipe Book"* link |
+| **`RB-Q3`** | Messy YouTube videos | **Deterministic description + caption transcript extraction in R1** (zero AI keys); opt-in *"Clean up with AI"* (`ai.chat`) in R2 |
+| **`RB-Q4`** | Event Planner grocery export default | **`Confirmed` host dishes by default** (excluding *"Guest bringing"*), with checkboxes to add `Maybe` items or untick pantry staples |
+| **`RB-Q5`** | Roadmap placement | **Bundled into P2-6 APK alongside Glanceable** (right after P2-5 Contacts v2) to share one Pixel APK install cycle |
+| **`RB-Q6`** | Personal Avoid List source of truth | **Shared `core_dietary_profile`** synced between EatWell and Recipe Book |
