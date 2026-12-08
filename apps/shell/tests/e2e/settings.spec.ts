@@ -106,10 +106,66 @@ test.describe('Settings hub, labels and calendars (P2-3 S2b)', () => {
     await expect(page.getByTestId('tile-contacts')).toBeVisible();
   });
 
-  test('P23-U9: the hub and every sub-screen meet WCAG 2.1 AA in the light and dark themes', async ({ page }) => {
+  test('VR-1: the Theme select offers System (Veridian), Veridian, Dark (Obsidian), Light in order, with helper text', async ({ page }) => {
+    await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    const select = page.getByLabel('Theme');
+    await expect(select.locator('option')).toHaveText(['System (Veridian)', 'Veridian', 'Dark (Obsidian)', 'Light']);
+    await expect(select.locator('option')).toHaveCount(4);
+    await expect(select).toHaveValue('system');
+    await expect(select).toHaveAttribute('aria-describedby', 'theme-note');
+    await expect(page.locator('#theme-note')).toHaveText('Apps you add keep their own dark colours.');
+  });
+
+  test('VR-1/V-1: System resolves to Veridian on a dark phone and Light on a light phone; explicit Dark stays Obsidian', async ({ page }) => {
+    await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
+    await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    const token = (name: string) => page.evaluate((n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim().toLowerCase(), name);
+    await expect(page.locator('html')).not.toHaveAttribute('data-theme', /.+/);
+    expect(await token('--color-bg')).toBe('#1a1e17'); // System + dark phone = Veridian
+    expect(await token('--color-system-bars')).toBe('#1a1e17');
+    await page.getByLabel('Theme').selectOption('veridian');
+    expect(await token('--color-bg')).toBe('#1a1e17');
+    await page.getByLabel('Theme').selectOption('dark');
+    expect(await token('--color-bg')).toBe('#0b0e14'); // Obsidian unchanged
+    expect(['#000', '#000000']).toContain(await token('--color-system-bars')); // V-4 (browser may shorten the hex)
+    await page.getByLabel('Theme').selectOption('light');
+    expect(await token('--color-system-bars')).toBe('#f5f7fa');
+    await page.getByLabel('Theme').selectOption('system');
+    await page.emulateMedia({ colorScheme: 'light' });
+    expect(await token('--color-bg')).toBe('#f5f7fa'); // System + light phone = Light
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await page.getByLabel('Theme').selectOption('veridian');
+    await page.emulateMedia({ colorScheme: 'light' });
+    expect(await token('--color-bg')).toBe('#1a1e17'); // explicit Veridian ignores a light phone
+  });
+
+  test('VR-1: the chosen theme persists across a reload', async ({ page }) => {
+    await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    await page.getByLabel('Theme').selectOption('veridian');
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'veridian');
+    await page.reload();
+    await page.getByLabel('Server URL').fill(SERVER);
+    await page.getByLabel('Email').fill('nick@example.test');
+    await page.getByLabel('Password').fill('correct-horse');
+    await page.getByRole('button', { name: /sign in/i }).click();
+    await expect(page.getByTestId('timeline')).toContainText('Coffee catch-up');
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'veridian');
+    await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    await expect(page.getByLabel('Theme')).toHaveValue('veridian');
+  });
+
+  test('VR-4: a subapp receives the dark theme while Veridian is active', async ({ page }) => {
+    await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    await page.getByLabel('Theme').selectOption('veridian');
+    await page.getByRole('button', { name: 'Back to launcher' }).click();
+    await page.getByTestId('tile-contacts').click();
+    await expect(page.frameLocator('iframe[data-app-id="contacts"]').locator('html')).toHaveAttribute('data-theme', 'dark', { timeout: 15_000 });
+  });
+
+  test('P23-U9 / VR-2: the hub and every sub-screen meet WCAG 2.1 AA in the light, Obsidian and Veridian themes', async ({ page }) => {
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
     await page.emulateMedia({ reducedMotion: 'reduce' });
-    for (const theme of ['light', 'dark']) {
+    for (const theme of ['light', 'dark', 'veridian']) {
       await page.getByLabel('Theme').selectOption(theme);
       await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
       expect(await scan(page), `hub ${theme}`).toEqual([]);

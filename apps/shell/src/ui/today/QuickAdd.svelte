@@ -313,7 +313,7 @@
     gap: var(--space-2);
     min-height: 40px;
     padding: 0 var(--space-3);
-    border: 1px solid var(--color-border);
+    border: 1px solid var(--color-border-control, var(--color-border));
     border-radius: var(--radius-pill);
     font-weight: var(--weight-medium);
     color: var(--color-text);

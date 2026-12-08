@@ -324,11 +324,13 @@
     <ul class="plain">
       <li>
         <label for="theme">Theme</label>
-        <select id="theme" value={$shellState.theme} onchange={changeTheme}>
-          <option value="system">System</option>
+        <select id="theme" value={$shellState.theme} onchange={changeTheme} aria-describedby="theme-note">
+          <option value="system">System (Veridian)</option>
+          <option value="veridian">Veridian</option>
+          <option value="dark">Dark (Obsidian)</option>
           <option value="light">Light</option>
-          <option value="dark">Dark</option>
         </select>
+        <p class="muted" id="theme-note">Apps you add keep their own dark colours.</p>
       </li>
       <li>
         <div class="row">

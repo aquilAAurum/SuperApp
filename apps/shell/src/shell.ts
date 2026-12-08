@@ -4,6 +4,7 @@
  */
 import { API_VERSION, FILE_TOO_LARGE, type Capabilities, type Manifest, METHODS, type MethodName } from '@superapp/contracts';
 import { log, type LogEntry } from './core/logger.ts';
+import { isDarkTheme, isThemeChoice, type ThemeChoice } from './core/theme.ts';
 import { RingLog } from './core/observable.ts';
 import { BridgeRouter } from './bridge/router.ts';
 import { HandshakeGuard } from './bridge/handshake.ts';
@@ -81,7 +82,7 @@ export interface ShellState {
   serverUrl: string | null;
   reachability: Reachability;
   safeMode: boolean;
-  theme: 'light' | 'dark' | 'system';
+  theme: ThemeChoice;
 }
 
 export class Shell {
@@ -340,10 +341,9 @@ export class Shell {
     this.hostEl = el;
   }
 
+  /** The bridge theme (V-5): subapps only know light/dark, so Veridian and Obsidian both read as 'dark'. */
   effectiveTheme(): 'light' | 'dark' {
-    const t = this.state.get().theme;
-    if (t !== 'system') return t;
-    return matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    return isDarkTheme(this.state.get().theme, matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
   }
 
   /** Start-up timing (R3 S2, I-9): ms since the page started, shown in Diagnostics and logged. */
@@ -423,7 +423,7 @@ export class Shell {
     }
     // Refreshes sys.capabilities().device.health; failures just leave it false.
     void this.broker.health.status().catch(() => undefined);
-    this.state.update((s) => ({ ...s, safeMode: safe === '1', theme: theme === 'light' || theme === 'dark' ? theme : 'system' }));
+    this.state.update((s) => ({ ...s, safeMode: safe === '1', theme: isThemeChoice(theme) ? theme : 'system' }));
     await this.labels.init();
     mark('prefs');
     for (const b of await loadBuiltinBundles(log)) {

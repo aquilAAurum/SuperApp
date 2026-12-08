@@ -146,7 +146,8 @@ export class CapabilityBroker {
 
   /**
    * Status and navigation bar icons for the palette on screen (P2-1). The bars themselves are
-   * transparent (edge-to-edge); the page paints black behind them on the dark theme.
+   * transparent (edge-to-edge); the page paints --color-system-bars behind them (V-4: #1A1E17 Veridian,
+   * #000000 Obsidian, #F5F7FA Light), so only the icon style is native. `dark` is true for both dark themes.
    */
   async setSystemBarsDark(dark: boolean): Promise<void> {
     if (!this.isNative) return;
