@@ -15,6 +15,27 @@ describe('migrations', () => {
   }
 });
 
+// SA-2026-007 §14 (P25-C7, T-94): contacts_org_news is server-derived; the org gains the enrichment fields.
+describe('1766600000_contacts_org_news.js', () => {
+  const src = readFileSync(join(dir, '1766600000_contacts_org_news.js'), 'utf8');
+  it('adds the enrichment fields to contacts_organizations and removes them on down', () => {
+    for (const f of ['description', 'rss_url', 'enriched_at', 'enrich_requested_at', 'news_enabled']) {
+      expect(src, f).toContain(`name: "${f}"`);
+      expect(src.slice(src.indexOf('(app) => {\n    app.delete')), f).toContain(`"${f}"`);
+    }
+  });
+  it('makes contacts_org_news owner-read, null create/update/delete, https-only urls', () => {
+    expect(src).toMatch(/createRule: null,\s*updateRule: null,\s*deleteRule: null/);
+    expect(src).toContain('listRule: OWNER');
+    expect(src).toContain('viewRule: OWNER');
+    expect(src).toContain('pattern: "^$|^https://"');
+    expect(src).toContain('values: ["rss", "google_news"]');
+    for (const f of ['org_entity', 'title', 'url', 'source', 'via', 'published_at', 'fetched_at', 'body_hash', 'version', 'deleted', 'owner']) expect(src, f).toContain(`name: "${f}"`);
+    expect(src).toContain('contacts_org_news (owner, org_entity, published_at)');
+    expect(src).toContain('contacts_org_news (owner, updated)');
+  });
+});
+
 // SA-2026-014 §8, ADR-023: the Aerie migration (AE-06, AE-15, T-80, T-86). The shape is also exercised by the PocketBase integration job.
 describe('1766500000_aerie.js', () => {
   const src = readFileSync(join(dir, '1766500000_aerie.js'), 'utf8');

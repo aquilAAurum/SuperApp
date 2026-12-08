@@ -35,7 +35,8 @@
     "contacts_imports",
     "contacts_identities",
     "contacts_contexts",
-    "contacts_memberships"
+    "contacts_memberships",
+    "contacts_org_news"
   ],
   "events": {
     "emits": [],
