@@ -14,6 +14,17 @@
   onMount(() => shell.today.start());
 
   const week = $derived(weekOf($items, day, $now));
+  // Fade only when the week changes after first paint.
+  let animated = $state(false);
+  // svelte-ignore state_referenced_locally
+  let prevWeek = week[0]?.day;
+  $effect.pre(() => {
+    const w = week[0]?.day;
+    if (w !== prevWeek) {
+      animated = true;
+      prevWeek = w;
+    }
+  });
   const today = $derived(ymd($now));
   const toDate = (d: string) => {
     const [y, m, dd] = d.split('-').map(Number) as [number, number, number];
@@ -48,7 +59,8 @@
   <p class="summary" data-testid="week-focus">Focus <strong class="num">{totalFocus ? fmtDuration(totalFocus) : 'none yet'}</strong></p>
 </div>
 
-<ol class="days">
+{#key week[0]?.day}
+<ol class="days" class:anim={animated} data-testid="week-days">
   {#each week as w (w.day)}
     {@const list = onDay_(w.day)}
     <li class="day" class:today={w.day === today}>
@@ -71,6 +83,7 @@
     </li>
   {/each}
 </ol>
+{/key}
 
 <style>
   .bar {
@@ -144,6 +157,18 @@
   .summary strong {
     color: var(--color-domain-health);
     font-weight: var(--weight-semibold);
+  }
+  /* Week paging fades (opacity only, --motion-duration = 0s under reduced motion; D03 §C.4). */
+  .days.anim {
+    animation: week-in var(--motion-duration) var(--motion-ease) both;
+  }
+  @keyframes week-in {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
   }
   .days {
     list-style: none;

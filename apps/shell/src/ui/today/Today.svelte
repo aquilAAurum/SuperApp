@@ -4,7 +4,8 @@
    * five-second scan: (1) Now / Free time, (2) Exceptions (People to reach, open items), (3) Agenda,
    * (4) Apps dock with live metrics. Empty zones collapse to one line.
    */
-  import { onMount } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
+  import { SvelteSet } from 'svelte/reactivity';
   import type { Shell } from '../../shell.ts';
   import type { AppStatus } from '../../host/lifecycle.ts';
   import { isLauncherApp } from '../../host/deprecated.ts';
@@ -23,7 +24,6 @@
     parseWhen,
     planDay,
     reachPiles,
-    shortName,
     addDays,
     weekOf,
     ymd,
@@ -32,8 +32,9 @@
     type Glance,
     type ReachEntry,
   } from '../../today/agenda.ts';
-  import { personIdOf } from '../../today/people.ts';
-  import { swipeResolve } from '../swipe.ts';
+  import { chipName, personIdOf } from '../../today/people.ts';
+  import { forecastFor } from '../../today/forecast.ts';
+  import { daySwipe, swipeResolve } from '../swipe.ts';
   import { suggestBlocks, type Suggestion } from '../../today/suggest.ts';
   import { showToast } from '../store.ts';
   import Glyph from '../Glyph.svelte';
@@ -69,6 +70,8 @@
   const now = shell.today.now;
   // svelte-ignore state_referenced_locally
   const dismissed = shell.today.dismissed;
+  // svelte-ignore state_referenced_locally
+  const forecast = shell.today.forecast;
   // svelte-ignore state_referenced_locally
   const syncState = shell.sync.status;
   // svelte-ignore state_referenced_locally
@@ -227,6 +230,91 @@
     if (Math.abs(dx) > 48 && Math.abs(dx) > 2 * Math.abs(e.clientY - swipeY)) onDay(addDays(day, dx < 0 ? 7 : -7));
   };
 
+  // S2b #4 (D03 §C.4): a day change fades the zones in (12 px slide in the swipe direction); a week
+  // change fades the strip. Both durations are --motion-duration, which is 0s under reduced motion.
+  let dir = $state(0);
+  let animated = $state(false);
+  let announce = $state('');
+  // svelte-ignore state_referenced_locally
+  let prevDay = day;
+  $effect.pre(() => {
+    if (day === prevDay) return;
+    dir = day > prevDay ? 1 : -1;
+    animated = true;
+    prevDay = day;
+    const n = untrack(() => week.find((w) => w.day === day)?.count ?? 0);
+    announce = `${dateLong(day)}, ${n} item${n === 1 ? '' : 's'}`;
+  });
+
+  /** Week strip keys: Left/Right change the day, Alt+Left/Right or PageUp/PageDown the week. Tab is untouched. */
+  async function weekKeys(e: KeyboardEvent) {
+    if (e.ctrlKey || e.metaKey || e.shiftKey) return;
+    const paging = e.key === 'PageUp' || e.key === 'PageDown' || ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && e.altKey);
+    const stepping = (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !e.altKey;
+    if (!paging && !stepping) return;
+    e.preventDefault();
+    const sign = e.key === 'ArrowLeft' || e.key === 'PageUp' ? -1 : 1;
+    const next = addDays(day, paging ? sign * 7 : sign);
+    onDay(next);
+    await tick();
+    document.querySelector<HTMLElement>(`.week [data-day="${next}"]`)?.focus();
+  }
+
+  /**
+   * D03 §C.2.2: the chip shows the first of `First Last`, `First L.`, `F. Last`, `F. L.` that fits the
+   * rendered chip (scrollWidth <= clientWidth), else `First L.` with an ellipsis. Text only (textContent).
+   */
+  function fitName(node: HTMLElement, full: string) {
+    let name = full;
+    const fit = () => {
+      node.textContent = chipName(name, (c) => {
+        node.textContent = c;
+        return node.scrollWidth <= node.clientWidth;
+      });
+    };
+    fit();
+    window.addEventListener('resize', fit);
+    void document.fonts?.ready.then(fit);
+    return {
+      update(next: string) {
+        name = next;
+        fit();
+      },
+      destroy: () => window.removeEventListener('resize', fit),
+    };
+  }
+  const nameOf = (e: ReachEntry) => e.item.title.replace(/^Reach out to /, '');
+
+  // S2: weather per timed row, matched on the phone only (T-54, T-59). Empty until the forecast has loaded.
+  const wxOf = (i: AgendaItem) => forecastFor(i, $forecast, $items, $now);
+
+  // S2b #5: who an event involves. Attendees are read from the phone when the row renders and held in
+  // memory only, never stored, synced or logged (T-54). Rows that cannot resolve anyone show nothing.
+  let people = $state<Record<string, { name: string; count: number }>>({});
+  const asked = new SvelteSet<string>();
+  $effect(() => {
+    const rows = plan.timeline.flatMap((e) => (e.type === 'item' ? [e.item] : [])).filter((i) => !asked.has(i.id)).slice(0, 25);
+    if (rows.length === 0) return;
+    for (const i of rows) asked.add(i.id);
+    void (async () => {
+      const own = (shell.state.get().user?.email ?? '').toLowerCase();
+      const directory = rows.some((i) => i.source_app !== 'calendar' && personIdOf(i)) ? await shell.quickAddPeople().catch(() => []) : [];
+      const found: Record<string, { name: string; count: number }> = {};
+      for (const i of rows) {
+        if (i.source_app === 'calendar') {
+          const others = (await shell.calendars.attendees(i)).filter((a) => !own || a.email.toLowerCase() !== own);
+          if (others.length) found[i.id] = { name: others.length === 1 ? others[0]!.name || others[0]!.email : '', count: others.length };
+        } else {
+          const pid = personIdOf(i);
+          if (pid) found[i.id] = { name: directory.find((p) => p.id === pid)?.displayName ?? '', count: 1 };
+        }
+      }
+      if (Object.keys(found).length) people = { ...people, ...found };
+    })();
+  });
+  const withText = (p: { name: string; count: number }) => (p.count === 1 && p.name ? p.name : String(p.count));
+  const withSpoken = (p: { name: string; count: number }) => (p.count === 1 && p.name ? `With ${p.name}.` : `With ${p.count} ${p.count === 1 ? 'person' : 'people'}.`);
+
   const until = (min: number) => fmtDuration(Math.max(0, min - minutesOf($now)));
   const windowLen = $derived(nn.focusWindow ? nn.focusWindow.endMin - nn.focusWindow.startMin : 0);
   const personLabel = (e: ReachEntry) => {
@@ -250,12 +338,14 @@
   </button>
 </header>
 
-<nav class="week" aria-label="Week">
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+<nav class="week" aria-label="Week" onkeydown={weekKeys}>
   <button type="button" class="wnav" onclick={() => onDay(addDays(day, -7))} aria-label="Previous week"><span class="flip"><Glyph name="chevron" size={18} /></span></button>
-  <ol onpointerdown={swipeStart} onpointerup={swipeEnd}>
+  {#key week[0]?.day}
+  <ol class="wfade" class:anim={animated} onpointerdown={swipeStart} onpointerup={swipeEnd}>
     {#each week as w (w.day)}
       <li>
-        <button type="button" class="wday" class:today={w.isToday} aria-pressed={w.day === day} onclick={() => onDay(w.day)}>
+        <button type="button" class="wday" class:today={w.isToday} aria-pressed={w.day === day} data-day={w.day} onclick={() => onDay(w.day)}>
           <span class="wd" aria-hidden="true">{weekdayShort(w.day)}</span>
           <span class="dn num" aria-hidden="true">{dayNum(w.day)}</span>
           <span class="visually-hidden">{dateLong(w.day)}, {w.count} item{w.count === 1 ? '' : 's'}</span>
@@ -264,10 +354,14 @@
       </li>
     {/each}
   </ol>
+  {/key}
   <button type="button" class="wnav" onclick={() => onDay(addDays(day, 7))} aria-label="Next week"><Glyph name="chevron" size={18} /></button>
 </nav>
+<p class="visually-hidden" role="status" aria-live="polite" data-testid="day-live">{announce}</p>
 
-<div class="zones">
+<div class="zones" use:daySwipe={{ onStep: (s) => onDay(addDays(day, s)) }}>
+ {#key day}
+ <div class="dayfade" class:anim={animated} style:--dir={dir} data-testid="day-fade">
   {#if $shellState.safeMode}
     <p class="banner" role="status">Safe mode is on. All subapps are disabled. Turn it off in Settings.</p>
   {/if}
@@ -300,86 +394,7 @@
     {/if}
   </section>
 
-  <!-- Zone 2: Exceptions -->
-  {#if plan.isToday}
-    <section class="zone" aria-labelledby="reach-h" data-testid="reach">
-      {#if dueCount > 0}
-        <div class="zhead">
-          <h2 id="reach-h">People to reach</h2>
-          <span class="badge contacts" data-testid="reach-count"><span class="num">{dueCount}</span> overdue</span>
-        </div>
-        {#if piles.aging.length}
-          <ul class="strip" aria-label="Aging" data-testid="reach-aging">
-            {#each piles.aging.slice(0, PILE_CAP) as e (e.item.id)}
-              <li>
-                <button type="button" class="person" class:fresh={e.neverTouched} onclick={() => reach(e)}>
-                  <span class="avatar" aria-hidden="true">{initialsOf(e.item.title)}</span>
-                  <span class="pname">{shortName(e.item.title)}</span><span class="visually-hidden">: {personLabel(e)}</span>
-                </button>
-              </li>
-            {/each}
-            {#if piles.aging.length > PILE_CAP}
-              <li>
-                <button type="button" class="person more" onclick={() => onOpen('contacts')} data-testid="aging-more">
-                  <span class="avatar" aria-hidden="true">+</span>
-                  <span class="pname"><span class="num">{piles.aging.length - PILE_CAP}</span> more</span><span class="visually-hidden"> in Contacts</span>
-                </button>
-              </li>
-            {/if}
-          </ul>
-        {/if}
-        {#if piles.stale.length}
-          <button type="button" class="pile" aria-expanded={showStale} aria-controls="reach-stale" onclick={() => (showStale = !showStale)} data-testid="stale-toggle">
-            <span>Stale</span><span class="badge num">{piles.stale.length}</span>
-            <span class="pile-hint">over a week</span>
-            <span class="chev" class:open={showStale}><Glyph name="chevron" size={16} /></span>
-          </button>
-          <ul id="reach-stale" class="strip" aria-label="Stale" hidden={!showStale} data-testid="reach-stale">
-            {#each piles.stale.slice(0, PILE_CAP) as e (e.item.id)}
-              <li>
-                <button type="button" class="person stale" onclick={() => reach(e)}>
-                  <span class="avatar" aria-hidden="true">{initialsOf(e.item.title)}</span>
-                  <span class="pname">{shortName(e.item.title)}</span><span class="visually-hidden">: {personLabel(e)}</span>
-                </button>
-              </li>
-            {/each}
-            {#if piles.stale.length > PILE_CAP}
-              <li>
-                <button type="button" class="person more" onclick={() => onOpen('contacts')} data-testid="stale-more">
-                  <span class="avatar" aria-hidden="true">+</span>
-                  <span class="pname"><span class="num">{piles.stale.length - PILE_CAP}</span> more</span><span class="visually-hidden"> in Contacts</span>
-                </button>
-              </li>
-            {/if}
-          </ul>
-        {/if}
-      {:else}
-        <h2 id="reach-h" class="visually-hidden">People to reach</h2>
-        <p class="clear" data-testid="reach-clear"><span class="ok"><Glyph name="check" size={16} /></span>All relationships current</p>
-      {/if}
-    </section>
-
-    {#if attention.length}
-      <section class="zone" aria-labelledby="att-h">
-        <div class="zhead"><h2 id="att-h">Still open</h2><span class="badge warn"><span class="num">{attention.length}</span></span></div>
-        <ul class="rows">
-          {#each attention as i (i.id)}
-            <li class="row" class:swipeable={checkable(i)} use:swipeResolve={swipeOpts(i)} data-testid={`open-${i.id}`}>
-              {#if i.source_app === 'shell'}
-                <input type="checkbox" id={`done-${i.id}`} checked={!isOpen(i)} onchange={() => toggle(i)} />
-                <label for={`done-${i.id}`}>{i.title}</label>
-              {:else}
-                <button type="button" class="link" onclick={() => activate(i)}>{i.title}</button>
-              {/if}
-              <span class="late num">{daysLate(i)} d</span>
-            </li>
-          {/each}
-        </ul>
-      </section>
-    {/if}
-  {/if}
-
-  <!-- Zone 3: Agenda -->
+  <!-- Zone 2: Agenda (P23-U1: before People to reach) -->
   <section class="zone" aria-labelledby="agenda-h">
     <div class="zhead">
       <h2 id="agenda-h">Agenda</h2>
@@ -419,6 +434,8 @@
           {:else if e.type === 'free'}
             <li class="free"><span class="freebar num">Free · {fmtDuration(e.endMin - e.startMin)}</span></li>
           {:else}
+            {@const wx = wxOf(e.item)}
+            {@const who = people[e.item.id]}
             <li class="item cat-{categoryOf(e.item)}" class:fyi={isFyi(e.item)} class:done={!isOpen(e.item)} class:swipeable={checkable(e.item)} use:swipeResolve={swipeOpts(e.item)} data-testid={`agenda-${e.item.id}`}>
               <time class="time num">{fmtClock(e.startMin)}</time>
               <span class="bar" aria-hidden="true"></span>
@@ -428,7 +445,15 @@
                 {/if}
                 <button type="button" class="ititle" onclick={() => activate(e.item)}>
                   <span class="t">{e.item.title}</span>
-                  <span class="meta num">{e.endMin > e.startMin ? `${fmtClock(e.startMin)}–${fmtClock(e.endMin)}` : fmtClock(e.startMin)} · {categoryOf(e.item) === 'you' ? sourceName(e.item.source_app) : catLabel(categoryOf(e.item))}</span>
+                  <span class="meta num">
+                    {e.endMin > e.startMin ? `${fmtClock(e.startMin)}–${fmtClock(e.endMin)}` : fmtClock(e.startMin)} ·
+                    {#if categoryOf(e.item) === 'you'}{sourceName(e.item.source_app)}{:else}<i class="cdot" aria-hidden="true"></i>{catLabel(categoryOf(e.item))}{/if}
+                    {#if who}<span class="ppl" data-testid="people-indicator">· <Glyph name="user" size={14} /> {withText(who)}</span>{/if}
+                  </span>
+                  {#if wx}
+                    <span class="wx num" class:warn={wx.warn} data-testid="wx-line" aria-hidden="true"><Glyph name={wx.glyph} size={16} /><span class="wxt">{wx.text}</span></span>
+                  {/if}
+                  {#if who || wx}<span class="visually-hidden">. {who ? withSpoken(who) : ''} {wx ? wx.a11y : ''}</span>{/if}
                 </button>
               </div>
             </li>
@@ -439,6 +464,85 @@
       {/if}
     </ol>
   </section>
+
+  <!-- Zone 3: Exceptions (after the agenda, P23-U1) -->
+  {#if plan.isToday}
+    <section class="zone" aria-labelledby="reach-h" data-testid="reach">
+      {#if dueCount > 0}
+        <div class="zhead">
+          <h2 id="reach-h">People to reach</h2>
+          <span class="badge contacts" data-testid="reach-count"><span class="num">{dueCount}</span> overdue</span>
+        </div>
+        {#if piles.aging.length}
+          <ul class="strip" aria-label="Aging" data-testid="reach-aging">
+            {#each piles.aging.slice(0, PILE_CAP) as e (e.item.id)}
+              <li>
+                <button type="button" class="person" class:fresh={e.neverTouched} title={nameOf(e)} onclick={() => reach(e)}>
+                  <span class="avatar" aria-hidden="true">{initialsOf(e.item.title)}</span>
+                  <span class="pname" use:fitName={nameOf(e)} data-testid="pname"></span><span class="visually-hidden">: {personLabel(e)}</span>
+                </button>
+              </li>
+            {/each}
+            {#if piles.aging.length > PILE_CAP}
+              <li>
+                <button type="button" class="person more" onclick={() => onOpen('contacts')} data-testid="aging-more">
+                  <span class="avatar" aria-hidden="true">+</span>
+                  <span class="pname"><span class="num">{piles.aging.length - PILE_CAP}</span> more</span><span class="visually-hidden"> in Contacts</span>
+                </button>
+              </li>
+            {/if}
+          </ul>
+        {/if}
+        {#if piles.stale.length}
+          <button type="button" class="pile" aria-expanded={showStale} aria-controls="reach-stale" onclick={() => (showStale = !showStale)} data-testid="stale-toggle">
+            <span>Stale</span><span class="badge num">{piles.stale.length}</span>
+            <span class="pile-hint">over a week</span>
+            <span class="chev" class:open={showStale}><Glyph name="chevron" size={16} /></span>
+          </button>
+          <ul id="reach-stale" class="strip" aria-label="Stale" hidden={!showStale} data-testid="reach-stale">
+            {#each piles.stale.slice(0, PILE_CAP) as e (e.item.id)}
+              <li>
+                <button type="button" class="person stale" title={nameOf(e)} onclick={() => reach(e)}>
+                  <span class="avatar" aria-hidden="true">{initialsOf(e.item.title)}</span>
+                  <span class="pname" use:fitName={nameOf(e)} data-testid="pname"></span><span class="visually-hidden">: {personLabel(e)}</span>
+                </button>
+              </li>
+            {/each}
+            {#if piles.stale.length > PILE_CAP}
+              <li>
+                <button type="button" class="person more" onclick={() => onOpen('contacts')} data-testid="stale-more">
+                  <span class="avatar" aria-hidden="true">+</span>
+                  <span class="pname"><span class="num">{piles.stale.length - PILE_CAP}</span> more</span><span class="visually-hidden"> in Contacts</span>
+                </button>
+              </li>
+            {/if}
+          </ul>
+        {/if}
+      {:else}
+        <h2 id="reach-h" class="visually-hidden">People to reach</h2>
+        <p class="clear" data-testid="reach-clear"><span class="ok"><Glyph name="check" size={16} /></span>All relationships current</p>
+      {/if}
+    </section>
+
+    {#if attention.length}
+      <section class="zone" aria-labelledby="att-h">
+        <div class="zhead"><h2 id="att-h">Still open</h2><span class="badge warn"><span class="num">{attention.length}</span></span></div>
+        <ul class="rows">
+          {#each attention as i (i.id)}
+            <li class="row" class:swipeable={checkable(i)} use:swipeResolve={swipeOpts(i)} data-testid={`open-${i.id}`}>
+              {#if i.source_app === 'shell'}
+                <input type="checkbox" id={`done-${i.id}`} checked={!isOpen(i)} onchange={() => toggle(i)} />
+                <label for={`done-${i.id}`}>{i.title}</label>
+              {:else}
+                <button type="button" class="link" onclick={() => activate(i)}>{i.title}</button>
+              {/if}
+              <span class="late num">{daysLate(i)} d</span>
+            </li>
+          {/each}
+        </ul>
+      </section>
+    {/if}
+  {/if}
 
   <!-- Zone 4a: Local news digest (ADR-014) -->
   {#if plan.isToday && news.length}
@@ -504,6 +608,8 @@
       </ul>
     {/if}
   </section>
+ </div>
+ {/key}
 </div>
 
 <style>
@@ -648,10 +754,43 @@
   }
 
   .zones {
+    padding: var(--space-4) var(--space-4) var(--space-8);
+    touch-action: pan-y; /* vertical scroll stays native; the day swipe takes sideways drags (D03 §C.4) */
+  }
+  .dayfade {
     display: flex;
     flex-direction: column;
     gap: var(--space-5);
-    padding: var(--space-4) var(--space-4) var(--space-8);
+  }
+  /* Day change: fade in with a 12 px slide from the swipe direction. Duration is 0s under reduced motion. */
+  .dayfade.anim {
+    animation: day-in var(--motion-duration) var(--motion-ease) both;
+  }
+  .wfade.anim {
+    animation: week-in var(--motion-duration) var(--motion-ease) both;
+  }
+  @keyframes day-in {
+    from {
+      opacity: 0;
+      transform: translateX(calc(var(--dir, 0) * 12px));
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+  @keyframes week-in {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .dayfade.anim {
+      animation-name: week-in; /* no translate */
+    }
   }
   .card {
     background: var(--color-surface);
@@ -782,7 +921,10 @@
     flex-direction: column;
     align-items: center;
     gap: var(--space-2);
-    width: 76px;
+    box-sizing: border-box;
+    width: auto;
+    min-width: 76px;
+    max-width: 120px;
     padding: var(--space-3) var(--space-1);
     background: var(--color-surface);
     border: 1px solid var(--color-border);
@@ -809,9 +951,20 @@
     box-shadow: none;
   }
   .pname {
+    display: block;
+    max-width: 100%;
     font-size: var(--font-size-xs);
     font-weight: var(--weight-medium);
     white-space: nowrap;
+    overflow: hidden;
+    text-overflow: clip;
+    text-align: center;
+  }
+  .person:focus-visible {
+    outline-offset: -2px;
+  }
+  .person.more {
+    width: 76px;
   }
   .pile {
     display: flex;
@@ -1074,6 +1227,46 @@
   .meta {
     font-size: var(--font-size-xs);
     color: var(--color-text-muted);
+  }
+  .cdot {
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    margin-inline-end: var(--space-1);
+    border-radius: 50%;
+    background: var(--cat, var(--color-cat-you));
+  }
+  .ppl {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+    vertical-align: bottom;
+  }
+  /* S2 weather line (D03 §C.1): inside the title button, so no new tap target. */
+  .wx {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--space-1);
+    font-size: var(--font-size-xs);
+    line-height: var(--line-height-body);
+    color: var(--color-text-muted);
+  }
+  .wx :global(svg) {
+    flex: none;
+    color: var(--color-domain-news);
+  }
+  .wxt {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .wx.warn {
+    padding-left: var(--space-1);
+    border-left: 1px solid var(--color-warning);
+    color: var(--color-text);
+    font-weight: var(--weight-semibold);
+  }
+  .wx.warn :global(svg) {
+    color: var(--color-warning);
   }
   .free {
     padding: var(--space-1) 0 var(--space-1) calc(3rem + 3px + 2 * var(--space-3));
