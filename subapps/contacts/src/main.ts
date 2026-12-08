@@ -69,6 +69,21 @@ import {
   touchWrites,
   upcomingDates,
   validatePersonEdit,
+  healthModel,
+  cadenceNote,
+  circleOf,
+  CIRCLE_LABEL,
+  formatRecency,
+  executiveBadge,
+  findDuplicatePairs,
+  findMissingDetails,
+  findOrphanedOrgs,
+  planMerge,
+  defaultSurvivor,
+  type Circle,
+  type HealthModel,
+  type MergeOverrides,
+  type MergeWrite,
   type Entity,
   type Health,
   type Model,
@@ -121,13 +136,30 @@ let backWanted = false;
 /** Network lens (PRD §2.2): All · Work · Professional · Personal, or one context. In memory for the session. */
 let lens: Lens = ALL_LENS;
 
-function toast(text: string, kind: 'ok' | 'error' = 'ok'): void {
+/** A toast; with an action (Undo) it stays 8 s and does not dismiss while it has focus or the pointer (D03 E.2). */
+function toast(text: string, kind: 'ok' | 'error' = 'ok', action?: { label: string; run: () => void }): void {
   const t = $('toast');
-  t.textContent = text;
+  const timer = toast as unknown as { timer?: number; wired?: boolean; ms?: number };
+  timer.ms = action ? 8000 : 4000;
+  const arm = () => {
+    clearTimeout(timer.timer);
+    timer.timer = window.setTimeout(() => (t.hidden = true), timer.ms);
+  };
+  if (!timer.wired) {
+    timer.wired = true;
+    for (const ev of ['focusin', 'mouseenter']) t.addEventListener(ev, () => clearTimeout(timer.timer));
+    for (const ev of ['focusout', 'mouseleave']) t.addEventListener(ev, arm);
+  }
+  if (action) {
+    t.replaceChildren(document.createTextNode(text), h('button', { type: 'button', class: 'c-toast-btn', onclick: () => ((t.hidden = true), action.run()) }, action.label));
+  } else t.textContent = text;
   t.dataset.kind = kind;
   t.hidden = false;
-  clearTimeout((toast as unknown as { timer?: number }).timer);
-  (toast as unknown as { timer?: number }).timer = window.setTimeout(() => (t.hidden = true), 4000);
+  arm();
+}
+/** Polite announcement through the shared status region. */
+function say(text: string): void {
+  $('status').textContent = text;
 }
 
 function go(next: View, push = true): void {
@@ -188,6 +220,90 @@ const HEALTH: Record<Health, { icon: string; label: (r: ReachOut) => string }> =
   none: { icon: '–', label: () => 'No schedule' },
 };
 const healthChip = (r: ReachOut) => h('span', { class: `c-health c-${r.health}`, 'data-health': r.health }, h('span', { 'aria-hidden': 'true', text: HEALTH[r.health].icon }), ` ${HEALTH[r.health].label(r)}`);
+
+// ------------------------------------------------------------------ health flag, circle and seniority badges (P2-5 S1, D03 A.1)
+type Shape = ['circle' | 'path', Record<string, string>];
+const SVG_NS = 'http://www.w3.org/2000/svg';
+/** 16 px inline SVG glyph: the shape carries the meaning, so it is hidden from assistive tech (the word is the name). */
+function glyph(shapes: Shape[], extra: Record<string, string> = {}): SVGSVGElement {
+  const s = document.createElementNS(SVG_NS, 'svg');
+  for (const [k, v] of Object.entries({ viewBox: '0 0 16 16', width: '16', height: '16', 'aria-hidden': 'true', focusable: 'false', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.5', ...extra })) s.setAttribute(k, v);
+  for (const [tag, attrs] of shapes) {
+    const n = document.createElementNS(SVG_NS, tag);
+    for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+    s.append(n);
+  }
+  return s;
+}
+const SOLID = { fill: 'currentColor' };
+const GLYPH: Record<string, () => SVGSVGElement> = {
+  strong: () => glyph([['circle', { cx: '8', cy: '8', r: '5.5', ...SOLID }]]),
+  cooling: () => glyph([['circle', { cx: '8', cy: '8', r: '5.5' }], ['path', { d: 'M8 2.5a5.5 5.5 0 0 1 0 11z', ...SOLID }]]),
+  'at-risk': () => glyph([['path', { d: 'M8 2 14.5 13.5h-13z' }], ['path', { d: 'M8 6.5v3.2' }], ['circle', { cx: '8', cy: '11.6', r: '.7', ...SOLID }]]),
+  unscheduled: () => glyph([['circle', { cx: '8', cy: '8', r: '5.5', 'stroke-dasharray': '2 2' }]]),
+  inner: () => glyph([['circle', { cx: '8', cy: '8', r: '6' }], ['circle', { cx: '8', cy: '8', r: '3', ...SOLID }]]),
+  acolyte: () => glyph([['path', { d: 'M8 1.5 9.8 6.2 14.5 8 9.8 9.8 8 14.5 6.2 9.8 1.5 8 6.2 6.2z', ...SOLID }]]),
+  active: () => glyph([['circle', { cx: '8', cy: '8', r: '6' }], ['path', { d: 'M5 8h6M8.5 5.5 11 8l-2.5 2.5' }]]),
+  warm: () => glyph([['circle', { cx: '8', cy: '8', r: '5' }]]),
+  network: () => glyph([['circle', { cx: '3.5', cy: '8', r: '1.4', ...SOLID }], ['circle', { cx: '8', cy: '8', r: '1.4', ...SOLID }], ['circle', { cx: '12.5', cy: '8', r: '1.4', ...SOLID }]]),
+  dormant: () => glyph([['path', { d: 'M11 2.5a6 6 0 1 0 2.5 8A5 5 0 0 1 11 2.5z' }]]),
+  executive: () => glyph([['path', { d: 'M3 11.5 8 5l5 6.5z', ...SOLID }]]),
+  check: () => glyph([['path', { d: 'M3 8.5 6.5 12 13 4.5', 'stroke-width': '2' }]]),
+};
+const CIRCLE_NAME: Record<Circle, string> = {
+  inner: 'Circle: Inner, close contact',
+  acolyte: 'Circle: Acolyte, trusted contact, six month rhythm',
+  active: 'Circle: Active',
+  warm: 'Circle: Warm',
+  network: 'Circle: Network',
+  dormant: 'Circle: Dormant',
+};
+
+/** Health flag: glyph + word, never colour alone. Dormant people show none (exempt from decay pressure). */
+function healthFlag(hm: HealthModel, full = false): HTMLElement | null {
+  if (hm.state === 'dormant') return null;
+  return h('span', { class: `c-hflag c-hflag-${hm.state}`, 'data-state': hm.state }, h('span', { class: `c-g-${hm.state}` }, GLYPH[hm.state]!()), hm.label + (full ? ` · ${hm.detail}` : ''));
+}
+function circlePill(c: Circle, labelled: boolean): HTMLElement {
+  return h('span', { class: `c-pill c-pill-${c}`, role: labelled ? 'img' : null, 'aria-label': labelled ? CIRCLE_NAME[c] : null }, GLYPH[c]!(), CIRCLE_LABEL[c]);
+}
+function execPill(level: string): HTMLElement {
+  return h('span', { class: 'c-pill c-pill-exec', 'data-testid': 'exec-badge' }, GLYPH.executive!(), level);
+}
+
+/** A person's row: one button, three lines (name + health, role · org, badges + recency), one full accessible name. */
+function personRow(m: Model, e: Entity, sub: string, extra?: string): HTMLLIElement {
+  const r = m.reach.get(e.id);
+  const hm = r ? healthModel(r, m.today) : null;
+  const circle = circleOf(e);
+  const level = executiveBadge(e);
+  const rec = formatRecency(r?.lastTouch ?? null, m.today);
+  const p = m.personByEntity.get(e.id);
+  const org = r?.org;
+  const role = p?.job_title ? (org ? `${p.job_title} at ${org}` : p.job_title) : (org ?? '');
+  const name = [
+    `${e.title}${role ? `, ${role}` : ''}.`,
+    hm && hm.state !== 'dormant' ? `Health: ${hm.label}.` : null,
+    circle && (circle === 'inner' || circle === 'acolyte' || hm?.state === 'dormant') ? `Circle: ${CIRCLE_LABEL[circle]}.` : null,
+    level ? `${level}.` : null,
+    `${rec.sr}.`,
+    extra ?? null,
+  ].filter(Boolean).join(' ');
+  const flag = hm ? healthFlag(hm) : null;
+  const badges = h('span', { class: 'c-badges' }, circle && (circle === 'inner' || circle === 'acolyte' || circle === 'dormant') ? circlePill(circle, false) : null, level ? execPill(level) : null);
+  return h(
+    'li',
+    null,
+    h(
+      'button',
+      { type: 'button', class: 'c-row c-prow', 'data-entity': e.id, 'aria-label': name, onclick: () => go({ name: 'card', id: e.id }) },
+      h('span', { class: 'c-line1' }, h('span', { class: 'c-row-title', text: e.title }), flag),
+      sub ? h('span', { class: 'c-row-sub', text: sub }) : null,
+      extra ? h('span', { class: 'c-row-sub', text: extra }) : null,
+      h('span', { class: 'c-line3' }, badges, h('span', { class: 'c-when', text: rec.text })),
+    ),
+  );
+}
 
 function cardButton(e: Entity, sub: string, extra?: Node | null): HTMLLIElement {
   return h(
@@ -329,12 +445,19 @@ function renderPeople(m: Model, focusSearch: boolean): Node[] {
     const c = t.normalize('NFKD').replace(/[̀-ͯ]/g, '').charAt(0).toUpperCase();
     return /[A-Z]/.test(c) ? c : '#';
   };
+  const cleanupData = selecting ? null : { dup: findDuplicatePairs(m, dismissedPairs), missing: findMissingDetails(m), orphan: findOrphanedOrgs(m) };
   const fill = () => {
+    if (cleanupData && cleanup) {
+      results.replaceChildren(cleanupList(m, cleanup, cleanupData, count));
+      letters.replaceChildren();
+      letters.hidden = true;
+      return;
+    }
     const t0 = performance.now();
     // No cap: browsing shows everyone (with an A–Z bar); a search shows every match, best first.
     const hits = search(m, query, { kinds: selecting ? ['person'] : kinds, limit: Number.MAX_SAFE_INTEGER }).filter((x) => inLens(m, x.entity, lens) && (!selecting || cadenceFilter === 'any' || cadenceKey(m, x.entity.id) === cadenceFilter));
     shownIds = hits.map((x) => x.entity.id);
-    const row = (x: (typeof hits)[number]) => (selecting ? selectRow(m, x.entity, x.subtitle, paintBar) : cardButton(x.entity, x.subtitle));
+    const row = (x: (typeof hits)[number]) => (selecting ? selectRow(m, x.entity, x.subtitle, paintBar) : x.entity.kind === 'person' ? personRow(m, x.entity, x.subtitle) : cardButton(x.entity, x.subtitle));
     if (query.trim()) {
       results.replaceChildren(h('ul', { class: 'c-list' }, ...hits.map(row)));
       letters.replaceChildren();
@@ -409,6 +532,7 @@ function renderPeople(m: Model, focusSearch: boolean): Node[] {
               ...CADENCE_FILTERS.map(([v, l]) => h('option', { value: v, text: l, selected: v === cadenceFilter }))),
             h('button', { type: 'button', class: 'c-link', onclick: () => { selecting = null; render(false); } }, 'Done'))
         : h('div', { class: 'c-seg', role: 'group', 'aria-label': 'Show' }, seg('person', 'People'), seg('organization', 'Orgs'), seg('other', 'Projects & more'), seg('all', 'All')),
+      cleanupData ? cleanupDisclosure(cleanupData) : null,
       letters,
     ),
     selecting ? null : h('div', { class: 'c-actions c-people-actions' },
@@ -436,7 +560,7 @@ function renderCard(m: Model, id: string, mode?: CardMode): Node[] {
   const r = m.reach.get(id);
   const out: Node[] = [backBtn, heading(e.title)];
   const level = e.kind === 'person' ? seniorityOf(e) : null;
-  if (level) out.push(h('span', { class: 'c-badge', 'data-testid': 'seniority', text: level }));
+  if (level && !executiveBadge(e)) out.push(h('span', { class: 'c-badge', 'data-testid': 'seniority', text: level }));
   const sub = subtitle(m, e);
   if (sub) out.push(h('p', { class: 'c-sub', text: sub }));
   const cv = cardView(m, id);
@@ -450,7 +574,20 @@ function renderCard(m: Model, id: string, mode?: CardMode): Node[] {
       ),
     );
   }
-  if (r) out.push(h('p', { class: 'c-health-line', 'data-testid': 'card-health' }, healthChip(r), r.lastTouch ? ` · last touch ${r.lastTouch}` : ' · never touched'));
+  if (r) {
+    const hm = healthModel(r, m.today);
+    const circle = circleOf(e);
+    const exec = executiveBadge(e);
+    const rec = formatRecency(r.lastTouch, m.today);
+    out.push(
+      h('div', { class: 'c-card-head', 'data-testid': 'card-health' },
+        healthFlag(hm, true),
+        circle ? circlePill(circle, true) : null,
+        exec ? execPill(exec) : null,
+        h('span', { class: 'c-when', 'aria-label': rec.sr, text: rec.text })),
+      h('p', { class: 'c-sub', text: [cadenceNote(hm, r), HEALTH[r.health].label(r), r.lastTouch ? `Last touch ${r.lastTouch}` : 'Never touched'].filter(Boolean).join(' · ') }),
+    );
+  }
   if (pendingAddEmail?.id === id && !mode) out.push(addEmailNotice(m, id, pendingAddEmail.email));
   if (e.kind === 'person' && !mode) out.push(...contextNotice(m, id));
   if (e.kind === 'person' && mode === 'contexts') out.push(contextsForm(m, id));
@@ -468,6 +605,7 @@ function renderCard(m: Model, id: string, mode?: CardMode): Node[] {
       ),
     );
   }
+  if (!mode && (isPerson || e.kind === 'organization')) out.push(h('div', { class: 'c-actions' }, h('button', { type: 'button', 'data-testid': 'merge-with', onclick: () => openMergePicker(m, id, null) }, 'Merge with…')));
   if (isPerson && !mode) out.push(cadenceControl(m, id));
   if (isPerson && mode === 'log') out.push(logForm(m, id));
   if (p && mode === 'edit') out.push(editForm(m, id));
@@ -1653,6 +1791,293 @@ function renderSettings(m: Model): Node[] {
   out.push(h('h3', { text: 'Import from your phone' }), h('p', { class: 'c-sub', text: 'Search your phone\u2019s address book, then add a contact or the details Contacts doesn\u2019t have yet.' }), phonePanel(m, '', null));
   out.push(...exportSection(m), ...vaultSection(m));
   return out;
+}
+
+// ------------------------------------------------------------------ cleanup and lossless merge (P2-5 S1, D03 A.2-A.3, T-95)
+type CleanupKey = 'dup' | 'missing' | 'orphan';
+type CleanupData = { dup: ReturnType<typeof findDuplicatePairs>; missing: ReturnType<typeof findMissingDetails>; orphan: Entity[] };
+let cleanup: CleanupKey | null = null;
+let cleanupOpen = false;
+/** "Not a duplicate" answers, for this session. */
+const dismissedPairs = new Set<string>();
+const CLEANUP_CHIPS: [CleanupKey, string][] = [['dup', 'Duplicates'], ['missing', 'Missing details'], ['orphan', 'Orphaned orgs']];
+const RAW_KEY = Object.fromEntries(Object.entries(COLLECTIONS).map(([k, v]) => [v, k])) as Record<string, keyof Raw>;
+const recData = (rec: object): Record<string, unknown> => Object.fromEntries(Object.entries(rec).filter(([k]) => k !== 'id' && k !== 'version'));
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+function cleanupDisclosure(d: CleanupData): HTMLElement {
+  const total = d.dup.length + d.missing.length + d.orphan.length;
+  const counts: Record<CleanupKey, number> = { dup: d.dup.length, missing: d.missing.length, orphan: d.orphan.length };
+  const chip = (key: CleanupKey, label: string, i: number) => {
+    const on = cleanup === key;
+    const b = h('button', {
+      type: 'button', role: 'radio', class: 'c-cchip', 'aria-checked': String(on), tabindex: on || (!cleanup && i === 0) ? 0 : -1,
+      onclick: () => {
+        cleanup = key;
+        render(false);
+        queueMicrotask(() => document.querySelector<HTMLElement>('.c-cchip[aria-checked="true"]')?.focus());
+      },
+      onkeydown: (ev: KeyboardEvent) => {
+        const step = ev.key === 'ArrowRight' || ev.key === 'ArrowDown' ? 1 : ev.key === 'ArrowLeft' || ev.key === 'ArrowUp' ? -1 : 0;
+        if (!step) return;
+        ev.preventDefault();
+        const next = CLEANUP_CHIPS[(i + step + CLEANUP_CHIPS.length) % CLEANUP_CHIPS.length]!;
+        cleanup = next[0];
+        render(false);
+        queueMicrotask(() => document.querySelector<HTMLElement>('.c-cchip[aria-checked="true"]')?.focus());
+      },
+    }, on ? GLYPH.check!() : null, `${label} · ${counts[key]}`);
+    return b;
+  };
+  return h('details', { class: 'c-more c-cleanup', open: cleanupOpen, ontoggle: (ev: Event) => (cleanupOpen = (ev.currentTarget as HTMLDetailsElement).open), 'data-testid': 'cleanup' },
+    h('summary', { 'aria-label': `Cleanup, ${plural(total, 'item')}`, text: `Cleanup · ${total}` }),
+    h('div', { class: 'c-chips', role: 'radiogroup', 'aria-label': 'Cleanup filter' },
+      ...CLEANUP_CHIPS.map(([k, l], i) => chip(k, l, i)),
+      cleanup ? h('button', { type: 'button', class: 'c-link', onclick: () => ((cleanup = null), render(false)) }, 'Clear') : null));
+}
+
+function cleanupList(m: Model, which: CleanupKey, d: CleanupData, count: HTMLElement): HTMLElement {
+  const clear = () => h('button', { type: 'button', class: 'c-link', onclick: () => ((cleanup = null), render(false)) }, 'Clear');
+  const empty = (text: string) => {
+    count.textContent = text;
+    return h('div', null, h('p', { class: 'c-empty', text }), clear());
+  };
+  if (which === 'dup') {
+    if (!d.dup.length) return empty('No duplicates found. Your list looks clean.');
+    count.textContent = `${d.dup.length} possible ${d.dup.length === 1 ? 'duplicate' : 'duplicates'}`;
+    return h('ul', { class: 'c-list', 'data-testid': 'cleanup-dups' }, ...d.dup.map((x) => {
+      const review = () => openMerge(m, x.a.id, x.b.id);
+      const names = `${x.a.title} and ${x.b.title}`;
+      return h('li', { class: 'c-pair' },
+        h('button', { type: 'button', class: 'c-row', onclick: review }, h('span', { class: 'c-row-title', text: `${x.a.title} ⇄ ${x.b.title}` }), h('span', { class: 'c-row-sub', text: x.reason })),
+        h('div', { class: 'c-actions' },
+          h('button', { type: 'button', class: 'c-primary', 'aria-label': `Review merge: ${names}`, onclick: review }, 'Review merge'),
+          h('button', { type: 'button', 'aria-label': `Not a duplicate: ${names}`, onclick: () => (dismissedPairs.add(x.key), render(false)) }, 'Not a duplicate')));
+    }));
+  }
+  if (which === 'missing') {
+    if (!d.missing.length) return empty('Nothing missing.');
+    count.textContent = `${plural(d.missing.length, 'person', 'people')} with missing details`;
+    return h('ul', { class: 'c-list' }, ...d.missing.map((x) => (x.entity.is_ghost ? cardButton(x.entity, x.reason) : personRow(m, x.entity, subtitle(m, x.entity), x.reason))));
+  }
+  if (!d.orphan.length) return empty('No orphaned organizations.');
+  count.textContent = `${plural(d.orphan.length, 'orphaned organization')}`;
+  return h('ul', { class: 'c-list' }, ...d.orphan.map((e) =>
+    h('li', { class: 'c-pair' },
+      h('div', { class: 'c-row c-static' }, h('span', { class: 'c-row-title', text: e.title }), h('span', { class: 'c-row-sub', text: '0 people' })),
+      h('div', { class: 'c-actions' },
+        h('button', { type: 'button', 'aria-label': `Open ${e.title}`, onclick: () => go({ name: 'card', id: e.id }) }, 'Open'),
+        h('button', { type: 'button', 'aria-label': `Merge ${e.title} into another organization`, onclick: () => openMergePicker(m, e.id, 'into') }, 'Merge into…'),
+        h('button', { type: 'button', class: 'c-danger', 'aria-label': `Remove ${e.title}`, onclick: () => void removeOrg(m, e) }, 'Remove')))));
+}
+
+/** Soft-delete an empty organization (restorable for 14 days, ADR-005) with an 8 s Undo. */
+async function removeOrg(m: Model, e: Entity): Promise<void> {
+  const o = m.orgByEntity.get(e.id);
+  const writes: MergeWrite[] = [...(o ? [{ op: 'delete', collection: COLLECTIONS.organizations, id: o.id } as const] : []), { op: 'delete', collection: COLLECTIONS.entities, id: e.id }];
+  const undo: MergeWrite[] = [{ op: 'create', collection: COLLECTIONS.entities, id: e.id, data: recData(e) }, ...(o ? [{ op: 'create', collection: COLLECTIONS.organizations, id: o.id, data: recData(o) } as const] : [])];
+  try {
+    await runWrites(writes);
+    render(false);
+    toast(`Removed ${e.title}.`, 'ok', { label: 'Undo', run: () => void runWrites(undo).then(() => render(false)).catch(() => toast("Couldn't undo. Restore it from Settings.", 'error')) });
+  } catch (err) {
+    toast(`Couldn't remove ${e.title} (${(err as Error).message}).`, 'error');
+  }
+}
+
+/** Run writes through the bridge in order; local records follow once all have succeeded. */
+async function runWrites(ws: MergeWrite[], local = true, bestEffort = false): Promise<void> {
+  for (const w of ws) {
+    try {
+      if (w.op === 'create') await sa.data.create(w.collection, w.data, w.id);
+      else if (w.op === 'update') await sa.data.update(w.collection, w.id, w.data);
+      else await sa.data.delete(w.collection, w.id);
+    } catch (err) {
+      if (!bestEffort) throw err;
+    }
+  }
+  if (local) applyWritesLocal(ws);
+}
+function applyWritesLocal(ws: MergeWrite[]): void {
+  if (!lastRaw) return;
+  const raw: Raw = { ...lastRaw };
+  const tables = raw as unknown as Record<string, { id: string }[]>;
+  for (const w of ws) {
+    const key = RAW_KEY[w.collection];
+    if (!key) continue;
+    const list = tables[key] ?? [];
+    tables[key] = w.op === 'create' ? [...list.filter((x) => x.id !== w.id), { id: w.id, ...w.data }] : w.op === 'update' ? list.map((x) => (x.id === w.id ? { ...x, ...w.data } : x)) : list.filter((x) => x.id !== w.id);
+  }
+  lastRaw = raw;
+  model = buildModel(raw, localToday());
+}
+
+/** One modal bottom sheet at a time: background inert, Tab trapped, Esc closes, focus returns to the invoker. */
+function mountSheet(invoker: HTMLElement | null = document.activeElement as HTMLElement | null): { body: HTMLElement; close: (restore?: boolean) => void } {
+  const root = $('sheet-root');
+  const body = h('div', { class: 'c-sheet-body' });
+  const sheet = h('div', { class: 'c-sheet', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'ms-h' }, body);
+  const inertEls = [$('app'), $('graph')];
+  const onKey = (ev: KeyboardEvent) => {
+    if (ev.key === 'Escape') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      close();
+      return;
+    }
+    if (ev.key !== 'Tab') return;
+    const stops = [...sheet.querySelectorAll<HTMLElement>('button, input, summary, [tabindex]')].filter((x) => x.tabIndex >= 0 && !(x as HTMLButtonElement).disabled);
+    if (!stops.length) return;
+    const first = stops[0]!, last = stops[stops.length - 1]!;
+    const at = document.activeElement;
+    if (ev.shiftKey && (at === first || !sheet.contains(at))) {
+      ev.preventDefault();
+      last.focus();
+    } else if (!ev.shiftKey && (at === last || !sheet.contains(at))) {
+      ev.preventDefault();
+      first.focus();
+    }
+  };
+  const close = (restore = true) => {
+    document.removeEventListener('keydown', onKey, true);
+    root.replaceChildren();
+    for (const e of inertEls) e.removeAttribute('inert');
+    if (restore && invoker?.isConnected) invoker.focus();
+  };
+  document.addEventListener('keydown', onKey, true);
+  for (const e of inertEls) e.setAttribute('inert', '');
+  root.replaceChildren(h('div', { class: 'c-sheet-backdrop' }, sheet));
+  return { body, close };
+}
+
+/** "Merge with…" / "Merge into…": pick the other record (searchable), then the preview sheet. */
+function openMergePicker(m: Model, fromId: string, mode: 'into' | null): void {
+  const from = m.entities.get(fromId);
+  if (!from) return;
+  const invoker = document.activeElement as HTMLElement | null;
+  const { body, close } = mountSheet(invoker);
+  const input = h('input', { type: 'search', id: 'merge-search', placeholder: 'Search by name', autocomplete: 'off', 'aria-label': 'Search for the other record' });
+  const list = h('ul', { class: 'c-list' });
+  const paint = () => {
+    const hits = search(m, input.value, { kinds: [from.kind], limit: 20 }).filter((x) => x.entity.id !== fromId);
+    list.replaceChildren(...(hits.length
+      ? hits.map((x) => h('li', null, h('button', { type: 'button', class: 'c-row', onclick: () => (close(false), openMerge(m, fromId, x.entity.id, mode === 'into' ? x.entity.id : undefined, invoker)) }, h('span', { class: 'c-row-title', text: x.entity.title }), x.subtitle ? h('span', { class: 'c-row-sub', text: x.subtitle }) : null)))
+      : [h('li', { class: 'c-empty', text: 'No matches.' })]));
+  };
+  input.addEventListener('input', paint);
+  body.replaceChildren(
+    h('div', { class: 'c-sheet-head' }, h('h2', { id: 'ms-h', tabindex: '-1', text: `${mode === 'into' ? 'Merge into' : 'Merge with'}…` }), h('button', { type: 'button', onclick: () => close() }, 'Close')),
+    h('p', { class: 'c-sub', text: `Pick the ${from.kind === 'organization' ? 'organization' : 'person'} to combine with ${from.title}. You will see exactly what changes before anything happens.` }),
+    input, list,
+  );
+  paint();
+  queueMicrotask(() => $('ms-h').focus());
+}
+
+function openMerge(m: Model, firstId: string, secondId: string, preferSurvivor?: string, invoker: HTMLElement | null = document.activeElement as HTMLElement | null): void {
+  const e1 = m.entities.get(firstId), e2 = m.entities.get(secondId);
+  if (!e1 || !e2) return toast('One of these records is no longer in Contacts.', 'error');
+  let [survivor, absorbed] = preferSurvivor ? (preferSurvivor === firstId ? [firstId, secondId] : [secondId, firstId]) : defaultSurvivor(m, firstId, secondId);
+  let overrides: Partial<MergeOverrides> = {};
+  let notesOpen = false;
+  let notesAll = false;
+  const { body, close } = mountSheet(invoker);
+  const title = (id: string) => m.entities.get(id)?.title ?? '';
+  const restore = (sel?: string) => queueMicrotask(() => (sel ? document.querySelector<HTMLElement>(sel) : $('ms-h'))?.focus());
+
+  const paint = (focusSel?: string): void => {
+    const res = planMerge(m, survivor, absorbed, localToday(), overrides);
+    const kindWord = e1.kind === 'organization' ? 'organizations' : 'people';
+    const head = h('div', { class: 'c-sheet-head' }, h('h2', { id: 'ms-h', tabindex: '-1', text: `Merge ${kindWord}` }), h('button', { type: 'button', onclick: () => close() }, 'Close'));
+    if (!res.ok) {
+      body.replaceChildren(head, h('p', { class: 'c-error', text: "Couldn't build a preview. Nothing changed." }), h('p', { class: 'c-sub', text: res.error }));
+      return restore(focusSel);
+    }
+    const p = res.plan;
+    const A = p.survivor.title, B = p.absorbed.title;
+    const pick = (id: string) => {
+      survivor = id;
+      absorbed = id === firstId ? secondId : firstId;
+      overrides = {};
+      say(`Keeping ${title(id)}`);
+      paint(`[data-k="surv-${id}"]`);
+    };
+    const radio = (id: string) => {
+      const on = survivor === id;
+      const r = m.reach.get(id);
+      const facts = [subtitle(m, m.entities.get(id)!), e1.kind === 'person' ? `last contact ${formatRecency(r?.lastTouch ?? null, m.today).text}` : null].filter(Boolean).join(' · ');
+      return h('button', {
+        type: 'button', role: 'radio', class: 'c-radio', 'aria-checked': String(on), tabindex: on ? 0 : -1, 'data-k': `surv-${id}`,
+        onclick: () => pick(id),
+        onkeydown: (ev: KeyboardEvent) => {
+          if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(ev.key)) return;
+          ev.preventDefault();
+          pick(id === firstId ? secondId : firstId);
+        },
+      }, h('span', { text: title(id) }), facts ? h('span', { class: 'c-row-sub', text: facts }) : null);
+    };
+    const outcome = (f: (typeof p.fields)[number]) => (f.outcome === 'same' ? (f.b ? 'identical' : 'nothing to add') : f.outcome === 'added' ? `added: ${f.result}` : f.outcome === 'newer' ? `kept newer: ${f.result}` : f.outcome === 'b' ? `using ${B}'s value` : `kept ${A}'s value`);
+    const rows = p.fields.map((f) => h('div', { class: 'c-mrow', 'data-field': f.key },
+      h('dt', { text: f.label }),
+      h('dd', null, h('span', { class: 'c-mlab', text: 'Keeps: ' }), f.a || 'Empty'),
+      h('dd', null, h('span', { class: 'c-mlab', text: 'From the other: ' }), `${f.b || 'Empty'} → ${outcome(f)}`),
+      f.conflict ? h('button', {
+        type: 'button', 'aria-pressed': String(!!overrides[f.key]), 'data-k': `ov-${f.key}`, 'aria-label': `Use ${B}'s ${f.label.toLowerCase()} instead`,
+        onclick: () => ((overrides = { ...overrides, [f.key]: !overrides[f.key] }), paint(`[data-k="ov-${f.key}"]`)),
+      }, overrides[f.key] ? "Using B's value" : "Use B's value") : null));
+    const c = p.counts;
+    const moves = [
+      c.interactions ? plural(c.interactions, 'interaction') : null, c.edges ? plural(c.edges, 'link') : null, c.points ? plural(c.points, 'contact detail') : null,
+      c.dates ? plural(c.dates, 'date') : null, c.memberships ? plural(c.memberships, 'membership') : null, c.mentions ? plural(c.mentions, 'mention') : null,
+    ].filter(Boolean).join(', ');
+    const lines = p.notesPreview ? p.notesPreview.split('\n') : [];
+    const notes = p.notesPreview
+      ? h('details', { class: 'c-more', open: notesOpen, ontoggle: (ev: Event) => (notesOpen = (ev.currentTarget as HTMLDetailsElement).open) },
+          h('summary', { text: `Changes to "${A}" notes (preview)` }),
+          h('div', { class: 'c-notes', text: notesAll || lines.length <= 12 ? p.notesPreview : lines.slice(0, 12).join('\n') }),
+          lines.length > 12 && !notesAll ? h('button', { type: 'button', class: 'c-link', onclick: () => ((notesAll = true), paint()) }, 'Show all') : null)
+      : null;
+    const mergeBtn = h('button', { type: 'button', class: 'c-primary', 'data-testid': 'merge-confirm', 'aria-label': `Merge ${B} into ${A}` }, 'Merge');
+    mergeBtn.addEventListener('click', () => void (async () => {
+      mergeBtn.disabled = true;
+      mergeBtn.textContent = 'Merging…';
+      try {
+        await runWrites(p.writes);
+      } catch {
+        await runWrites(p.undoWrites, false, true); // atomic: put back whatever was already written
+        toast("Merge didn't finish. Nothing changed.", 'error');
+        return paint();
+      }
+      close(false);
+      if (view.name === 'card' && view.id === p.absorbed.id) view = { name: 'card', id: p.survivor.id };
+      render(false);
+      const row = document.querySelector<HTMLElement>(`[data-entity="${p.survivor.id}"]`);
+      if (row) row.focus();
+      else $('view-heading')?.focus();
+      say('Merged. Undo available');
+      toast('Merged.', 'ok', { label: 'Undo', run: () => void runWrites(p.undoWrites).then(() => render(false)).catch(() => toast("Couldn't undo the merge. Restore it from Settings.", 'error')) });
+    })());
+    const parts: (Node | null)[] = [
+      head,
+      h('div', { class: 'c-chips', role: 'radiogroup', 'aria-label': 'Keep this record' }, radio(firstId), radio(secondId)),
+      h('p', { class: 'c-sub', text: `${B} will be removed after the merge (restorable for 14 days).` }),
+      h('h3', { text: 'What will be combined' }),
+      h('dl', { class: 'c-dl c-mdl' }, ...rows),
+      p.aliasesAdded.length ? h('p', { class: 'c-sub', text: `Also known as, added: ${p.aliasesAdded.join(', ')}` }) : null,
+      p.tagsAdded.length ? h('p', { class: 'c-sub', text: `Tags, added: ${p.tagsAdded.join(', ')}` }) : null,
+      p.dropped.points ? h('p', { class: 'c-sub', text: `${plural(p.dropped.points, 'contact detail')} already on ${A}, merged (deduped).` }) : null,
+      h('p', { text: `Moves: ${moves || 'nothing'}`, 'data-testid': 'merge-moves' }),
+      c.peopleMoved ? h('p', { text: `People moving: ${c.peopleMoved}` }) : null,
+      c.peopleMoved ? h('details', { class: 'c-more' }, h('summary', { text: 'Who is moving' }), h('p', { class: 'c-sub', text: p.peopleMoving.slice(0, 5).join(', ') + (p.peopleMoving.length > 5 ? `, and ${p.peopleMoving.length - 5} more` : '') })) : null,
+      c.selfLoopsRemoved ? h('p', { class: 'c-warn', 'data-testid': 'merge-selfloops' }, h('span', { 'aria-hidden': 'true', text: '⚠ ' }), `${plural(c.selfLoopsRemoved, 'link')} to itself removed`) : null,
+      p.dropped.edges ? h('p', { class: 'c-sub', text: `${plural(p.dropped.edges, 'duplicate link')} dropped as identical.` }) : null,
+      notes,
+      h('div', { class: 'c-sheet-foot' }, mergeBtn, h('button', { type: 'button', onclick: () => close() }, 'Cancel')),
+    ];
+    body.replaceChildren(...parts.filter((x): x is Node => !!x));
+    restore(focusSel);
+  };
+  paint();
 }
 
 function render(moveFocus: boolean): void {
