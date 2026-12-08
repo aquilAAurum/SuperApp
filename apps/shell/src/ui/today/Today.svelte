@@ -27,11 +27,11 @@
     addDays,
     weekOf,
     ymd,
-    CATEGORIES,
     type AgendaItem,
     type Glance,
     type ReachEntry,
   } from '../../today/agenda.ts';
+  import { catLabel as labelOf, labelNames } from '../../today/labels.ts';
   import { chipName, personIdOf } from '../../today/people.ts';
   import { forecastFor } from '../../today/forecast.ts';
   import { daySwipe, swipeResolve } from '../swipe.ts';
@@ -136,7 +136,8 @@
       .filter((x) => x.bundle)
       .sort((a, b) => a.bundle!.manifest.name.localeCompare(b.bundle!.manifest.name)),
   );
-  const catLabel = (c: string) => CATEGORIES.find((x) => x.value === c)?.label ?? c;
+  // D03 §C.5: the owner's own names; reads `$labelNames` so a rename re-renders every row.
+  const catLabel = (c: string) => labelOf(c, $labelNames);
   const sourceName = (app: string) => (app === 'shell' ? 'You' : app === 'calendar' ? 'Calendar' : (shell.bundles.get(app)?.manifest.name ?? app));
   // Reach-outs shown in People to reach are not repeated elsewhere.
   const reachIds = $derived(new Set([...piles.aging, ...piles.stale].map((e) => e.item.id)));
