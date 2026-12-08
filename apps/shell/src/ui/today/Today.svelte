@@ -19,6 +19,7 @@
     isFyi,
     routeOfLink,
     isOpen,
+    mealSlots,
     minutesOf,
     nowNext,
     openSummary,
@@ -35,7 +36,7 @@
   import { catLabel as labelOf, labelNames } from '../../today/labels.ts';
   import { chipName, personIdOf } from '../../today/people.ts';
   import { forecastFor } from '../../today/forecast.ts';
-  import { formatDriveVerdict, formatLeaveLine, leaveSpoken, totalMinutes } from '../../today/leave.ts';
+  import { describeTimes, fmtDuration as fmtMin, formatDriveVerdict, formatLeaveLine, leaveSpoken, totalMinutes } from '../../today/leave.ts';
   import { canLeave, leaveStoreKey, startMsOf } from '../../today/leave-item.ts';
   import { daySwipe, swipeResolve } from '../swipe.ts';
   import { suggestBlocks, type Suggestion } from '../../today/suggest.ts';
@@ -107,7 +108,10 @@
   // Andon rule (spec §6.1): the sync indicator shows only when something needs attention.
   const syncHealthy = $derived($syncState.label === 'Synced' || $syncState.label === 'Pending');
   const syncLabel = $derived($syncState.label === 'Pending' ? `Pending (${$syncState.queued})` : $syncState.label);
-  const plan = $derived(planDay($items, day, $now));
+  // CA-3: meal slots exist only while EatWell is installed and on, and only for today (its glances are today's).
+  const mealsOn = $derived(day === ymd($now) && shell.bundles.has('eatwell') && !$disabledApps.includes('eatwell'));
+  const driveFor = (i: AgendaItem) => (canLeave(i) ? ($leaveTimes[leaveStoreKey(i)] ?? null) : null);
+  const plan = $derived(planDay($items, day, $now, { driveFor, meals: mealsOn ? mealSlots($glances, day) : null }));
   const nn = $derived(nowNext(plan, $now));
   const week = $derived(weekOf($items, day, $now));
   const today = $derived(ymd($now));
@@ -158,7 +162,9 @@
 
   /** Domain hue per source app (spec §3); unknown apps use the accent. */
   const domainOf = (app: string) => (app === 'contacts' ? 'contacts' : app === 'eatwell' ? 'health' : app === 'weather' || app === 'news' || app === 'aerie' ? 'news' : 'accent');
-  const glanceFor = (app: string): Glance | undefined => $glances.find((g) => g.app_id === app);
+  // Meal-slot glances (key `meal:<id>`) feed the agenda, not the app tiles.
+  const tileGlances = $derived($glances.filter((g) => !g.key.startsWith('meal:')));
+  const glanceFor = (app: string): Glance | undefined => tileGlances.find((g) => g.app_id === app);
   /** The route inside the app that its own glance links to (Aerie's town alert); '/' otherwise. T-75: own app only. */
   const glanceRoute = (app: string): string => {
     const g = glanceFor(app);
@@ -178,7 +184,7 @@
     return { text: value === null ? g.title : `${value.toLocaleString()}${g.unit ? ` ${g.unit}` : ''}`, alert: false, testid: `glance-${g.app_id}-${g.key}`, progress: glanceProgress(g), detail: g.detail };
   }
   // Glances from apps that are not installed here (e.g. Weather, News published by the server) still get a tile.
-  const orphanGlances = $derived($glances.filter((g) => g.app_id !== 'news' && !apps.some((a) => a.status.appId === g.app_id)));
+  const orphanGlances = $derived(tileGlances.filter((g) => g.app_id !== 'news' && !apps.some((a) => a.status.appId === g.app_id)));
   // Local news (ADR-014): headline glances from the mini PC; links open in the browser (T-44).
   const news = $derived($glances.filter((g) => g.app_id === 'news').sort((a, b) => a.key.localeCompare(b.key)));
   async function openHeadline(g: Glance) {
@@ -246,8 +252,8 @@
     if (Math.abs(dx) > 48 && Math.abs(dx) > 2 * Math.abs(e.clientY - swipeY)) onDay(addDays(day, dx < 0 ? 7 : -7));
   };
 
-  // S2b #4 (D03 §C.4): a day change fades the zones in (12 px slide in the swipe direction); a week
-  // change fades the strip. Both durations are --motion-duration, which is 0s under reduced motion.
+  // CA-4 (D03 §A.3): a day change slides the day card in from the direction of travel (180 ms, transform
+  // only); a week change fades the strip. Both durations are 0s under reduced motion.
   let dir = $state(0);
   let animated = $state(false);
   let announce = $state('');
@@ -352,6 +358,25 @@
   const withText = (p: { name: string; count: number }) => (p.count === 1 && p.name ? p.name : String(p.count));
   const withSpoken = (p: { name: string; count: number }) => (p.count === 1 && p.name ? `With ${p.name}.` : `With ${p.count} ${p.count === 1 ? 'person' : 'people'}.`);
 
+  // CA-1: the Drive segment's words. Title is clipped at 36 characters; the accessible name has the whole title.
+  type DriveEntry = Extract<(typeof plan.timeline)[number], { type: 'drive' }>;
+  const clip = (s: string, n = 36) => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s);
+  const driveWhat = (e: DriveEntry) => (e.prepMin > 0 ? 'Get ready + drive to' : 'Drive to');
+  const driveRange = (e: DriveEntry) => `${fmtClock(e.startMin)} – ${fmtClock(e.endMin)}`;
+  const driveLength = (e: DriveEntry) => (e.prepMin > 0 ? describeTimes(e) : fmtMin(e.driveMin));
+  const driveNow = (e: DriveEntry) => plan.isToday && minutesOf($now) >= e.startMin;
+  const driveSpoken = (e: DriveEntry) => `${driveWhat(e)} ${e.item.title}, ${fmtClock(e.startMin)} to ${fmtClock(e.endMin)}, ${e.driveMin + e.prepMin} minutes, fixed estimate.${e.overlaps ? ` Overlaps ${e.overlaps}.` : ''} Opens event.`;
+
+  // CA-3: a meal slot's text, accessible name and target (planned → plan, logged → EatWell, else add).
+  type MealEntry = Extract<(typeof plan.timeline)[number], { type: 'meal' }>;
+  const mealSpoken = (e: MealEntry) =>
+    e.slot.state === 'planned'
+      ? `${e.label} at ${fmtClock(e.startMin)}, planned: ${e.slot.name}. Opens EatWell.`
+      : e.slot.state === 'logged'
+        ? `${e.label} at ${fmtClock(e.startMin)}, logged: ${e.slot.name}.`
+        : `${e.label} at ${fmtClock(e.startMin)}. Log or plan. Opens EatWell.`;
+  const mealLink = (e: MealEntry) => (e.slot.state === 'planned' ? 'superapp://eatwell/plan' : e.slot.state === 'logged' ? 'superapp://eatwell/' : `superapp://eatwell/add?meal=${e.meal}`);
+
   const until = (min: number) => fmtDuration(Math.max(0, min - minutesOf($now)));
   const windowLen = $derived(nn.focusWindow ? nn.focusWindow.endMin - nn.focusWindow.startMin : 0);
   const personLabel = (e: ReachEntry) => {
@@ -360,6 +385,16 @@
     return `Reach out to ${name}, ${when}`;
   };
 </script>
+
+{#snippet mealRow(e: MealEntry)}
+  <li class="meal" data-state={e.slot.state} data-meal={e.meal} data-testid={`meal-${e.meal}`}>
+    <time class="time num">{fmtClock(e.startMin)}</time>
+    <button type="button" class="mbody" aria-label={mealSpoken(e)} onclick={() => shell.openLink(mealLink(e))}>
+      {#if e.slot.state === 'logged'}<span class="ok" aria-hidden="true"><Glyph name="check" size={16} /></span>{:else}<Glyph name="meal" size={16} />{/if}
+      <span class="mtext" aria-hidden="true">{#if e.slot.state === 'logged'}{e.label} ✓ <span class="mname">{e.slot.name}</span>{:else if e.slot.state === 'planned'}{e.label} · <span class="mname">{e.slot.name}</span>{:else}{e.label} · Log or plan{/if}</span>
+    </button>
+  </li>
+{/snippet}
 
 <header class="top">
   <h1 class="title"><span class="visually-hidden">~Supra~, </span><time datetime={day}>{dateShort(day)}</time></h1>
@@ -398,7 +433,7 @@
 
 <div class="zones" use:daySwipe={{ onStep: (s) => onDay(addDays(day, s)) }}>
  {#key day}
- <div class="dayfade" class:anim={animated} style:--dir={dir} data-testid="day-fade">
+ <div class="dayfade" class:anim={animated} style:--dir={dir} data-dir={dir === 0 ? undefined : dir > 0 ? 'forward' : 'back'} data-testid="day-fade">
   {#if $shellState.safeMode}
     <p class="banner" role="status">Safe mode is on. All subapps are disabled. Turn it off in Settings.</p>
   {/if}
@@ -470,6 +505,18 @@
             <li class="nowline" aria-label={`Now, ${fmtClock(e.min)}`}><time class="num">{fmtClock(e.min)}</time><span class="needle" aria-hidden="true"></span></li>
           {:else if e.type === 'free'}
             <li class="free"><span class="freebar num">Free · {fmtDuration(e.endMin - e.startMin)}</span></li>
+          {:else if e.type === 'drive'}
+            <li class="drive" data-testid={`drive-${e.item.id}`}>
+              <time class="time num">{fmtClock(e.startMin)}</time>
+              <span class="dbar" aria-hidden="true"></span>
+              <button type="button" class="dbody" aria-label={driveSpoken(e)} onclick={() => shell.eventSheet.set(e.item)}>
+                <span class="dtitle"><Glyph name="drive" size={16} /><span class="t">{clip(`${driveWhat(e)} ${e.item.title}`)}</span></span>
+                <span class="meta num" aria-hidden="true">{#if driveNow(e)}<strong>Leave now</strong> · until {fmtClock(e.endMin)}{:else}{driveRange(e)} · {driveLength(e)} (fixed){/if}</span>
+                {#if e.overlaps}<span class="doverlap" aria-hidden="true"><Glyph name="warning" size={14} /> Overlaps {e.overlaps}</span>{/if}
+              </button>
+            </li>
+          {:else if e.type === 'meal'}
+            {@render mealRow(e)}
           {:else}
             {@const wx = wxOf(e.item)}
             {@const who = people[e.item.id]}
@@ -503,6 +550,11 @@
         {/each}
       {:else if open}
         <li class="free open" data-testid="open-summary"><span class="freebar num">{fmtClock(open.startMin)}–{fmtClock(open.endMin)} · {fmtDuration(open.minutes)} open</span></li>
+      {/if}
+      {#if !hasTimed}
+        {#each plan.timeline as e, k (k)}
+          {#if e.type === 'meal'}{@render mealRow(e)}{/if}
+        {/each}
       {/if}
     </ol>
   </section>
@@ -586,33 +638,10 @@
     {/if}
   {/if}
 
-  <!-- Zone 4a: Local news digest (ADR-014) -->
-  {#if plan.isToday && news.length}
-    <section class="zone" aria-labelledby="news-h" data-testid="news">
-      <div class="zhead"><h2 id="news-h">Local news</h2></div>
-      <ul class="rows">
-        {#each news as g (g.id)}
-          <li class="headline">
-            {#if g.link}
-              <button type="button" class="hl" onclick={() => openHeadline(g)}>
-                <span class="hsrc">{g.title}</span>
-                <span class="htext">{g.detail}</span>
-              </button>
-            {:else}
-              <p class="clear">{g.detail}</p>
-            {/if}
-          </li>
-        {/each}
-      </ul>
-    </section>
-  {/if}
-
-  <!-- Zone 4: Apps dock with live metrics -->
-  <section class="zone" aria-labelledby="apps-heading">
-    <h2 id="apps-heading" class="visually-hidden">Apps</h2>
-    {#if apps.length === 0 && orphanGlances.length === 0 && !$health}
-      <p class="muted">No apps installed yet.</p>
-    {:else}
+  <!-- Zone 4: Apps Launcher (CA-7): its own bounded container, after the agenda and before the footer (news). -->
+  {#if apps.length > 0 || orphanGlances.length > 0 || $health}
+  <section class="launcher" aria-labelledby="launcher-h" data-testid="launcher">
+    <h2 id="launcher-h">Apps</h2>
       <ul class="dock">
         {#each apps as { status, bundle } (status.appId)}
           {@const m = metric(status.appId)}
@@ -648,8 +677,29 @@
           </li>
         {/if}
       </ul>
-    {/if}
   </section>
+  {/if}
+
+  <!-- Footer: local news digest (ADR-014) -->
+  {#if plan.isToday && news.length}
+    <section class="zone" aria-labelledby="news-h" data-testid="news">
+      <div class="zhead"><h2 id="news-h">Local news</h2></div>
+      <ul class="rows">
+        {#each news as g (g.id)}
+          <li class="headline">
+            {#if g.link}
+              <button type="button" class="hl" onclick={() => openHeadline(g)}>
+                <span class="hsrc">{g.title}</span>
+                <span class="htext">{g.detail}</span>
+              </button>
+            {:else}
+              <p class="clear">{g.detail}</p>
+            {/if}
+          </li>
+        {/each}
+      </ul>
+    </section>
+  {/if}
  </div>
  {/key}
 </div>
@@ -804,21 +854,22 @@
     flex-direction: column;
     gap: var(--space-5);
   }
-  /* Day change: fade in with a 12 px slide from the swipe direction. Duration is 0s under reduced motion. */
+  /* CA-4 card slide: the new day enters from the direction of travel (transform only, no fade). 0s under reduced motion. */
   .dayfade.anim {
-    animation: day-in var(--motion-duration) var(--motion-ease) both;
+    animation: day-in var(--motion-duration-slide, 180ms) var(--motion-ease-slide, cubic-bezier(0.22, 1, 0.36, 1)) both;
+  }
+  .zones {
+    overflow-x: clip;
   }
   .wfade.anim {
     animation: week-in var(--motion-duration) var(--motion-ease) both;
   }
   @keyframes day-in {
     from {
-      opacity: 0;
-      transform: translateX(calc(var(--dir, 0) * 12px));
+      transform: translateX(calc(var(--dir, 0) * 100%));
     }
     to {
-      opacity: 1;
-      transform: none;
+      transform: translateX(0);
     }
   }
   @keyframes week-in {
@@ -831,7 +882,7 @@
   }
   @media (prefers-reduced-motion: reduce) {
     .dayfade.anim {
-      animation-name: week-in; /* no translate */
+      animation-duration: 0s; /* instant swap; direction classes keep applying but have no visual effect */
     }
   }
   .card {
@@ -1331,6 +1382,119 @@
   }
   .wx.warn :global(svg) {
     color: var(--color-warning);
+  }
+  /* CA-1 Drive segment: compact blocked row, dashed bar (shape, not colour, tells it from an event). */
+  .drive {
+    display: grid;
+    grid-template-columns: 3rem 3px 1fr;
+    align-items: stretch;
+    gap: var(--space-3);
+    min-height: 40px;
+  }
+  .dbar {
+    width: 3px;
+    margin: var(--space-1) 0;
+    background: repeating-linear-gradient(to bottom, var(--color-text-muted) 0 4px, transparent 4px 7px);
+  }
+  .dbody {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: center;
+    gap: 2px;
+    min-height: var(--tap-target);
+    margin: var(--space-1) 0;
+    padding: var(--space-1) var(--space-3);
+    text-align: left;
+    background: var(--color-drive-fill);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-md);
+    box-shadow: none;
+  }
+  .dtitle {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    color: var(--color-text);
+    font-size: var(--font-size-md);
+    font-weight: var(--weight-medium);
+  }
+  .dtitle :global(svg) {
+    flex: none;
+    color: var(--color-text-muted);
+  }
+  .dbody .meta strong {
+    color: var(--color-text);
+    font-weight: var(--weight-semibold);
+  }
+  .doverlap {
+    display: flex;
+    align-items: center;
+    gap: var(--space-1);
+    padding-left: var(--space-1);
+    border-left: 3px solid var(--color-warning);
+    font-size: var(--font-size-xs);
+    color: var(--color-text);
+  }
+  .doverlap :global(svg) {
+    color: var(--color-warning);
+  }
+  .dbody:focus-visible,
+  .mbody:focus-visible {
+    outline-offset: 2px;
+  }
+  /* CA-3 meal anchors: one calm line each; Suggested stays muted, never guilt-coloured. */
+  .meal {
+    display: grid;
+    grid-template-columns: 3rem 1fr;
+    align-items: center;
+    gap: var(--space-3);
+    min-height: var(--tap-target);
+  }
+  .mbody {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-height: var(--tap-target);
+    padding: 0;
+    border: 0;
+    background: none;
+    text-align: left;
+    color: var(--color-text-muted);
+    font-size: var(--font-size-md);
+    border-radius: 0;
+  }
+  .mbody :global(svg) {
+    flex: none;
+  }
+  .mtext {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .meal[data-state='planned'] .mname,
+  .meal[data-state='logged'] .mname {
+    color: var(--color-text);
+    font-weight: var(--weight-medium);
+  }
+  .meal .ok {
+    display: inline-flex;
+    color: var(--color-success);
+  }
+  /* CA-7 Apps Launcher: a bounded container, separate from the agenda and the footer. */
+  .launcher {
+    margin-block: var(--space-4);
+    padding: var(--space-3);
+    background: var(--color-surface-raised);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-lg);
+    box-shadow: none;
+  }
+  .launcher h2 {
+    margin: 0 0 var(--space-3);
+    font-size: var(--font-size-md);
+    font-weight: var(--weight-semibold);
+    color: var(--color-text);
   }
   .free {
     padding: var(--space-1) 0 var(--space-1) calc(3rem + 3px + 2 * var(--space-3));

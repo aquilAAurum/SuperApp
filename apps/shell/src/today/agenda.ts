@@ -2,6 +2,8 @@
  * Today home logic (SA-2026-009). Pure functions over core_agenda items: no DOM, no clock of its
  * own (callers pass `now`), so every rule here is unit-tested.
  */
+import { totalMinutes } from './leave.ts';
+
 export type AgendaKind = 'event' | 'task' | 'reminder' | 'focus' | 'date';
 /** ADR-013 #1: whose commitment an item is (self-tagged). Empty means `you`. */
 export type AgendaCategory = 'you' | 'partner' | 'kid1' | 'kid2' | 'family' | 'fyi';
@@ -74,10 +76,40 @@ export interface Glance {
   deleted?: boolean;
 }
 
+export type MealId = 'breakfast' | 'lunch' | 'dinner';
+export type MealState = 'planned' | 'logged' | 'suggested';
+export interface MealSlot {
+  state: MealState;
+  /** Item name only (never calories or macros). Empty for `suggested`. */
+  name: string;
+}
+export type MealSlots = Record<MealId, MealSlot>;
+
+/** Fixed nominal times (CA-3): 7:00 AM, 12:00 PM, 6:00 PM. */
+export const MEAL_TIMES: readonly { id: MealId; label: string; min: number }[] = [
+  { id: 'breakfast', label: 'Breakfast', min: 7 * 60 },
+  { id: 'lunch', label: 'Lunch', min: 12 * 60 },
+  { id: 'dinner', label: 'Dinner', min: 18 * 60 },
+];
+
+/** EatWell meal glances (key `meal:<id>`, server projection) for `day` → one slot per meal; logged beats planned beats suggested. */
+export function mealSlots(glances: readonly Glance[], day: string): MealSlots {
+  const slot = (id: MealId): MealSlot => {
+    const g = glances.find((x) => !x.deleted && x.app_id === 'eatwell' && x.key === `meal:${id}` && x.date === day);
+    if (!g || !g.title) return { state: 'suggested', name: '' };
+    return { state: g.detail === 'logged' ? 'logged' : 'planned', name: g.title };
+  };
+  return { breakfast: slot('breakfast'), lunch: slot('lunch'), dinner: slot('dinner') };
+}
+
 export type TimelineEntry =
   | { type: 'item'; item: AgendaItem; startMin: number; endMin: number }
   | { type: 'free'; startMin: number; endMin: number }
-  | { type: 'now'; min: number };
+  | { type: 'now'; min: number }
+  /** Blocked travel/prep ahead of a timed event (CA-1): `startMin = event start - drive - prep`. */
+  | { type: 'drive'; item: AgendaItem; startMin: number; endMin: number; driveMin: number; prepMin: number; overlaps: string | null }
+  /** Non-blocking meal anchor (CA-3). */
+  | { type: 'meal'; meal: MealId; label: string; startMin: number; endMin: number; slot: MealSlot };
 
 export interface DayPlan {
   day: string;
@@ -96,6 +128,10 @@ export interface PlanOptions {
   dayEndMin?: number;
   /** Shortest gap worth showing as free time. */
   minGapMin?: number;
+  /** Fixed drive/prep minutes for an item (CA-1); null/absent means none. */
+  driveFor?: (item: AgendaItem) => { driveMin: number; prepMin: number } | null;
+  /** Meal slots to anchor in the timeline (CA-3); omit when EatWell is not available. */
+  meals?: MealSlots | null;
 }
 
 const pad = (n: number) => String(n).padStart(2, '0');
@@ -175,15 +211,34 @@ export function planDay(items: readonly AgendaItem[], day: string, now: Date, op
     }
   };
 
+  let prev: { title: string; endMin: number } | null = null;
   for (const { item, s } of timed) {
     placeNow(s.startMin);
-    // Reminders are points in time: they do not end a free block.
-    if (s.startMin > cursor && isOpen(item) && item.kind !== 'reminder') addFree(cursor, s.startMin);
+    const blocks = isOpen(item) && item.kind !== 'reminder';
+    // CA-1: the drive/prep window directly ahead of the event is blocked time, so free time ends where it starts.
+    const times = blocks && item.kind === 'event' ? (opts.driveFor?.(item) ?? null) : null;
+    const total = times ? (totalMinutes(times) ?? 0) : 0;
+    const driveStart = Math.max(0, s.startMin - total);
+    if (blocks && s.startMin > cursor) addFree(cursor, total > 0 ? driveStart : s.startMin);
+    if (times && total > 0) {
+      // Removed once the event has started (same rule as the leave line).
+      const started = day < ymd(now) || (isToday && nowMin >= s.startMin);
+      if (!started) {
+        const overlaps = prev && driveStart < prev.endMin ? prev.title : null;
+        timeline.push({ type: 'drive', item, startMin: driveStart, endMin: s.startMin, driveMin: times.driveMin, prepMin: times.prepMin, overlaps });
+      }
+    }
     timeline.push({ type: 'item', item, startMin: s.startMin, endMin: s.endMin });
-    if (isOpen(item) && item.kind !== 'reminder') cursor = Math.max(cursor, s.endMin);
+    if (blocks) {
+      cursor = Math.max(cursor, s.endMin);
+      prev = { title: item.title, endMin: s.endMin };
+    }
   }
   placeNow(24 * 60);
   if (cursor < dayEnd) addFree(cursor, dayEnd);
+  if (opts.meals) {
+    for (const m of MEAL_TIMES) timeline.push({ type: 'meal', meal: m.id, label: m.label, startMin: m.min, endMin: m.min, slot: opts.meals[m.id] });
+  }
 
   // Keep the now-line in chronological order relative to free blocks that start before it.
   timeline.sort((a, b) => entryStart(a) - entryStart(b) || order(a) - order(b));
@@ -191,7 +246,8 @@ export function planDay(items: readonly AgendaItem[], day: string, now: Date, op
 }
 
 const entryStart = (e: TimelineEntry) => (e.type === 'now' ? e.min : e.startMin);
-const order = (e: TimelineEntry) => (e.type === 'now' ? 0 : e.type === 'free' ? 1 : 2);
+// At the same minute: now-line, free time, drive, then events; meals sit after events (CA-3).
+const order = (e: TimelineEntry) => ({ now: 0, free: 1, drive: 2, item: 3, meal: 4 })[e.type];
 const kindRank = (i: AgendaItem) => ({ date: 0, event: 1, task: 2, reminder: 3, focus: 4 })[i.kind];
 
 export interface NowNext {

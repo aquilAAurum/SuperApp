@@ -17,6 +17,7 @@
   import { navigateTargets } from '../../launcher/external.ts';
   import { showToast } from '../store.ts';
   import Glyph from '../Glyph.svelte';
+  import EyeToggle from '../EyeToggle.svelte';
 
   const { shell, item, onOpenApp }: { shell: Shell; item: AgendaItem; onOpenApp: (appId: string, route: string) => void } = $props();
 
@@ -213,14 +214,25 @@
   const calId = ref?.calendarId || '';
   const calName = $derived($deviceCalendars.find((c) => c.id === calId)?.name ?? 'This calendar');
 
+  // CA-5: the eye flips in place and the sheet stays open.
+  let calHidden = $state(false);
   async function hideCalendar() {
     if (!calId) return; // aria-disabled: the reason is on screen
     const name = calName;
+    if (calHidden) {
+      await shell.calendars.setCalendarShown(calId, true);
+      calHidden = false;
+      showToast(`${name} shown.`);
+      return;
+    }
     await shell.calendars.setCalendarShown(calId, false);
-    close();
+    calHidden = true;
     showToast(`${name} hidden.`, 'info', 6000, {
       label: 'Undo',
-      run: () => void shell.calendars.setCalendarShown(calId, true),
+      run: () => {
+        calHidden = false;
+        void shell.calendars.setCalendarShown(calId, true);
+      },
     });
   }
 
@@ -356,7 +368,9 @@
   {/if}
 
   <p class="muted calrow" data-testid="event-calendar">Calendar: {calId ? calName : 'unknown'}</p>
-  <button type="button" class="hide-cal" data-testid="hide-calendar" aria-disabled={calId ? undefined : 'true'} aria-describedby={calId ? undefined : 'hide-cal-why'} onclick={hideCalendar}>Hide this calendar</button>
+  <div class="hide-cal">
+    <EyeToggle testid="hide-calendar" name={calName} hidden={calHidden} disabled={!calId} onToggle={hideCalendar} />
+  </div>
   {#if !calId}<p class="muted small" id="hide-cal-why">Can't tell which calendar this is</p>{/if}
   {/if}
 
@@ -556,12 +570,8 @@
     margin-top: var(--space-4);
   }
   .hide-cal {
-    min-height: var(--tap-target);
+    display: flex;
     margin-top: var(--space-2);
-  }
-  .hide-cal[aria-disabled='true'] {
-    border-style: dashed;
-    cursor: not-allowed;
   }
   .chip[aria-pressed='true'] {
     color: var(--color-accent-text);

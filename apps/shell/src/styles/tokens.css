@@ -97,6 +97,9 @@
   --edge-dead-zone: 24px; /* spec §7.1: keep swipeable content clear of the system back gesture */
   --motion-duration: 0.2s;
   --motion-ease: cubic-bezier(0.2, 0, 0, 1);
+  --motion-duration-slide: 0.18s; /* CA-4 day card slide, CA-6 in-place collapse (v2.3.0) */
+  --motion-ease-slide: cubic-bezier(0.22, 1, 0.36, 1);
+  --color-drive-fill: var(--color-surface-raised); /* CA-1 drive segment fill */
   --shadow-raised: none;
   --shadow-card: none;
 
@@ -231,5 +234,6 @@
 @media (prefers-reduced-motion: reduce) {
   :root {
     --motion-duration: 0s;
+    --motion-duration-slide: 0s;
   }
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { routeOfLink, appOfLink, categoryOf, fmtClock, fmtClock24, isFyi, matchesFilter, fmtDuration, glanceProgress, initialsOf, NEVER_TOUCHED_NOTE, nowNext, openSummary, parseWhen, planDay, reachPiles, shortName, weekOf, type AgendaItem } from './agenda.ts';
+import { routeOfLink, appOfLink, categoryOf, fmtClock, fmtClock24, isFyi, matchesFilter, fmtDuration, glanceProgress, initialsOf, NEVER_TOUCHED_NOTE, nowNext, openSummary, parseWhen, planDay, mealSlots, reachPiles, shortName, weekOf, type AgendaItem } from './agenda.ts';
 
 const at = (h: number, m = 0) => new Date(2026, 10, 28, h, m); // Sat 28 Nov 2026
 const item = (p: Partial<AgendaItem> & Pick<AgendaItem, 'start'>): AgendaItem => ({ id: p.title ?? p.start, kind: 'event', title: 'x', source_app: 'shell', status: 'open', ...p });
@@ -20,7 +20,7 @@ describe('planDay', () => {
     const plan = planDay(day, '2026-11-28', at(10, 2));
     expect(plan.allDay.map((i) => i.title)).toEqual(['Birthday: Ada']);
     expect(plan.overdue.map((i) => i.title)).toEqual(['Reach out to Ben']);
-    const shape = plan.timeline.map((e) => (e.type === 'item' ? e.item.title : e.type === 'free' ? `free ${e.startMin}-${e.endMin}` : `now ${e.min}`));
+    const shape = plan.timeline.map((e) => (e.type === 'item' ? e.item.title : e.type === 'free' ? `free ${e.startMin}-${e.endMin}` : e.type === 'now' ? `now ${e.min}` : e.type));
     expect(shape).toEqual(['Standup', 'now 602', 'free 602-750', 'Lunch', 'free 810-1260', 'Drink water']);
     expect(plan.freeMinutes).toBe(148 + 450);
   });
@@ -157,5 +157,56 @@ describe('deep link routes', () => {
     expect(routeOfLink('superapp://eatwell')).toBe('/');
     expect(routeOfLink('https://evil.example/x')).toBe('/');
     expect(routeOfLink(null)).toBe('/');
+  });
+});
+
+describe('drive blocking (CA-1)', () => {
+  const dentist = item({ id: 'd1', title: 'Dentist', start: '2026-11-28T14:35', end: '2026-11-28T15:30' });
+  const driveFor = (i: AgendaItem) => (i.id === 'd1' ? { driveMin: 25, prepMin: 0 } : null);
+
+  it('projects a Drive segment directly ahead of the event and deducts it from free time', () => {
+    const plan = planDay([dentist], '2026-11-28', at(9), { driveFor });
+    const shape = plan.timeline.map((e) => (e.type === 'drive' ? `drive ${e.startMin}-${e.endMin}` : e.type === 'item' ? e.item.title : e.type === 'free' ? `free ${e.startMin}-${e.endMin}` : e.type));
+    expect(shape).toEqual(['now', 'free 540-850', 'drive 850-875', 'Dentist', 'free 930-1260']);
+    expect(plan.freeMinutes).toBe(310 + 330);
+    expect(nowNext(plan, at(9)).focusWindow).toEqual({ startMin: 540, endMin: 850 });
+  });
+
+  it('adds prep to the window and removes the segment once the event has started', () => {
+    const withPrep = planDay([dentist], '2026-11-28', at(9), { driveFor: () => ({ driveMin: 25, prepMin: 15 }) });
+    expect(withPrep.timeline.find((e) => e.type === 'drive')).toMatchObject({ startMin: 835, endMin: 875, prepMin: 15 });
+    const started = planDay([dentist], '2026-11-28', at(14, 40), { driveFor });
+    expect(started.timeline.some((e) => e.type === 'drive')).toBe(false);
+  });
+
+  it('flags an overlap with the previous event and adds no segment without drive time', () => {
+    const standup = item({ id: 's', title: 'Standup', start: '2026-11-28T14:00', end: '2026-11-28T14:10' });
+    const plan = planDay([standup, dentist], '2026-11-28', at(9), { driveFor });
+    expect(plan.timeline.find((e) => e.type === 'drive')).toMatchObject({ overlaps: null });
+    const tightStandup = item({ id: 's', title: 'Standup', start: '2026-11-28T14:00', end: '2026-11-28T14:30' });
+    const tight = planDay([tightStandup, dentist], '2026-11-28', at(9), { driveFor });
+    expect(tight.timeline.find((e) => e.type === 'drive')).toMatchObject({ overlaps: 'Standup' });
+    expect(planDay([dentist], '2026-11-28', at(9)).timeline.some((e) => e.type === 'drive')).toBe(false);
+  });
+});
+
+describe('meal slots (CA-3)', () => {
+  const g = (key: string, title: string, detail: string) => ({ id: key, app_id: 'eatwell', key, date: '2026-11-28', title, detail });
+  const noon = item({ title: 'Noon call', start: '2026-11-28T12:00', end: '2026-11-28T12:30' });
+
+  it('resolves one slot per meal: logged, planned, else suggested', () => {
+    const slots = mealSlots([g('meal:breakfast', 'Oatmeal', 'logged'), g('meal:dinner', 'Salmon', 'planned')], '2026-11-28');
+    expect(slots).toEqual({ breakfast: { state: 'logged', name: 'Oatmeal' }, lunch: { state: 'suggested', name: '' }, dinner: { state: 'planned', name: 'Salmon' } });
+    expect(mealSlots([g('meal:lunch', 'Soup', 'planned')], '2026-11-29').lunch.state).toBe('suggested');
+  });
+
+  it('inserts 7:00 AM, 12:00 PM and 6:00 PM chronologically and never blocks free time', () => {
+    const plan = planDay([noon], '2026-11-28', at(6), { meals: mealSlots([], '2026-11-28') });
+    const meals = plan.timeline.flatMap((e) => (e.type === 'meal' ? [e.startMin] : []));
+    expect(meals).toEqual([420, 720, 1080]);
+    const names = plan.timeline.map((e) => (e.type === 'item' ? e.item.title : e.type === 'meal' ? e.label : ''));
+    expect(names.indexOf('Noon call')).toBeLessThan(names.indexOf('Lunch'));
+    expect(plan.freeMinutes).toBe(planDay([noon], '2026-11-28', at(6)).freeMinutes);
+    expect(planDay([], '2026-11-28', at(6)).timeline.some((e) => e.type === 'meal')).toBe(false);
   });
 });
