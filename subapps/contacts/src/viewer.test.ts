@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 // without the same change there fails this test: update Supra---Contacts first, copy, then re-pin.
 // Re-pinned for Discovery Graph v2 (P2-5 S3, P25-C6): the v2 block is opt-in (`opts.v2`), the export path is unchanged.
 const PINNED = {
-  'graph-viewer.js': 'bd5568b2f1d425c7318c7553005faf75bb78763b22c7bee1bf3b6924c4e7e01f',
+  'graph-viewer.js': '08d293b66bdd5c809e1d6427cfc27752303853a73531532a7626828d9385963e',
   'graph-viewer.css': '43a65652543e73bf3fdd9a6d9141c132ef7e72d3b1440c3b8841cd3a9bbf0626',
 };
 
