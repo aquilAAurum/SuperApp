@@ -36,6 +36,29 @@ describe('1766600000_contacts_org_news.js', () => {
   });
 });
 
+// SA-2026-007 §15 (P2-5c, C21-2 / C21-4): additive prior_orgs and interests on contacts_people.
+describe('1766650000_contacts_v2_1.js', () => {
+  const src = readFileSync(join(dir, '1766650000_contacts_v2_1.js'), 'utf8');
+  const split = src.indexOf('  (app) => {', src.indexOf('app.save(people);'));
+  const up = src.slice(0, split);
+  const down = src.slice(split);
+  it('adds prior_orgs and interests as optional JSON fields on contacts_people', () => {
+    expect(up).toContain('findCollectionByNameOrId("contacts_people")');
+    expect(up).toContain('new JSONField({ name: "prior_orgs"');
+    expect(up).toContain('new JSONField({ name: "interests"');
+    expect(up).not.toContain('required: true');
+  });
+  it('is additive only: nothing is created, deleted or removed on up', () => {
+    expect(up).not.toContain('removeByName');
+    expect(src).not.toContain('new Collection');
+    expect(src).not.toContain('app.delete');
+  });
+  it('removes both fields on down', () => {
+    expect(down).toContain('removeByName("prior_orgs")');
+    expect(down).toContain('removeByName("interests")');
+  });
+});
+
 // SA-2026-014 §8, ADR-023: the Aerie migration (AE-06, AE-15, T-80, T-86). The shape is also exercised by the PocketBase integration job.
 describe('1766500000_aerie.js', () => {
   const src = readFileSync(join(dir, '1766500000_aerie.js'), 'utf8');
