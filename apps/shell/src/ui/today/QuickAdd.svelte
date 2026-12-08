@@ -4,6 +4,7 @@
   import type { QuickAddInput } from '../../today/service.ts';
   import { showToast } from '../store.ts';
   import { CATEGORIES, reachPiles, shortName, type AgendaCategory } from '../../today/agenda.ts';
+  import { catLabel, labelNames } from '../../today/labels.ts';
   import { clock, parseQuickAdd, type Person } from '../../today/grammar.ts';
   import { appLink } from '../../links/links.ts';
 
@@ -165,7 +166,7 @@
         {#each CATEGORIES as c (c.value)}
           <label class="cat cat-{c.value}" class:on={category === c.value}>
             <input type="radio" name="qa-cat" value={c.value} bind:group={category} onchange={() => (touched.category = true)} />
-            <span class="sw" aria-hidden="true"></span>{c.label}
+            <span class="sw" aria-hidden="true"></span>{catLabel(c.value, $labelNames)}
           </label>
         {/each}
       </div>

@@ -11,6 +11,7 @@
   import { eventRef } from '../../calendar/device.ts';
   import { matchAttendees, newContactRoute, addEmailRoute, type AttendeeRow } from '../../calendar/attendees.ts';
   import { forecastFor } from '../../today/forecast.ts';
+  import { catLabel, labelNames } from '../../today/labels.ts';
   import { showToast } from '../store.ts';
   import Glyph from '../Glyph.svelte';
 
@@ -53,8 +54,25 @@
   async function setCategory(c: AgendaCategory | null) {
     if (!ref) return;
     await shell.calendars.setEventChoice(ref.eventId, c);
-    showToast(c ? `This event is now ${CATEGORIES.find((x) => x.value === c)?.label}.` : 'This event follows its calendar again.');
+    showToast(c ? `This event is now ${catLabel(c, $labelNames)}.` : 'This event follows its calendar again.');
     close();
+  }
+
+  // D03 §C.6: hide the whole calendar this event is on, with an Undo that restores its category.
+  // svelte-ignore state_referenced_locally
+  const deviceCalendars = shell.calendars.calendars;
+  const calId = ref?.calendarId || '';
+  const calName = $derived($deviceCalendars.find((c) => c.id === calId)?.name ?? 'This calendar');
+
+  async function hideCalendar() {
+    if (!calId) return; // aria-disabled: the reason is on screen
+    const name = calName;
+    await shell.calendars.setCalendarShown(calId, false);
+    close();
+    showToast(`${name} hidden.`, 'info', 6000, {
+      label: 'Undo',
+      run: () => void shell.calendars.setCalendarShown(calId, true),
+    });
   }
 
   async function logMeeting(r: AttendeeRow) {
@@ -101,7 +119,7 @@
     <legend>Whose event</legend>
     <div class="chips">
       {#each CATEGORIES as c (c.value)}
-        <button type="button" class="chip cat-{c.value}" aria-pressed={current === c.value} onclick={() => setCategory(c.value)}>{c.label}</button>
+        <button type="button" class="chip cat-{c.value}" aria-pressed={current === c.value} onclick={() => setCategory(c.value)}>{catLabel(c.value, $labelNames)}</button>
       {/each}
     </div>
     {#if own}<button type="button" class="link" onclick={() => setCategory(null)}>Use the calendar's colour rule again</button>{/if}
@@ -131,6 +149,10 @@
       {/each}
     </ul>
   {/if}
+
+  <p class="muted calrow" data-testid="event-calendar">Calendar: {calId ? calName : 'unknown'}</p>
+  <button type="button" class="hide-cal" data-testid="hide-calendar" aria-disabled={calId ? undefined : 'true'} aria-describedby={calId ? undefined : 'hide-cal-why'} onclick={hideCalendar}>Hide this calendar</button>
+  {#if !calId}<p class="muted small" id="hide-cal-why">Can't tell which calendar this is</p>{/if}
 
   <div class="actions">
     <button type="button" onclick={openInCalendar}>Open in Calendar</button>
@@ -240,9 +262,21 @@
     gap: var(--space-2);
   }
   .chip {
-    min-height: 40px;
-    border-radius: 999px;
+    min-height: var(--tap-target);
+    border-radius: var(--radius-pill);
     border-left: 4px solid var(--cat, var(--color-cat-you));
+    overflow-wrap: anywhere;
+  }
+  .calrow {
+    margin-top: var(--space-4);
+  }
+  .hide-cal {
+    min-height: var(--tap-target);
+    margin-top: var(--space-2);
+  }
+  .hide-cal[aria-disabled='true'] {
+    border-style: dashed;
+    cursor: not-allowed;
   }
   .chip[aria-pressed='true'] {
     color: var(--color-accent-text);

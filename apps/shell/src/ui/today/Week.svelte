@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import type { Shell } from '../../shell.ts';
-  import { addDays, categoryOf, CATEGORIES, FILTERS, fmtClock, fmtDuration, isFyi, isOpen, matchesFilter, parseWhen, weekOf, ymd, type AgendaFilter } from '../../today/agenda.ts';
+  import { addDays, categoryOf, FILTERS, fmtClock, fmtDuration, isFyi, isOpen, matchesFilter, parseWhen, weekOf, ymd, type AgendaFilter } from '../../today/agenda.ts';
+  import { catLabel as labelOf, labelNames } from '../../today/labels.ts';
   import Glyph from '../Glyph.svelte';
 
   const { shell, day, onDay, onOpenDay }: { shell: Shell; day: string; onDay: (d: string) => void; onOpenDay: (d: string) => void } = $props();
@@ -38,7 +39,7 @@
       .sort((a, b) => (parseWhen(a.start)?.min ?? -1) - (parseWhen(b.start)?.min ?? -1));
   const range = $derived(`${short(week[0]!.day)} – ${short(week[6]!.day)}`);
   const totalFocus = $derived(week.reduce((s, w) => s + w.focusMinutes, 0));
-  const catLabel = (c: string) => CATEGORIES.find((x) => x.value === c)?.label ?? 'You';
+  const catLabel = (c: string) => labelOf(c, $labelNames);
 </script>
 
 <header class="bar">
