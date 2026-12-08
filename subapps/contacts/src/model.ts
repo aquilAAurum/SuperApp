@@ -345,6 +345,22 @@ function reachOut(m: Model, person: Person, entity: Entity): ReachOut {
   return { person, entity, org, lastTouch, due, days, health: healthOf(days) };
 }
 
+/**
+ * CA-14c: `Scheduled · Tue` when a future `next_touch` (a planned reach-out) exists, or `Scheduled · Tue 2:30 PM`
+ * when `meetingAt` (epoch ms of an upcoming meeting) is given. Read-only: `last_touch` is never rewritten, so a
+ * cancelled meeting reverts to the cadence health by itself. Null when nothing is scheduled.
+ */
+export function scheduledLabel(person: Pick<Person, 'next_touch'>, today: string, meetingAt: number | null = null): string | null {
+  const wd = (d: Date) => d.toLocaleDateString('en-US', { weekday: 'short' });
+  if (meetingAt !== null && meetingAt > Date.parse(`${today}T00:00:00`)) {
+    const d = new Date(meetingAt);
+    const h = d.getHours();
+    return `Scheduled · ${wd(d)} ${h % 12 || 12}:${String(d.getMinutes()).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`;
+  }
+  if (isDate(person.next_touch) && person.next_touch > today) return `Scheduled · ${wd(new Date(`${person.next_touch}T12:00:00`))}`;
+  return null;
+}
+
 /** Today screen: overdue and due within `horizon` days, most overdue first. */
 export function dueList(m: Model, horizon = 7): ReachOut[] {
   return [...m.reach.values()]
@@ -1681,7 +1697,8 @@ export function similarPeople(m: Model, name: string, email: string, limit = 5):
 
 /** `/person/<id>?add_email=…` (calendar: an attendee matched by name). */
 export function parsePersonRoute(route: string): { id: string; addEmail: string } | null {
-  const r = /^\/person\/([A-Za-z0-9_-]{1,40})(?:\?(.*))?$/.exec(route);
+  // `/org/<id>` (CA-14) opens an organisation's card the same way: both ids are entity (or person) ids.
+  const r = /^\/(?:person|org)\/([A-Za-z0-9_-]{1,40})(?:\?(.*))?$/.exec(route);
   if (!r) return null;
   const email = (new URLSearchParams(r[2] ?? '').get('add_email') ?? '').trim().toLowerCase().slice(0, 254);
   return { id: r[1]!, addEmail: EMAIL_OK.test(email) ? email : '' };

@@ -13,6 +13,10 @@ const axe = async (page: Page) => {
 };
 
 async function openUat(page: Page): Promise<void> {
+  // CA-8: uat is deprecated from Today's launcher; it opens from Settings → Diagnostics like hello.
+  await expect(page.getByTestId('tile-uat')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.getByRole('button', { name: 'Diagnostics' }).click();
   await page.getByTestId('tile-uat').click();
   await expect(uat(page).getByRole('heading', { level: 1, name: 'Test checklist' })).toBeVisible({ timeout: 10_000 });
 }

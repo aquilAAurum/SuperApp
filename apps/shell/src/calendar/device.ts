@@ -57,6 +57,13 @@ export interface CalendarSettings {
    * so switching it back on restores it. Absent when nothing is remembered (then `you`).
    */
   previous?: Record<string, AgendaCategory>;
+  /** Per event (eventId): extra categories and contact ids the owner added (CA-9/CA-10); never leaves the phone. */
+  extras?: Record<string, EventExtras>;
+}
+
+export interface EventExtras {
+  categories: AgendaCategory[];
+  people: string[];
 }
 
 export const MAX_EVENT_CHOICES = 300;
@@ -85,7 +92,16 @@ export function validSettings(raw: unknown): CalendarSettings {
   if (r.colors && typeof r.colors === 'object') for (const [cal, m] of Object.entries(r.colors)) if (ID.test(cal)) colors[cal] = choices(m, COLOR);
   const events = Object.entries(choices(r.events, ID)).slice(-MAX_EVENT_CHOICES);
   const previous = Object.fromEntries(Object.entries(choices(r.previous, ID)).filter(([, v]) => v !== 'hidden')) as Record<string, AgendaCategory>;
-  return { enabled: r.enabled === true, map: choices(r.map, ID), colors, events: Object.fromEntries(events), ...(Object.keys(previous).length ? { previous } : {}) };
+  const extras: Record<string, EventExtras> = {};
+  if (r.extras && typeof r.extras === 'object') {
+    for (const [id, v] of Object.entries(r.extras).slice(-MAX_EVENT_CHOICES)) {
+      if (!ID.test(id) || !v || typeof v !== 'object') continue;
+      const categories = (Array.isArray(v.categories) ? v.categories : []).filter((c): c is AgendaCategory => CHOICES.has(c) && (c as string) !== 'hidden').slice(0, 6);
+      const people = (Array.isArray(v.people) ? v.people : []).filter((p): p is string => typeof p === 'string' && /^[a-z0-9]{15}$/.test(p)).slice(0, 12);
+      if (categories.length || people.length) extras[id] = { categories, people };
+    }
+  }
+  return { enabled: r.enabled === true, map: choices(r.map, ID), colors, events: Object.fromEntries(events), ...(Object.keys(previous).length ? { previous } : {}), ...(Object.keys(extras).length ? { extras } : {}) };
 }
 
 /** The category for one event: its own choice, else its colour's within its calendar, else the calendar's. */
@@ -118,7 +134,10 @@ export function toAgendaItems(events: readonly DeviceEvent[], s: CalendarSetting
     const choice = choiceFor(e, s);
     if (choice === 'hidden' || e.selfStatus === DECLINED || e.status === CANCELLED) continue;
     const fyi = e.selfStatus === TENTATIVE || e.status === 0 || choice === 'fyi';
+    const extra = s.extras?.[e.eventId];
     const base = {
+      ...(extra?.categories.length ? { categories: extra.categories } : {}),
+      ...(extra?.people.length ? { people: extra.people } : {}),
       kind: 'event' as const,
       title: (e.title || '(no title)').slice(0, 200),
       source_app: CALENDAR_SOURCE,

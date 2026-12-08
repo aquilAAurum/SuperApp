@@ -14,8 +14,13 @@ const ok = { opId: 'op_12345678', person: 'abcdefghij12345', kind: 'Call' };
 
 describe('log touch rules (ADR-012 #3)', () => {
   it('accepts a valid touch and defaults the day to the server date', () => {
-    expect(lib.validateTouch({ ...ok, note: '  Caught up  ' }, now)).toEqual({ ok: true, value: { ...ok, note: 'Caught up', day: '2026-11-29' } });
+    expect(lib.validateTouch({ ...ok, note: '  Caught up  ' }, now)).toEqual({ ok: true, value: { ...ok, note: 'Caught up', day: '2026-11-29', source: 'supra-today' } });
     expect(lib.validateTouch({ ...ok, day: '2026-11-28' }, now)).toMatchObject({ ok: true, value: { day: '2026-11-28' } });
+  });
+
+  it('accepts only the supra-meeting source (CA-12); anything else is supra-today', () => {
+    expect(lib.validateTouch({ ...ok, source: 'supra-meeting' }, now)).toMatchObject({ ok: true, value: { source: 'supra-meeting' } });
+    expect(lib.validateTouch({ ...ok, source: 'evil' }, now)).toMatchObject({ ok: true, value: { source: 'supra-today' } });
   });
 
   it('refuses bad ids, kinds, long notes and days far from today', () => {

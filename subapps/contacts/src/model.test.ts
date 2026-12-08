@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { profileRows, yamlText, editableYamlFields, planQuickEdit, planLinkedAdd, linkRelations, linkEdge, bulkCadencePatches, similarPeople, parsePersonRoute, addEmailWrite, nameFromEmail, personNameKey, type QuickEdit, suggestContext, inLens, primaryContext, matchPhoneContact, toE164, exportCsv, exportMarkdown, mdInline, entityWithEmail, newContactWrites, parseNewRoute, addDays, alumniOf, buildModel, cadenceLabel, reachTargets, launchUrl, identityFor, fromReminder, openerApp, departmentOf, withDepartment, sharedBackground, seniorityOf, vaultAttributes, cardView, consolidatedLinks, sharedWork, dueList, emptyRaw, graphData, healthOf, linkGroups, nextScheduled, search, sharedContext, touchWrites, upcomingDates, validatePersonEdit, proposedFactsFor, orgNewsFor, orgNewsSinceTouch, planOrgMentionAssociation, normalizeInterest, interestsRoster, interestConnections, enrichmentAchievements, nextTrailSuggestion, parseLinkedInShare, matchLinkedInShare, type Raw } from './model.ts';
+import { scheduledLabel, profileRows, yamlText, editableYamlFields, planQuickEdit, planLinkedAdd, linkRelations, linkEdge, bulkCadencePatches, similarPeople, parsePersonRoute, addEmailWrite, nameFromEmail, personNameKey, type QuickEdit, suggestContext, inLens, primaryContext, matchPhoneContact, toE164, exportCsv, exportMarkdown, mdInline, entityWithEmail, newContactWrites, parseNewRoute, addDays, alumniOf, buildModel, cadenceLabel, reachTargets, launchUrl, identityFor, fromReminder, openerApp, departmentOf, withDepartment, sharedBackground, seniorityOf, vaultAttributes, cardView, consolidatedLinks, sharedWork, dueList, emptyRaw, graphData, healthOf, linkGroups, nextScheduled, search, sharedContext, touchWrites, upcomingDates, validatePersonEdit, proposedFactsFor, orgNewsFor, orgNewsSinceTouch, planOrgMentionAssociation, normalizeInterest, interestsRoster, interestConnections, enrichmentAchievements, nextTrailSuggestion, parseLinkedInShare, matchLinkedInShare, type Raw } from './model.ts';
 
 // Fictional people and organisations only (Supra---Contacts AGENTS.md rule 5).
 const id = (s: string) => s.padEnd(15, '0').slice(0, 15);
@@ -924,6 +924,18 @@ describe('P25-C5 wikilinks and note safety', () => {
     expect(plan.addEdges).toEqual([]);
     expect(plan.removeEdgeIds).toEqual([]);
     expect(planWikilinkSync(m, E.ava, '').removeEdgeIds).toEqual([id('g6')]);
+  });
+});
+
+describe('scheduledLabel (CA-14c)', () => {
+  it('reads a future next_touch as Scheduled · Day and never touches last_touch', () => {
+    expect(scheduledLabel({ next_touch: '2026-12-09' }, '2026-12-08')).toBe('Scheduled · Wed');
+    expect(scheduledLabel({ next_touch: '2026-12-08' }, '2026-12-08')).toBeNull();
+    expect(scheduledLabel({}, '2026-12-08')).toBeNull();
+  });
+  it('prefers an upcoming meeting and words it with the 12-hour time', () => {
+    expect(scheduledLabel({ next_touch: '' }, '2026-12-08', new Date(2026, 11, 10, 14, 30).getTime())).toBe('Scheduled · Thu 2:30 PM');
+    expect(scheduledLabel({}, '2026-12-08', new Date(2026, 11, 7, 9, 0).getTime())).toBeNull();
   });
 });
 

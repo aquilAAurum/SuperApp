@@ -3,7 +3,7 @@
  * reach and glances; never synced. Accept writes an ordinary shell-owned core_agenda item; Dismiss
  * hides the suggestion for the rest of the day. At most two, only in free time still ahead.
  */
-import { minutesOf, shortName, type DayPlan, type Glance, type ReachPiles, type TimelineEntry } from './agenda.ts';
+import { isOpen, minutesOf, shortName, ymd, type DayPlan, type Glance, type ReachPiles, type TimelineEntry } from './agenda.ts';
 import { personIdOf } from './people.ts';
 
 export interface Suggestion {
@@ -17,6 +17,10 @@ export interface Suggestion {
   reason: string;
   person?: string;
   deepLink?: string;
+  /** CA-22: the day a scheduled reach-out suggestion is for (defaults to today). */
+  day?: string;
+  /** CA-22: the all-day reminder this suggestion would replace when accepted. */
+  reminderId?: string;
 }
 
 const LUNCH = { from: 12 * 60, to: 13 * 60 + 30, length: 30 };
@@ -38,20 +42,45 @@ function slot(plan: DayPlan, length: number, earliest: number, from: number, to:
 }
 
 export function suggestBlocks(plan: DayPlan, piles: ReachPiles, glances: readonly Glance[], now: Date, dismissed: ReadonlySet<string>): Suggestion[] {
-  if (!plan.isToday) return [];
-  const earliest = minutesOf(now) + 5;
+  const future = plan.day > ymd(now);
+  if (!plan.isToday && !future) return [];
+  const earliest = plan.isToday ? minutesOf(now) + 5 : 9 * 60;
   const out: Suggestion[] = [];
 
+  // CA-22: explicit scheduled reach-out reminders surface as free-time call slots (today or a future day).
+  for (const i of plan.allDay) {
+    if (out.length >= MAX) break;
+    const pid = i.source_app === 'shell' && i.kind === 'reminder' && isOpen(i) ? personIdOf(i) : null;
+    if (!pid || dismissed.has(`sched:${plan.day}:${i.id}`) || dismissed.has(`sched:${i.id}`)) continue;
+    const s = slot(plan, CALL_LENGTH, earliest, 0, LAST_CALL, out);
+    if (s === null) break;
+    out.push({
+      key: `sched:${plan.day}:${i.id}`,
+      title: `Call ${shortName(i.title.replace(/^Reach out to /, ''))}`,
+      kind: 'task',
+      startMin: s,
+      endMin: s + CALL_LENGTH,
+      day: plan.day,
+      reminderId: i.id,
+      reason: 'Scheduled reach-out · free slot',
+      person: pid,
+      deepLink: `superapp://contacts/person/${pid}`,
+    });
+  }
+  if (!plan.isToday) return out.sort((a, b) => a.startMin - b.startMin).slice(0, MAX);
+
   // Lunch, when EatWell is in use today and lunchtime is still free.
-  if (glances.some((g) => g.app_id === 'eatwell') && !dismissed.has('lunch')) {
+  // Skipped when meal slots are active: the timeline already anchors Lunch, so Today never shows it twice (CA-3).
+  const mealSlotsActive = plan.timeline.some((e) => e.type === 'meal');
+  if (!mealSlotsActive && glances.some((g) => g.app_id === 'eatwell') && !dismissed.has('lunch')) {
     const s = slot(plan, LUNCH.length, earliest, LUNCH.from, LUNCH.to, out);
     if (s !== null) out.push({ key: 'lunch', title: 'Lunch', kind: 'event', startMin: s, endMin: s + LUNCH.length, reason: 'Lunchtime is free' });
   }
 
   // A call with whoever has waited longest (Stale first, then Aging).
-  const waiting = [...piles.stale, ...piles.aging].find((e) => {
+  const waiting = dismissed.has('reach:*') ? undefined : [...piles.stale, ...piles.aging].find((e) => {
     const id = personIdOf(e.item);
-    return id && !dismissed.has(`reach:${id}`);
+    return id && !dismissed.has(`reach:${id}`) && !out.some((x) => x.person === id);
   });
   if (waiting && out.length < MAX) {
     const id = personIdOf(waiting.item)!;

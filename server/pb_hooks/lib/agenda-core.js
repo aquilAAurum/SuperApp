@@ -143,6 +143,43 @@ function eatwellGlance(date, entries, water, settings) {
   };
 }
 
+var MEALS = ["breakfast", "lunch", "dinner"];
+
+/**
+ * Per-meal summary for Today's meal slots (CA-3): for each of breakfast/lunch/dinner, a logged entry
+ * wins over a planned item. Returns { meal: glance | null }. Only the item name is projected (never
+ * calories or macros). entries/plan: [{ meal, name, deleted }]
+ */
+function eatwellMealGlances(date, entries, plan) {
+  var pick = function (rows, meal) {
+    for (var i = 0; i < (rows || []).length; i++) {
+      var r = rows[i];
+      if (!r.deleted && r.meal === meal && String(r.name || "").trim()) return String(r.name).trim().slice(0, 80);
+    }
+    return null;
+  };
+  var out = {};
+  MEALS.forEach(function (meal) {
+    var logged = pick(entries, meal);
+    var name = logged !== null ? logged : pick(plan, meal);
+    out[meal] =
+      name === null
+        ? null
+        : {
+            app_id: "eatwell",
+            key: "meal:" + meal,
+            date: date,
+            title: name,
+            value: null,
+            unit: null,
+            target: null,
+            detail: logged !== null ? "logged" : "planned",
+            deep_link: logged !== null ? "superapp://eatwell/" : "superapp://eatwell/plan",
+          };
+  });
+  return out;
+}
+
 /** Deterministic 15-char id (a-z0-9) for a projected record, from its owner and stable key. */
 function projectedId(hash, owner, key) {
   return String(hash(owner + "|" + key)).toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 15);
@@ -293,6 +330,10 @@ function syncEatwellDay(app, hash, owner, date) {
   if (s.length) settings = JSON.parse(JSON.stringify(s[0].publicExport()));
   var want = eatwellGlance(date, list("eatwell_entries"), list("eatwell_water"), settings);
   upsert(app, "core_glances", projectedId(hash, owner, "eatwell:intake:" + date), owner, want, GLANCE_FIELDS);
+  var meals = eatwellMealGlances(date, list("eatwell_entries"), list("eatwell_plan"));
+  MEALS.forEach(function (meal) {
+    upsert(app, "core_glances", projectedId(hash, owner, "eatwell:meal:" + meal + ":" + date), owner, meals[meal], GLANCE_FIELDS);
+  });
 }
 
 /**
@@ -326,7 +367,7 @@ function rebuildAll(app, hash, today) {
   // Today's intake card per owner; past days are not shown on Today.
   var date = ymd(today);
   var owners = {};
-  ["eatwell_entries", "eatwell_water"].forEach(function (c) {
+  ["eatwell_entries", "eatwell_water", "eatwell_plan"].forEach(function (c) {
     each(c, "date = '" + date + "'", function (r) {
       owners[r.getString("owner")] = true;
     });
@@ -365,6 +406,7 @@ module.exports = {
   reachRow: reachRow,
   NEVER_TOUCHED_NOTE: NEVER_TOUCHED_NOTE,
   eatwellGlance: eatwellGlance,
+  eatwellMealGlances: eatwellMealGlances,
   projectedId: projectedId,
   guarded: guarded,
   syncKeyDate: syncKeyDate,
