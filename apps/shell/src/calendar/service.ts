@@ -6,7 +6,7 @@
  */
 import type { Logger } from '../core/logger.ts';
 import type { CalendarPort } from '../native/CapabilityBroker.ts';
-import { ymd, type AgendaItem } from '../today/agenda.ts';
+import { ymd, type AgendaCategory, type AgendaItem } from '../today/agenda.ts';
 import { writable, type Writable } from '../ui/store.ts';
 import { DEFAULT_CALENDAR_SETTINGS, MAX_EVENT_CHOICES, PREF_CALENDARS, eventRef, rangeAround, shownCalendars, toAgendaItems, validSettings, type Attendee, type CalendarChoice, type CalendarSettings, type DeviceCalendar } from './device.ts';
 
@@ -83,6 +83,32 @@ export class CalendarService {
     const s = this.settings.get();
     await this.save({ ...s, map: { ...s.map, [calendarId]: choice } });
     await this.load(this.lastDay ?? this.today());
+  }
+
+  /**
+   * The Show/Hide switch (D03 §C.6). Hiding stores `hidden` and remembers the prior category (the
+   * per-colour choices are left in place); showing restores it (`you` if none). Returns the category
+   * now in force, or `hidden`. Calling it when nothing changes is a no-op.
+   */
+  async setCalendarShown(calendarId: string, shown: boolean): Promise<CalendarChoice> {
+    const s = this.settings.get();
+    const cur = s.map[calendarId] ?? 'you';
+    if (shown === (cur !== 'hidden')) return cur;
+    const previous = { ...(s.previous ?? {}) };
+    const map = { ...s.map };
+    if (shown) {
+      map[calendarId] = previous[calendarId] ?? 'you';
+      delete previous[calendarId];
+    } else {
+      previous[calendarId] = cur as AgendaCategory;
+      map[calendarId] = 'hidden';
+    }
+    const next: CalendarSettings = { ...s, map };
+    if (Object.keys(previous).length) next.previous = previous;
+    else delete next.previous;
+    await this.save(next);
+    await this.load(this.lastDay ?? this.today());
+    return map[calendarId]!;
   }
 
   /** Reads events around `day` (two weeks back, four ahead) and hands them to Today. */

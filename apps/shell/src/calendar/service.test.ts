@@ -80,6 +80,35 @@ describe('CalendarService (ADR-013 #2)', () => {
     expect(revoked.svc.state.get()).toBe('denied');
   });
 
+  it('P23-U8: the Show/Hide switch hides a calendar and shows it again as its previous category', async () => {
+    const t = setup();
+    await t.svc.enable();
+    await t.svc.setChoice('4', 'kid1');
+    await t.svc.setColorChoice('4', -16776961, 'partner');
+    expect(await t.svc.setCalendarShown('4', false)).toBe('hidden');
+    expect(t.items().map((i) => i.title)).toEqual(['Dentist']);
+    expect(t.asked.at(-1)).toEqual(['3']);
+    expect(t.svc.settings.get().map['4']).toBe('hidden');
+    expect(t.svc.settings.get().previous).toEqual({ '4': 'kid1' });
+    expect(t.svc.settings.get().colors['4']).toEqual({ '-16776961': 'partner' }); // colour choices kept
+    // A second "hide" must not overwrite the remembered category with `hidden`.
+    expect(await t.svc.setCalendarShown('4', false)).toBe('hidden');
+    expect(t.svc.settings.get().previous).toEqual({ '4': 'kid1' });
+    expect(await t.svc.setCalendarShown('4', true)).toBe('kid1');
+    expect(t.items().map((i) => [i.title, i.category])).toEqual([['Dentist', 'you'], ['Soccer', 'kid1']]);
+    expect(t.svc.settings.get().previous).toBeUndefined();
+    // The stored value survives a restart, and `previous` is validated on load.
+    expect(JSON.parse(t.prefs.get(PREF_CALENDARS)!)).toMatchObject({ map: { '4': 'kid1' } });
+  });
+
+  it('P23-U8: a calendar with no stored choice comes back as `you`; stored `hidden` stays valid', async () => {
+    const t = setup({ stored: JSON.stringify({ enabled: true, map: { '3': 'hidden' }, previous: { '3': 'hidden', '4': 'kid2' } }) });
+    await t.svc.enable();
+    expect(t.svc.settings.get().previous).toEqual({ '4': 'kid2' }); // `hidden` is never a remembered category
+    expect(await t.svc.setCalendarShown('3', true)).toBe('you');
+    expect(t.items().map((i) => i.title)).toEqual(['Dentist', 'Soccer']);
+  });
+
   it('turning it off clears the events; a tap opens the event in the calendar app', async () => {
     const t = setup();
     await t.svc.enable();

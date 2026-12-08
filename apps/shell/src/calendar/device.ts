@@ -50,6 +50,11 @@ export interface CalendarSettings {
   colors: Record<string, Record<string, CalendarChoice>>;
   /** Per event (eventId): overrides everything else. Kept to the most recent MAX_EVENT_CHOICES. */
   events: Record<string, CalendarChoice>;
+  /**
+   * Per calendar: the category it had before it was hidden with the Show/Hide switch (D03 §C.6),
+   * so switching it back on restores it. Absent when nothing is remembered (then `you`).
+   */
+  previous?: Record<string, AgendaCategory>;
 }
 
 export const MAX_EVENT_CHOICES = 300;
@@ -77,7 +82,8 @@ export function validSettings(raw: unknown): CalendarSettings {
   const colors: Record<string, Record<string, CalendarChoice>> = {};
   if (r.colors && typeof r.colors === 'object') for (const [cal, m] of Object.entries(r.colors)) if (ID.test(cal)) colors[cal] = choices(m, COLOR);
   const events = Object.entries(choices(r.events, ID)).slice(-MAX_EVENT_CHOICES);
-  return { enabled: r.enabled === true, map: choices(r.map, ID), colors, events: Object.fromEntries(events) };
+  const previous = Object.fromEntries(Object.entries(choices(r.previous, ID)).filter(([, v]) => v !== 'hidden')) as Record<string, AgendaCategory>;
+  return { enabled: r.enabled === true, map: choices(r.map, ID), colors, events: Object.fromEntries(events), ...(Object.keys(previous).length ? { previous } : {}) };
 }
 
 /** The category for one event: its own choice, else its colour's within its calendar, else the calendar's. */
@@ -87,6 +93,8 @@ export function choiceFor(e: Pick<DeviceEvent, 'eventId' | 'calendarId' | 'color
 
 /** `#rrggbb` for an Android ARGB int. */
 export const hexColor = (argb: number) => `#${((argb >>> 0) & 0xffffff).toString(16).padStart(6, '0')}`;
+
+export const isHiddenCalendar = (id: string, s: CalendarSettings) => (s.map[id] ?? 'you') === 'hidden';
 
 export const shownCalendars = (cals: readonly DeviceCalendar[], s: CalendarSettings) => cals.filter((c) => (s.map[c.id] ?? 'you') !== 'hidden');
 
