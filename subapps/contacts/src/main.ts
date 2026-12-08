@@ -2815,19 +2815,26 @@ function contextsSettings(m: Model): Node[] {
         toast(`Couldn't save (${(err as Error).message}).`, 'error');
       }
     };
-    orgInput.addEventListener('input', () => {
+    const filterOrgs = () => {
       const q = orgInput.value.trim();
+      if (q) contextOrgQuery.set(c.id, orgInput.value); else contextOrgQuery.delete(c.id);
       orgResults.replaceChildren(...(q ? search(m, q, { kinds: ['organization'], limit: 6 }) : []).filter((x) => !(c.orgs ?? []).includes(x.entity.id)).map((x) =>
-        h('li', null, h('button', { type: 'button', class: 'c-row', onclick: () => void save({ orgs: [...(c.orgs ?? []), x.entity.id] }, `${x.entity.title} added to ${c.name}.`) }, h('span', { class: 'c-row-title', text: x.entity.title }), h('span', { class: 'c-row-sub', text: 'Add' })))));
-    });
-    out.push(h('details', { class: 'c-form', 'data-context': c.id },
+        h('li', null, h('button', { type: 'button', class: 'c-row', onclick: () => { contextOrgQuery.delete(c.id); void save({ orgs: [...(c.orgs ?? []), x.entity.id] }, `${x.entity.title} added to ${c.name}.`); } }, h('span', { class: 'c-row-title', text: x.entity.title }), h('span', { class: 'c-row-sub', text: 'Add' })))));
+    };
+    orgInput.addEventListener('input', filterOrgs);
+    const savedQuery = contextOrgQuery.get(c.id);
+    if (savedQuery) { orgInput.value = savedQuery; filterOrgs(); }
+    const det = h('details', { class: 'c-form', 'data-context': c.id },
       h('summary', null, h('strong', { text: contextLabel(c) }), h('span', { class: 'c-row-sub', text: ` · ${orgs.length} organization${orgs.length === 1 ? '' : 's'}` })),
       h('div', { class: 'c-field' }, h('p', { class: 'c-label', text: 'Notice on the card' }), guidance, h('button', { type: 'button', onclick: () => void save({ guidance: guidance.value.trim() }, 'Notice saved.') }, 'Save notice')),
       h('div', { class: 'c-field' }, h('p', { class: 'c-label', text: 'Account to name in the notice' }), acct),
       h('div', { class: 'c-field' }, h('p', { class: 'c-label', text: 'Organizations (their people are suggested for this context)' }),
         h('ul', { class: 'c-list c-compact' }, ...orgs.map((o) => h('li', null, h('div', { class: 'c-row c-static' }, h('span', { class: 'c-row-title', text: o.title })),
           h('button', { type: 'button', class: 'c-link', 'aria-label': `Remove ${o.title} from ${c.name}`, onclick: () => void save({ orgs: (c.orgs ?? []).filter((x) => x !== o.id) }, `${o.title} removed.`) }, 'Remove')))),
-        orgInput, orgResults)));
+        orgInput, orgResults));
+    det.open = openContexts.has(c.id);
+    det.addEventListener('toggle', () => { if (det.open) openContexts.add(c.id); else openContexts.delete(c.id); });
+    out.push(det);
     acct.addEventListener('change', () => void save({ identity: acct.value }, 'Account saved.'));
   }
   return out;
@@ -2998,6 +3005,8 @@ function vaultSection(m: Model): Node[] {
   return [...out, h('p', { class: 'c-sub', 'data-testid': 'vault-status', text: 'Not recorded as retired yet. Until it is, a push from the vault would replace edits made here.' }), btn];
 }
 
+const openContexts = new Set<string>();
+const contextOrgQuery = new Map<string, string>();
 let allOffArmed = false;
 let allOffTimer: ReturnType<typeof setTimeout> | null = null;
 

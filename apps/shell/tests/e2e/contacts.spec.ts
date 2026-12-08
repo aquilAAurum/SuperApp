@@ -842,6 +842,7 @@ test.describe('Contacts subapp', () => {
   const openAva = async (page: Page) => {
     const f = contacts(page);
     await f.getByRole('button', { name: 'People', exact: true }).click();
+    await f.getByRole('button', { name: /^People\s*\d+$/ }).click();
     await f.getByTestId('search-results').getByRole('button', { name: /Ava Torres/ }).click();
     await expect(f.getByRole('heading', { level: 2, name: 'Ava Torres' })).toBeVisible();
   };
