@@ -49,7 +49,7 @@ import { IndexedDbKv } from './sync/idb-kv.ts';
 import { SqliteKv } from './sync/sqlite-kv.ts';
 import { showToast } from './ui/store.ts';
 import { TodayService } from './today/service.ts';
-import { SECRET_SNAPSHOT, readSnapshot } from './today/snapshot.ts';
+import { SECRET_SNAPSHOT, buildGlanceable, readSnapshot } from './today/snapshot.ts';
 import { CalendarService } from './calendar/service.ts';
 import { LabelsService } from './today/labels.ts';
 import { LeaveDriveStore, totalMinutes, type LeaveTimes } from './today/leave.ts';
@@ -82,6 +82,8 @@ const QUIET_PREF = 'notify.quiet.v1';
 /** Event keys that have a departure alarm set (so a changed or removed one can be cancelled after a restart). Keys only. */
 const PREF_LEAVE_KEYS = 'leave.keys.v1';
 const PREF_EXACT_DECLINED = 'leave.exact.declined.v1';
+/** Opt-in status-bar chip (ADR-021 #6); absent or "0" means off. */
+const PREF_STATUS_CHIP = 'glance.chip.v1';
 
 export interface ShellState {
   user: SignedInUser | null;
@@ -677,6 +679,7 @@ export class Shell {
     for (const k of this.leaveKeys ?? parseKeys(await this.broker.getPref(PREF_LEAVE_KEYS).catch(() => null))) await this.broker.departure.cancelDeparture(k).catch(() => undefined);
     this.leaveKeys = [];
     await this.broker.setPref(PREF_LEAVE_KEYS, '[]').catch(() => undefined);
+    await this.broker.clearGlanceable().catch(() => undefined); // ADR-021 #2: the plaintext snapshot goes with the session
     await this.server.signOut();
     this.live.set(false);
     this.linksSignedOut();
@@ -984,6 +987,7 @@ export class Shell {
       this.leaveKeys = r.keys;
       await this.broker.setPref(PREF_LEAVE_KEYS, JSON.stringify(r.keys)).catch(() => undefined);
       log.info('leave.synced', { scheduled: r.scheduled, cancelled: r.cancelled, inexact: r.inexact, failed: r.failed });
+      await this.refreshGlanceable(times, now);
     } catch (err) {
       log.warn('leave.sync_failed', { error: (err as Error).message.slice(0, 120) });
     } finally {
@@ -992,6 +996,40 @@ export class Shell {
         this.leaveAgain = false;
         this.scheduleLeaveSync(0);
       }
+    }
+  }
+
+  /**
+   * Widget and chip snapshot (ADR-021): rewritten on agenda change and app resume (both reach syncLeave),
+   * cleared when nothing is due. Counts only are logged, never the snapshot (T-96).
+   */
+  private async refreshGlanceable(times: Record<string, LeaveTimes>, nowMs: number): Promise<void> {
+    try {
+      const g = buildGlanceable(this.today.items.get(), new Date(nowMs), (i) => {
+        const t = times[leaveStoreKey(i)];
+        return t ? totalMinutes(t) : null;
+      });
+      if (g) await this.broker.updateGlanceable(g);
+      else await this.broker.clearGlanceable();
+      log.info('glanceable.synced', { shown: g ? 1 : 0 });
+    } catch (err) {
+      log.warn('glanceable.sync_failed', { error: (err as Error).message.slice(0, 120) });
+    }
+  }
+
+  /** The opt-in "Status-bar next-up chip" (off by default, T-97). */
+  async statusChipEnabled(): Promise<boolean> {
+    return (await this.broker.getPref(PREF_STATUS_CHIP).catch(() => null)) === '1';
+  }
+
+  async setStatusChip(on: boolean): Promise<boolean> {
+    try {
+      if (on && !(await this.broker.notify.ensurePermission())) return false;
+      await this.broker.setPref(PREF_STATUS_CHIP, on ? '1' : '0');
+      await this.broker.setStatusChipEnabled(on);
+      return true;
+    } catch {
+      return false;
     }
   }
 

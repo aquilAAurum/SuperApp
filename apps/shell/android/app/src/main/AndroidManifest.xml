@@ -83,6 +83,20 @@
             android:name=".DepartureAlarmReceiver"
             android:exported="false" />
 
+        <!-- Glanceable "next up" widget (ADR-021). The platform requires exported=true for an AppWidgetProvider;
+             it handles only APPWIDGET_UPDATE, reads local data and makes no network call. No permission added. -->
+        <receiver
+            android:name=".SupraNextWidgetProvider"
+            android:exported="true"
+            android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/supra_next_widget_info" />
+        </receiver>
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

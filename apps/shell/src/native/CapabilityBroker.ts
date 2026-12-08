@@ -27,6 +27,7 @@ import type { LaunchTarget } from '../launcher/external.ts';
 import { DevicePermissionError, type RawContact, type RawPosition } from '../device/sensors.ts';
 import { CHANNELS } from '../notify/policy.ts';
 import type { NativeNotification, NotifyPort } from '../notify/handlers.ts';
+import { sanitizeGlanceable, type GlanceableUpdate } from '../today/snapshot.ts';
 import { departureNid, type DeparturePayload, type DeparturePort } from '../notify/departure.ts';
 
 /**
@@ -85,6 +86,17 @@ interface DepartureAlarmNative {
   cancelDeparture(o: { key: string; nid: number }): Promise<void>;
 }
 const DepartureAlarm = registerPlugin<DepartureAlarmNative>('DepartureAlarm');
+
+/**
+ * In-repo Kotlin plugin (GlanceablePlugin.kt, ADR-021): the plaintext 4-field snapshot for the home-screen
+ * widget and the opt-in status chip. No network; nothing but the allowlisted fields crosses.
+ */
+interface GlanceableNative {
+  updateGlanceableSnapshot(o: { nextTitle: string; timeLabel: string; leaveBy: string | null; updatedAt: string; startMs: number }): Promise<void>;
+  clearGlanceableSnapshot(): Promise<void>;
+  setStatusChipEnabled(o: { enabled: boolean }): Promise<void>;
+}
+const Glanceable = registerPlugin<GlanceableNative>('Glanceable');
 
 export interface CalendarPort {
   /** False in the browser build: phone calendars exist only in the Android app. */
@@ -480,6 +492,27 @@ export class CapabilityBroker {
       await DepartureAlarm.cancelDeparture({ key, nid: departureNid(key) });
     },
   };
+
+  // --- glanceable widget and status chip (ADR-021) ---
+
+  /** Writes the minimal snapshot, refreshes the widget and, if opted in, the chip. No-op in the browser build. */
+  async updateGlanceable(u: GlanceableUpdate): Promise<void> {
+    if (!this.isNative) return;
+    const s = sanitizeGlanceable(u.snapshot);
+    await Glanceable.updateGlanceableSnapshot({ nextTitle: s.nextTitle, timeLabel: s.timeLabel, leaveBy: s.leaveBy ?? null, updatedAt: s.updatedAt, startMs: u.startMs });
+  }
+
+  /** Wipes the snapshot, cancels the chip and resets the widget to its empty state (no block due, sign-out). */
+  async clearGlanceable(): Promise<void> {
+    if (!this.isNative) return;
+    await Glanceable.clearGlanceableSnapshot();
+  }
+
+  /** Opt-in status-bar chip (off by default, T-97). Turning it off removes it. */
+  async setStatusChipEnabled(enabled: boolean): Promise<void> {
+    if (!this.isNative) return;
+    await Glanceable.setStatusChipEnabled({ enabled });
+  }
 
   // --- phone calendars (ADR-013 #2, R3 S1) ---
   readonly calendar: CalendarPort = {

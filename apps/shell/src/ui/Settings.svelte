@@ -160,6 +160,25 @@
     return () => document.removeEventListener('visibilitychange', onVisible);
   });
 
+  // Status-bar next-up chip (ADR-021 #6, T-97): off by default; phone-local.
+  let chipOn = $state(false);
+  $effect(() => {
+    if (sub !== 'notifications') return;
+    void shell.statusChipEnabled().then((v) => (chipOn = v));
+  });
+  async function changeChip(e: Event) {
+    const el = e.currentTarget as HTMLInputElement;
+    const want = el.checked;
+    const ok = await shell.setStatusChip(want);
+    if (!ok) {
+      el.checked = chipOn = !want;
+      showToast(want ? 'Notifications are off for Supra in Android Settings.' : "Couldn't change the status-bar chip.", 'error');
+      return;
+    }
+    chipOn = want;
+    showToast(want ? 'Status-bar next-up chip on.' : 'Status-bar next-up chip off.');
+  }
+
   async function changeReach(patch: { on?: boolean; time?: string }) {
     const ok = await shell.setReachReminder({ ...shell.reachReminder.get(), ...patch });
     if (!ok) showToast('Notifications are off for Supra in Android Settings.', 'error');
@@ -265,6 +284,12 @@
         </div>
       {/if}
       <p class="muted small">Departure alerts ignore quiet hours.</p>
+      <h3 id="chip-h">Status-bar next-up chip</h3>
+      <label class="checkrow" data-testid="status-chip" style="min-height: 48px">
+        <input type="checkbox" role="switch" checked={chipOn} aria-describedby="chip-note" onchange={changeChip} />
+        Show my next event in the status bar
+      </label>
+      <p id="chip-note" class="muted small">Off by default. On a locked phone it shows only a time, like "Leave 2:35 PM" or "Next at 3:00 PM", never the event name. The home-screen widget shows the event name to anyone who can see your home screen.</p>
       <h3>Daily reach-out reminder</h3>
       <label class="checkrow" data-testid="reach-reminder">
         <input type="checkbox" checked={$reach.on} onchange={(e) => changeReach({ on: (e.currentTarget as HTMLInputElement).checked })} />
