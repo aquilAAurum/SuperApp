@@ -75,6 +75,18 @@ export function formatLeaveLine(item: { startMs: number }, leave: LeaveTimes, no
   return `Leave ${when} · ${what} (fixed)`;
 }
 
+/** Spoken form for the row's accessible name (D03 §A.1): `Leave at 2:35 PM. 25 minute drive, fixed estimate.` */
+export function leaveSpoken(item: { startMs: number }, leave: LeaveTimes, nowMs: number): string | null {
+  if (formatLeaveLine(item, leave, nowMs) === null) return null;
+  const drive = cleanMinutes(leave.driveMin)!;
+  const prep = cleanMinutes(leave.prepMin)!;
+  const at = item.startMs - (drive + prep) * MIN_MS;
+  const parts: string[] = [];
+  if (drive > 0) parts.push(`${drive} minute drive`);
+  if (prep > 0) parts.push(`${prep} minute prep`);
+  return `${nowMs >= at ? 'Leave now' : `Leave at ${fmtLeaveClock(at, undefined, true)}`}. ${parts.join(' and ')}, fixed estimate.`;
+}
+
 /** Owner words for a poor Weather drive verdict (D03 §A.1). Non-ok verdicts with no known cause read `Check the drive`; `ok`/empty → null. */
 export function formatDriveVerdict(verdict: { verdict?: string | null; why?: string | null } | string | null | undefined): string | null {
   const v = typeof verdict === 'string' ? { verdict, why: verdict } : (verdict ?? {});
@@ -151,6 +163,11 @@ export class LeaveDriveStore {
   private async save(map: Record<string, LeaveEntry>): Promise<void> {
     this.cache = map;
     await this.prefs.setPref(PREF_LEAVE_DRIVE, JSON.stringify(map));
+  }
+
+  /** Every stored entry's times, for Today to render at once. */
+  async all(): Promise<Record<string, LeaveTimes>> {
+    return Object.fromEntries(Object.entries(await this.load()).map(([id, e]) => [id, { driveMin: e.driveMin, prepMin: e.prepMin }]));
   }
 
   async get(eventId: string): Promise<LeaveTimes | null> {

@@ -28,12 +28,12 @@ class DepartureAlarmReceiver : BroadcastReceiver() {
         ensureChannel(nm)
 
         val publicVersion = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(context.applicationInfo.icon)
+            .setSmallIcon(R.drawable.ic_stat_departure)
             .setContentTitle(PUBLIC_TITLE)
             .build()
 
         val builder = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(context.applicationInfo.icon)
+            .setSmallIcon(R.drawable.ic_stat_departure)
             .setContentTitle((intent.getStringExtra(EXTRA_TITLE) ?: "Event").take(80))
             .setContentText(intent.getStringExtra(EXTRA_BODY) ?: "")
             .setPriority(NotificationCompat.PRIORITY_HIGH)
@@ -43,15 +43,16 @@ class DepartureAlarmReceiver : BroadcastReceiver() {
             .setAutoCancel(true)
             .setTimeoutAfter(remaining)
             .setContentIntent(viewIntent(context, nid, open))
-        if (navigate != null && navigate.startsWith(LINK_PREFIX)) builder.addAction(0, "Navigate", viewIntent(context, nid, navigate))
-        builder.addAction(0, "Open", viewIntent(context, nid, open))
+        // Distinct request codes: PendingIntents that differ only in their data URI must not collide on one request code.
+        if (navigate != null && navigate.startsWith(LINK_PREFIX)) builder.addAction(0, "Navigate", viewIntent(context, nid xor 0x40000000, navigate))
+        builder.addAction(0, "Open", viewIntent(context, nid xor 0x20000000, open))
 
         nm.notify(nid, builder.build())
     }
 
-    private fun viewIntent(context: Context, nid: Int, link: String): PendingIntent {
+    private fun viewIntent(context: Context, requestCode: Int, link: String): PendingIntent {
         val view = Intent(Intent.ACTION_VIEW, Uri.parse(link)).setPackage(context.packageName).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        return PendingIntent.getActivity(context, nid, view, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        return PendingIntent.getActivity(context, requestCode, view, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
     }
 
     /** The shell normally creates `alerts` first (ADR-015); create it here too when the alarm fires before that. */

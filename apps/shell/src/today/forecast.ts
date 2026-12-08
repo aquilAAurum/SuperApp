@@ -41,6 +41,8 @@ export interface ItemForecast {
   a11y: string;
   /** A drive warning replaced the outdoor line. */
   warn: boolean;
+  /** The worst drive verdict on the way there (set when `warn`), for the Leave line wording (D03 §A.1). */
+  verdict?: { verdict: string; why: string };
   /** Forecast older than 3 hours; `asOf` is `HH:MM`. */
   stale: boolean;
   asOf: string | null;
@@ -169,7 +171,7 @@ const clockOf = (iso: string): string | null => {
  * with no overlapping slot show nothing (D03 §C.1, no placeholder). `items` is the day's agenda, used
  * only to find a drive buffer.
  */
-export function forecastFor(item: AgendaItem, days: readonly ForecastDay[], items: readonly AgendaItem[], now: Date): ItemForecast | null {
+export function forecastFor(item: AgendaItem, days: readonly ForecastDay[], items: readonly AgendaItem[], now: Date, bufferMin = 0): ItemForecast | null {
   if (item.all_day || days.length === 0) return null;
   const start = parseWhen(item.start);
   if (!start || start.min === null) return null;
@@ -184,7 +186,8 @@ export function forecastFor(item: AgendaItem, days: readonly ForecastDay[], item
   const slot = wet.reduce((a, b) => (sev(b.out) > sev(a.out) || (sev(b.out) === sev(a.out) && (b.pop ?? 0) > (a.pop ?? 0)) ? b : a));
   const cond = conditionOf(slot);
 
-  const buffer = driveBufferMin(item, items);
+  // `bufferMin` is the owner's stored drive + prep time (Leave on time); the older "Drive: <title>" buffer item is the fallback.
+  const buffer = bufferMin > 0 ? bufferMin : driveBufferMin(item, items);
   let drive: ForecastSlot | null = null;
   if (buffer > 0) {
     const road = overlapping(days, start.day, Math.max(0, start.min - buffer), endMin);
@@ -223,6 +226,7 @@ export function forecastFor(item: AgendaItem, days: readonly ForecastDay[], item
     text: `${warn ? words : outdoor}${tail}`,
     a11y: `${warn ? `Drive warning: ${words.replace(': ', ', ')}.` : `Weather: ${spoken}.`}${asOf ? ` Forecast as of ${asOf}.` : ''}`,
     warn,
+    ...(warn ? { verdict: { verdict: drive!.drive, why: drive!.drive_why } } : {}),
     stale,
     asOf,
     card,

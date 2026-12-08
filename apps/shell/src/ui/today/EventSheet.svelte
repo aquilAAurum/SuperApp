@@ -5,13 +5,16 @@
    * them to Contacts: open a card, log a meeting, or add someone new. Read-only for the calendar;
    * attendees are read when the sheet opens and never stored.
    */
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import type { Shell } from '../../shell.ts';
   import { CATEGORIES, categoryOf, fmtClock, parseWhen, type AgendaItem, type AgendaCategory } from '../../today/agenda.ts';
   import { eventRef } from '../../calendar/device.ts';
   import { matchAttendees, newContactRoute, addEmailRoute, type AttendeeRow } from '../../calendar/attendees.ts';
   import { forecastFor } from '../../today/forecast.ts';
   import { catLabel, labelNames } from '../../today/labels.ts';
+  import { cleanMinutes, fmtLeaveClock, totalMinutes, MAX_MINUTES, MIN_MINUTES, type LeaveTimes } from '../../today/leave.ts';
+  import { isPhoneCalendar, startMsOf } from '../../today/leave-item.ts';
+  import { navigateTargets } from '../../launcher/external.ts';
   import { showToast } from '../store.ts';
   import Glyph from '../Glyph.svelte';
 
@@ -45,11 +48,154 @@
 
   let headingEl = $state<HTMLElement | null>(null);
 
+  // --- Leave on time (D03 §A.2): chips set the drive time, saved at once on this phone, with Undo ---
+  const PRESETS = [10, 15, 25, 40] as const;
+  // svelte-ignore state_referenced_locally
+  const leaveTimes = shell.leaveTimes;
+  // svelte-ignore state_referenced_locally
+  const exactDeclined = shell.exactDeclined;
+  // svelte-ignore state_referenced_locally
+  const startMs = startMsOf(item);
+  // svelte-ignore state_referenced_locally
+  const phoneOnly = isPhoneCalendar(item);
+  const times = $derived<LeaveTimes>($leaveTimes[leaveKey()] ?? { driveMin: 0, prepMin: 0 });
+  const total = $derived(totalMinutes(times));
+  const longDur = (m: number) => (m < 60 ? `${m} min` : m % 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m / 60} h`);
+  const result = $derived.by(() => {
+    if (total === null || startMs === null) return 'Set a drive time to see when to leave.';
+    const parts = [times.driveMin > 0 ? `${longDur(times.driveMin)} drive` : '', times.prepMin > 0 ? `${longDur(times.prepMin)} prep` : ''].filter(Boolean);
+    return `Leave ${fmtLeaveClock(startMs - total * 60_000, undefined, true)} · ${parts.join(' + ')} (fixed)`;
+  });
+  function leaveKey(): string {
+    return ref?.eventId ?? item.id;
+  }
+  const isPreset = $derived((PRESETS as readonly number[]).includes(times.driveMin));
+  let chipsEl = $state<HTMLElement | null>(null);
+  let otherBtn = $state<HTMLButtonElement | null>(null);
+  let otherInput = $state<HTMLInputElement | null>(null);
+  let prepBtn = $state<HTMLButtonElement | null>(null);
+  let prepInput = $state<HTMLInputElement | null>(null);
+  let showOther = $state(false);
+  let showPrep = $state(false);
+  let otherVal = $state<string | number | null>('');
+  let prepVal = $state<string | number | null>('');
+  let otherErr = $state('');
+  let prepErr = $state('');
+
+  async function apply(next: LeaveTimes, message: string): Promise<boolean> {
+    const prev = times;
+    if (!(await shell.setLeave(item, next))) {
+      showToast("Couldn't save the drive time.", 'error');
+      return false;
+    }
+    showToast(message, 'info', 6000, { label: 'Undo', run: () => void shell.setLeave(item, prev) });
+    return true;
+  }
+  const leaveClock = (t: LeaveTimes) => (startMs === null || totalMinutes(t) === null ? '' : fmtLeaveClock(startMs - totalMinutes(t)! * 60_000, startMs));
+
+  const setDrive = (min: number) => apply({ ...times, driveMin: min }, `Drive time ${min} min. Leave ${leaveClock({ ...times, driveMin: min })}.`);
+
+  async function removeDrive() {
+    if (await apply({ ...times, driveMin: 0 }, 'Drive time removed.')) {
+      showOther = false;
+      chipsEl?.querySelector('button')?.focus(); // D03 §A.4: after Remove, focus goes to +10
+    }
+  }
+
+  /** `1..240` whole minutes, else null (D03 §A.2). */
+  function parseMin(v: string | number | null): number | null {
+    const s = String(v ?? '').trim(); // a number input binds as a number (or null when empty)
+    const n = Number(s);
+    return s !== '' && Number.isInteger(n) && n >= MIN_MINUTES && n <= MAX_MINUTES ? cleanMinutes(n) : null;
+  }
+
+  async function revealOther() {
+    showOther = true;
+    otherErr = '';
+    otherVal = times.driveMin > 0 && !isPreset ? String(times.driveMin) : '';
+    await tick();
+    otherInput?.focus();
+  }
+  async function saveOther() {
+    const n = parseMin(otherVal);
+    if (n === null) {
+      otherErr = `Enter ${MIN_MINUTES} to ${MAX_MINUTES} minutes.`;
+      return;
+    }
+    otherErr = '';
+    if (await setDrive(n)) {
+      showOther = false;
+      await tick();
+      otherBtn?.focus();
+    }
+  }
+  async function revealPrep() {
+    showPrep = true;
+    prepErr = '';
+    prepVal = times.prepMin > 0 ? String(times.prepMin) : '';
+    await tick();
+    prepInput?.focus();
+  }
+  async function savePrep() {
+    const clearing = String(prepVal ?? '').trim() === '' && times.prepMin > 0;
+    const n = clearing ? 0 : parseMin(prepVal);
+    if (n === null) {
+      prepErr = `Enter ${MIN_MINUTES} to ${MAX_MINUTES} minutes.`;
+      return;
+    }
+    prepErr = '';
+    const next = { ...times, prepMin: n };
+    if (await apply(next, n === 0 ? 'Prep time removed.' : `Prep time ${n} min. Leave ${leaveClock(next)}.`)) {
+      showPrep = false;
+      await tick();
+      prepBtn?.focus();
+    }
+  }
+  /** Escape collapses the revealed input and returns focus to its opener (D03 §A.4). */
+  function collapseOnEscape(e: KeyboardEvent, which: 'other' | 'prep') {
+    if (e.key !== 'Escape') return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (which === 'other') {
+      showOther = false;
+      otherBtn?.focus();
+    } else {
+      showPrep = false;
+      prepBtn?.focus();
+    }
+  }
+
+  // Exact timing (ADR-020 #8): re-checked on open and whenever the app comes back from the system page.
+  let exact = $state(true);
+  async function checkExact() {
+    const was = exact;
+    exact = await shell.exactAlarmsAllowed();
+    if (exact && !was) showToast('Exact timing on.');
+  }
+  async function notNow() {
+    await shell.declineExactTiming();
+  }
+
+  const navTargets = $derived(navigateTargets(item.location ?? ''));
+  async function navigate() {
+    if (!navTargets) return; // aria-disabled: the reason is on screen
+    if (!(await shell.navigateTo(item.location))) showToast("Couldn't open Maps.", 'error');
+  }
+
   onMount(() => {
     headingEl?.focus();
-    void Promise.all([shell.calendars.attendees(item), shell.quickAddPeople()]).then(([a, people]) => {
-      rows = matchAttendees(a, people, [shell.state.get().user?.email ?? '']);
-    });
+    exact = true;
+    void shell.exactAlarmsAllowed().then((v) => (exact = v));
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void checkExact();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    if (ref) {
+      void Promise.all([shell.calendars.attendees(item), shell.quickAddPeople()]).then(([a, people]) => {
+        rows = matchAttendees(a, people, [shell.state.get().user?.email ?? '']);
+      });
+    }
+    return () => document.removeEventListener('visibilitychange', onVisible);
   });
 
   const close = () => shell.eventSheet.set(null);
@@ -118,6 +264,63 @@
     </section>
   {/if}
 
+  {#if startMs !== null}
+    <section class="leave" aria-labelledby="ev-leave-h" data-testid="event-leave">
+      <h3 id="ev-leave-h">Leave on time</h3>
+      <div class="pills" role="group" aria-label="Drive time" bind:this={chipsEl}>
+        {#each PRESETS as p (p)}
+          <button type="button" class="pill" aria-pressed={times.driveMin === p} aria-label={`Set drive time to ${p} minutes`} data-testid={`leave-chip-${p}`} onclick={() => setDrive(p)}>+{p}</button>
+        {/each}
+        <button type="button" class="pill" aria-pressed={times.driveMin > 0 && !isPreset} aria-expanded={showOther} aria-controls="ev-other" bind:this={otherBtn} data-testid="leave-other" onclick={revealOther}>
+          {times.driveMin > 0 && !isPreset ? `Other: ${times.driveMin}` : 'Other…'}
+        </button>
+      </div>
+      {#if showOther}
+        <div class="minrow" id="ev-other">
+          <label for="ev-other-in">Drive minutes</label>
+          <div class="inrow">
+            <input id="ev-other-in" type="number" inputmode="numeric" min={MIN_MINUTES} max={MAX_MINUTES} step="1" enterkeyhint="done" bind:value={otherVal} bind:this={otherInput} onkeydown={(e) => (e.key === 'Enter' ? (e.preventDefault(), void saveOther()) : collapseOnEscape(e, 'other'))} />
+            <button type="button" class="pill" data-testid="leave-other-add" onclick={saveOther}>Add</button>
+          </div>
+          {#if otherErr}<p class="muted small" role="status">{otherErr}</p>{/if}
+        </div>
+      {/if}
+      <p class="result num" class:muted={total === null} role="status" data-testid="leave-result">{result}</p>
+      {#if phoneOnly}<p class="muted small" data-testid="leave-phone-only">Saved on this phone only.</p>{/if}
+      {#if total !== null && !exact && !$exactDeclined}
+        <div class="notice" role="note" data-testid="leave-exact-notice">
+          <p>For exact timing, allow Alarms &amp; reminders for Supra.</p>
+          <div class="noticebtns">
+            <button type="button" class="pill" onclick={() => void shell.openExactAlarmSettings()}>Open settings</button>
+            <button type="button" class="pill" onclick={notNow}>Not now</button>
+          </div>
+        </div>
+      {/if}
+      {#if total !== null && !exact}<p class="muted small" data-testid="leave-late-note">Alert may arrive up to 10 minutes late.</p>{/if}
+      {#if times.driveMin > 0}
+        <button type="button" class="pill wide" aria-label="Remove drive time and leave-by" data-testid="leave-remove" onclick={removeDrive}>Remove drive time</button>
+      {/if}
+      <button type="button" class="pill wide" aria-expanded={showPrep} aria-controls="ev-prep" bind:this={prepBtn} data-testid="leave-prep" onclick={revealPrep}>
+        {times.prepMin > 0 ? `Prep: ${times.prepMin} min` : '+ Add prep time'}
+      </button>
+      {#if showPrep}
+        <div class="minrow" id="ev-prep">
+          <label for="ev-prep-in">Prep minutes</label>
+          <div class="inrow">
+            <input id="ev-prep-in" type="number" inputmode="numeric" min={MIN_MINUTES} max={MAX_MINUTES} step="1" enterkeyhint="done" bind:value={prepVal} bind:this={prepInput} onkeydown={(e) => (e.key === 'Enter' ? (e.preventDefault(), void savePrep()) : collapseOnEscape(e, 'prep'))} />
+            <button type="button" class="pill" data-testid="leave-prep-add" onclick={savePrep}>Add</button>
+          </div>
+          {#if prepErr}<p class="muted small" role="status">{prepErr}</p>{/if}
+        </div>
+      {/if}
+      <button type="button" class="pill wide nav" aria-disabled={navTargets ? undefined : 'true'} aria-describedby={navTargets ? undefined : 'ev-nav-why'} aria-label={navTargets ? `Navigate to ${item.location}` : undefined} data-testid="leave-navigate" onclick={navigate}>
+        <Glyph name="compass" size={18} /><span class="navt">{navTargets ? `Navigate to ${item.location}` : 'Navigate'}</span>
+      </button>
+      {#if !navTargets}<p class="muted small" id="ev-nav-why">No place on this event.</p>{/if}
+    </section>
+  {/if}
+
+  {#if ref}
   <fieldset>
     <legend>Whose event</legend>
     <div class="chips">
@@ -156,9 +359,10 @@
   <p class="muted calrow" data-testid="event-calendar">Calendar: {calId ? calName : 'unknown'}</p>
   <button type="button" class="hide-cal" data-testid="hide-calendar" aria-disabled={calId ? undefined : 'true'} aria-describedby={calId ? undefined : 'hide-cal-why'} onclick={hideCalendar}>Hide this calendar</button>
   {#if !calId}<p class="muted small" id="hide-cal-why">Can't tell which calendar this is</p>{/if}
+  {/if}
 
   <div class="actions">
-    <button type="button" onclick={openInCalendar}>Open in Calendar</button>
+    {#if ref}<button type="button" onclick={openInCalendar}>Open in Calendar</button>{/if}
     <span class="grow"></span>
     <button type="button" onclick={close}>Close</button>
   </div>
@@ -248,6 +452,85 @@
   .wxdrive.warn :global(svg) {
     flex: none;
     color: var(--color-warning);
+  }
+  /* Leave on time (D03 §A.2). Every control is at least a tap target; chips wrap at large font scales. */
+  .leave {
+    margin-top: var(--space-3);
+  }
+  .leave h3 {
+    margin-top: 0;
+  }
+  .pills,
+  .inrow,
+  .noticebtns {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+  }
+  .pill {
+    min-height: var(--tap-target);
+    min-width: var(--tap-target);
+    padding: 0 var(--space-4);
+    border-radius: var(--radius-pill);
+    font-size: var(--font-size-md);
+    background: var(--color-surface-raised);
+    border: 1px solid var(--color-border-control, var(--color-border));
+    color: var(--color-text);
+  }
+  .pill[aria-pressed='true'] {
+    font-weight: var(--weight-semibold);
+    box-shadow: inset 0 -3px 0 var(--color-accent);
+  }
+  .pill.wide {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--space-2);
+    width: 100%;
+    margin-top: var(--space-2);
+  }
+  .pill.nav[aria-disabled='true'] {
+    border-style: dashed;
+    color: var(--color-text-muted);
+    cursor: not-allowed;
+  }
+  .navt {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .minrow {
+    margin-top: var(--space-2);
+  }
+  .minrow label {
+    display: block;
+    margin-bottom: var(--space-1);
+    font-size: var(--font-size-sm);
+  }
+  .minrow input {
+    width: 8rem;
+    min-height: var(--tap-target);
+  }
+  .result {
+    margin: var(--space-2) 0 0;
+    font-weight: var(--weight-semibold);
+  }
+  .result.muted {
+    font-weight: var(--weight-regular, 400);
+  }
+  .leave .muted {
+    margin-top: var(--space-1);
+  }
+  .notice {
+    margin-top: var(--space-2);
+    padding: var(--space-3);
+    background: var(--color-surface-raised);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-md);
+  }
+  .notice p {
+    margin: 0 0 var(--space-2);
   }
   fieldset {
     border: 0;

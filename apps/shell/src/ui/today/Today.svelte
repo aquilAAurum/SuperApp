@@ -35,6 +35,8 @@
   import { catLabel as labelOf, labelNames } from '../../today/labels.ts';
   import { chipName, personIdOf } from '../../today/people.ts';
   import { forecastFor } from '../../today/forecast.ts';
+  import { formatDriveVerdict, formatLeaveLine, leaveSpoken, totalMinutes } from '../../today/leave.ts';
+  import { canLeave, leaveStoreKey, startMsOf } from '../../today/leave-item.ts';
   import { daySwipe, swipeResolve } from '../swipe.ts';
   import { suggestBlocks, type Suggestion } from '../../today/suggest.ts';
   import { showToast } from '../store.ts';
@@ -74,6 +76,8 @@
   // svelte-ignore state_referenced_locally
   const forecast = shell.today.forecast;
   // svelte-ignore state_referenced_locally
+  const leaveTimes = shell.leaveTimes;
+  // svelte-ignore state_referenced_locally
   const syncState = shell.sync.status;
   // svelte-ignore state_referenced_locally
   const shellState = shell.state;
@@ -91,6 +95,8 @@
       stop = shell.today.start();
     });
     const off = shell.statuses((s) => (statuses = s));
+    // Leave on time: drive times are phone-local; read them with Today. Alert sync and pruning follow in the shell.
+    void shell.loadLeave();
     return () => {
       offLive();
       stop?.();
@@ -197,7 +203,10 @@
     // wrote for the owner (quick add "call Ava") may link to another app.
     const linked = appOfLink(i.deep_link);
     const app = i.source_app === 'shell' ? linked : i.source_app;
-    if (!app) return;
+    if (!app) {
+      if (canLeave(i)) shell.eventSheet.set(i); // a timed Supra event with no app behind it: the sheet sets its drive time
+      return;
+    }
     if (!shell.bundles.has(app)) return showToast(`${sourceName(app)} is not installed on this phone.`, 'error');
     shell.openLink(linked === app && i.deep_link ? i.deep_link : `superapp://${app}/`);
   }
@@ -304,7 +313,17 @@
   const nameOf = (e: ReachEntry) => e.item.title.replace(/^Reach out to /, '');
 
   // S2: weather per timed row, matched on the phone only (T-54, T-59). Empty until the forecast has loaded.
-  const wxOf = (i: AgendaItem) => forecastFor(i, $forecast, $items, $now);
+  // Leave on time (D03 §A.1): the line shows only for a timed item with drive/prep time whose start is still ahead.
+  // `$now` is the store Today already ticks every 30 s and stops with the page, so no timer is added here.
+  const leaveMinOf = (i: AgendaItem) => (canLeave(i) ? (totalMinutes($leaveTimes[leaveStoreKey(i)] ?? { driveMin: 0, prepMin: 0 }) ?? 0) : 0);
+  function leaveOf(i: AgendaItem): { line: string; spoken: string; now: boolean } | null {
+    const t = canLeave(i) ? $leaveTimes[leaveStoreKey(i)] : undefined;
+    const startMs = startMsOf(i);
+    if (!t || startMs === null) return null;
+    const line = formatLeaveLine({ startMs }, t, $now.getTime());
+    return line ? { line, spoken: leaveSpoken({ startMs }, t, $now.getTime())!, now: line.startsWith('Leave now') } : null;
+  }
+  const wxOf = (i: AgendaItem) => forecastFor(i, $forecast, $items, $now, leaveMinOf(i));
 
   // S2b #5: who an event involves. Attendees are read from the phone when the row renders and held in
   // memory only, never stored, synced or logged (T-54). Rows that cannot resolve anyone show nothing.
@@ -454,6 +473,8 @@
           {:else}
             {@const wx = wxOf(e.item)}
             {@const who = people[e.item.id]}
+            {@const lv = leaveOf(e.item)}
+            {@const verdict = lv && wx?.warn && wx.verdict ? formatDriveVerdict(wx.verdict) : null}
             <li class="item cat-{categoryOf(e.item)}" class:fyi={isFyi(e.item)} class:done={!isOpen(e.item)} class:swipeable={checkable(e.item)} use:swipeResolve={swipeOpts(e.item)} data-testid={`agenda-${e.item.id}`}>
               <time class="time num">{fmtClock(e.startMin)}</time>
               <span class="bar" aria-hidden="true"></span>
@@ -468,10 +489,13 @@
                     {#if categoryOf(e.item) === 'you'}{sourceName(e.item.source_app)}{:else}<i class="cdot" aria-hidden="true"></i>{catLabel(categoryOf(e.item))}{/if}
                     {#if who}<span class="ppl" data-testid="people-indicator">· <Glyph name="user" size={14} /> {withText(who)}</span>{/if}
                   </span>
-                  {#if wx}
-                    <span class="wx num" class:warn={wx.warn} data-testid="wx-line" aria-hidden="true"><Glyph name={wx.glyph} size={16} /><span class="wxt">{wx.text}</span></span>
+                  {#if lv}
+                    <span class="leave num" data-testid="leave-line" aria-hidden="true"><Glyph name="drive" size={14} /><span class="lt" class:now={lv.now}>{lv.line}</span></span>
                   {/if}
-                  {#if who || wx}<span class="visually-hidden">. {who ? withSpoken(who) : ''} {wx ? wx.a11y : ''}</span>{/if}
+                  {#if wx}
+                    <span class="wx num" class:warn={wx.warn} data-testid="wx-line" aria-hidden="true"><Glyph name={wx.glyph} size={16} /><span class="wxt">{verdict ?? wx.text}</span></span>
+                  {/if}
+                  {#if who || wx || lv}<span class="visually-hidden">. {who ? withSpoken(who) : ''} {lv ? lv.spoken : ''} {wx ? (verdict ? `Drive warning: ${verdict.replace(': ', ', ')}.` : wx.a11y) : ''}</span>{/if}
                 </button>
               </div>
             </li>
@@ -1259,6 +1283,28 @@
     align-items: center;
     gap: var(--space-1);
     vertical-align: bottom;
+  }
+  /* Leave-by line (D03 §A.1): inside the title button (no new tap target), after the meta line and before the weather line. */
+  .leave {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--space-1);
+    font-size: var(--font-size-xs);
+    line-height: var(--line-height-body);
+    color: var(--color-text);
+    font-weight: var(--weight-semibold);
+  }
+  .leave :global(svg) {
+    flex: none;
+    margin-top: 2px;
+    color: var(--color-accent);
+  }
+  .lt {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .lt.now {
+    color: var(--color-accent);
   }
   /* S2 weather line (D03 §C.1): inside the title button, so no new tap target. */
   .wx {
