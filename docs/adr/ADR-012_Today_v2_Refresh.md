@@ -34,3 +34,12 @@ The redesign spec asks Today to work as an exception queue: unlock, clear what i
 - Server: migration/hook for the touch route with integration tests (owner only, rate limit, projection clears). New threat model entry for the route.
 - Tests: E2E + axe for every zone and collapse state, 130% font scale, 360 px width with no horizontal overflow.
 - Server: the reach-out projection gains never-touched contacts (currently skipped when there is no due date) and a preserved `overdue_since`; unit tests cover the 7-day boundary and the preserved first date.
+
+## Amendment (2026-12-07, Sprint P2-3 S2)
+
+Decision #7 stays Accepted. In addition to reading `core_glances`, Today may now:
+
+- **Mirror `core_forecast` read-only** (the Weather forecast the server already publishes), to show tomorrow's outlook with the day's agenda (T-54).
+- **Match timed Supra items and phone-calendar events against that forecast on the phone only.** The match runs locally, is never written to the server and never synced, and the phone makes no outside call (T-54, T-59).
+
+Tiles still never run subapp code, and the 100 ms render budget and the "stale" mark for old glances are unchanged.
