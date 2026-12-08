@@ -2490,19 +2490,28 @@ function vaultSection(m: Model): Node[] {
   return [...out, h('p', { class: 'c-sub', 'data-testid': 'vault-status', text: 'Not recorded as retired yet. Until it is, a push from the vault would replace edits made here.' }), btn];
 }
 
+let allOffArmed = false;
+let allOffTimer: ReturnType<typeof setTimeout> | null = null;
+
 /** Settings › Reach-out cadence (0.7.0): everyone Off at once, then People › Select to move people back in. */
 function cadenceSettings(m: Model): Node[] {
   const people = [...m.personByEntity.keys()];
   const on = people.filter((eid) => cadenceKey(m, eid) !== '0').length;
-  let armed = false;
+  const armedLabel = `Tap again: turn off reach-outs for ${on} ${on === 1 ? 'person' : 'people'}`;
+  const showArmed = (b: HTMLElement): void => { b.textContent = armedLabel; b.classList.add('c-danger'); };
   const btn = h('button', { type: 'button', 'data-testid': 'all-off', disabled: !on }, on ? `Set all ${on} to Off` : 'Everyone is Off');
+  // Armed state lives at module level so a background re-render (sync) between the two taps doesn't disarm it.
+  if (on && allOffArmed) showArmed(btn);
   btn.addEventListener('click', () => {
-    if (!armed) {
-      armed = true;
-      btn.textContent = `Tap again: turn off reach-outs for ${on} ${on === 1 ? 'person' : 'people'}`;
-      btn.classList.add('c-danger');
+    if (!allOffArmed) {
+      allOffArmed = true;
+      if (allOffTimer) clearTimeout(allOffTimer);
+      allOffTimer = setTimeout(() => { allOffArmed = false; allOffTimer = null; }, 5000);
+      showArmed(btn);
       return;
     }
+    allOffArmed = false;
+    if (allOffTimer) { clearTimeout(allOffTimer); allOffTimer = null; }
     void bulkCadence(m, people, 0, btn);
   });
   return [

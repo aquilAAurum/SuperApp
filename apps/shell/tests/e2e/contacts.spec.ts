@@ -382,6 +382,7 @@ test.describe('Contacts subapp', () => {
     // Bulk: everyone Off from Settings (two taps), then Ben back on Monthly from People › Select.
     await f.getByRole('button', { name: 'Settings' }).click();
     await f.getByTestId('all-off').click();
+    await expect(f.getByTestId('all-off')).toContainText('Tap again:');
     await f.getByTestId('all-off').click();
     await expect.poll(() => server.ops.liveRecords('contacts_people').filter((p) => p.no_reach_out === true).length, { timeout: 15_000 }).toBe(3);
     await f.getByRole('button', { name: 'Today' }).click();
