@@ -19,7 +19,7 @@ Supra Home Director unifies personal tasks, family/kids' chores, residential pre
 - **`HD-Q3` (Weather Proposals):** Deterministic weather-driven insights appear as **1-tap calm proposals** (`Add` / `Flip to Fri` / `Already winterized`), never silently mutating the user's task list.
 - **`HD-Q4` (Today Projection):** Time-blocked tasks & scheduled contractor visits project onto Today's chronological timeline (`core_agenda`); soft/unscheduled tasks stay in a compact Today task block.
 - **`HD-Q5` (Outsource Vendor Matching):** Pick an existing contractor from Contacts (`core_people` / `contacts_organizations`) OR type a new contractor name with 1-tap `Save to Contacts`.
-- **`HD-Q6` (Breakdown & Corrective Issue Tracking):** 1-tap **`+ Flag issue / breakdown`** right at task/PM completion (plus standalone `+ Report Breakdown`), auto-linking to the Equipment Asset, surfacing pre-use heads-up warnings on the next parent task recurrence, and supporting 1-tap DIY or Outsource resolution into permanent service history.
+- **`HD-Q6` (Breakdown & Issue Tracking — Home-Sized):** 1-tap **`+ Flag issue`** right at task/PM completion (plus standalone `+ Flag Issue`), auto-linking to the Equipment Asset, surfacing pre-use heads-up warnings on the next parent task recurrence, and clearly distinguishing **`Specific` (one-off) vs `Repetitive`** issues — **no industrial root-cause forms or receipt/cost tracking**.
 
 ---
 
@@ -36,33 +36,33 @@ Supra Home Director unifies personal tasks, family/kids' chores, residential pre
 
 ---
 
-## 3. Residential CMMS: Home Assets, Preventive Maintenance & Breakdowns (`HD-4..HD-6`)
+## 3. Residential CMMS: Home Assets, Preventive Maintenance & Issue Tracking (`HD-4..HD-6`)
 
 1. **Home Equipment & Asset Registry (`home_assets`, `HD-4`):**
    - Categories: `HVAC`, `Plumbing & Water`, `Appliances`, `Electrical & Power`, `Exterior & Roof`, `Lawn & Yard`, `Vehicles`, `Safety`.
-   - Fields: `name`, `category`, `location`, `make`, `model_number`, `serial_number`, `installed_on`, `warranty_until`, `expected_life_years`, `consumables` (e.g. `20x25x1 MERV-11 filter`, `GE XWFE`), `preferred_contractor_id` (Contacts entity id), `status` (`running` | `issue_open` | `out_of_service`), `manual_file_ids` (`files.upload`), `notes`.
+   - Fields: `name`, `category`, `location`, `make`, `model_number`, `serial_number`, `installed_on`, `warranty_until`, `expected_life_years`, `consumables` (e.g. `20x25x1 MERV-11 filter`, `GE XWFE`), `preferred_contractor_id` (Contacts entity id), `status` (`running` | `issue_open` | `out_of_service`), optional `manual_file_ids` (`files.upload` for owner's manual or nameplate photo), `notes`.
    - Consumables include a privacy-safe encoded retail search link via `launcher.open` (zero home address, serial number, or owner info in URLs, `T-111`).
 2. **Preventive Maintenance Starter Kit (`home_pm_rules`, `HD-5`):**
    - Opt-in New England / Milford starter templates (HVAC filter `every! 90d`, seasonal HVAC tune-ups, dryer vent `every! 6m`, water heater flush `every! 12m`, fridge filter/coils `every! 6m`, sump pump `every! 6m`, smoke/CO DST check, gutters, exterior spigots/irrigation winterization, chimney sweep, lawn care, generator/snowblower).
    - Three calm criticality tiers: **Protect the House**, **Keep It Running**, **Nice to Have**.
-3. **Breakdown & Corrective Issue Tracking (`PM → CM`, `HD-6`):**
-   - Completing any task/PM stays 1 tap, with an inline **`+ Flag issue / breakdown`** action on the completion toast/sheet (plus standalone **`+ Report Breakdown`** from Home Assets or Today).
-   - Quick-capture pre-links the **same Asset**, sets `kind: 'corrective'`, captures symptom + optional photo (`files.upload`), and sets operational impact:
+3. **Breakdown & Issue Tracking (`PM → Issue`, `HD-6`):**
+   - Completing any task/PM stays 1 tap, with an inline **`+ Flag issue`** action on the completion toast/sheet (plus standalone **`+ Flag Issue`** from Home Assets or Today).
+   - Quick-capture pre-links the **same Asset**, sets `kind: 'issue'`, captures a short plain note + **`Specific` (one-off) vs `Repetitive`** toggle (plus automatic repeat-count detection when an asset logs multiple issues in 12 months), and sets operational impact:
      - `usable`: flexible soft-window follow-up task (`This Week`).
-     - `check_before_next_use`: follow-up task **and** pins a pre-use heads-up badge (`⚠ Open issue: <symptom>`) onto the next recurrence of the parent task/PM so damaged equipment isn't run blindly.
+     - `check_before_next_use`: follow-up task **and** pins a pre-use heads-up badge (`⚠ Open issue: <note>`) onto the next recurrence of the parent task/PM so damaged equipment isn't run blindly.
      - `out_of_service`: sets Asset status to `out_of_service`, promotes to **Protect the House**, and offers 1-tap **Outsource → Call Preferred Contractor**.
-   - Resolving any PM or corrective issue appends a dated record to **`home_service_logs`** (date, action, DIY vs contractor, cost, root cause/notes, receipt photo).
+   - Resolving a PM or issue appends a lightweight dated entry to **`home_service_logs`** (date, DIY vs contractor, short note, and `specific` vs `repetitive` tag — zero root-cause forms or receipt/cost accounting).
 
 ---
 
 ## 4. Ownership: Us, Kids' Chores & 2-Step Outsource Workflow (`HD-7..HD-8`)
 
-- **Us (`Nick`, `Partner`, `Either`):** Personal tasks, DIY PMs, and corrective follow-ups.
+- **Us (`Nick`, `Partner`, `Either`):** Personal tasks, DIY PMs, and issue follow-ups.
 - **Kids' Chores (`Kid 1`, `Kid 2`, `HD-7`):** Calm 48 px checklist view with positive checkmarks & weekly streak count (zero shame/red badges; optional parent verification toggle).
 - **2-Step Outsource Work Order (`HD-8`):**
-  1. Marking any task, PM, or breakdown as **Outsource** linked to a Contacts contractor spawns **Step 1**: `"Call <Contractor> — Schedule <Task>"` with a **Phone-Ready Brief** (1-tap Call/Text/Email beside the Asset's Make, Model #, Serial #, Open Issue Symptom, and Last Service Date).
+  1. Marking any task, PM, or issue as **Outsource** linked to a Contacts contractor spawns **Step 1**: `"Call <Contractor> — Schedule <Task>"` with a **Phone-Ready Brief** (1-tap Call/Text/Email beside the Asset's Make, Model #, Serial #, Open Issue Note, and Last Service Date).
   2. Tapping **`Mark Scheduled`** completes Step 1, creates a Calendar event in `core_agenda` (linked to the contractor Contact so `CA-14c` / `CA-12` track it), and sets the work order to `Scheduled · <Day Time>`.
-  3. After the visit time passes, a 1-tap close-out logs cost, invoice photo, and resolution to `home_service_logs`, closes linked breakdowns, and resets the Asset's PM clock.
+  3. After the visit time passes, a 1-tap close-out marks it done (optional short note), appends to `home_service_logs`, closes linked issues, and resets the Asset's PM clock.
 
 ---
 
@@ -81,6 +81,6 @@ Reads local mirrored `core_forecast` and `weather_alerts` with zero external cal
 Owner-only collections synced via `/api/sa/ops` (`version`, `deleted`, `owner`, `origin_device`):
 - `home_assets` — equipment registry, specs, consumables, warranty, preferred contractor, operational status.
 - `home_pm_rules` — recurring PM templates (`after_completion` or `fixed`/seasonal, criticality tier, default owner/outsource, `needs_dry`).
-- `home_tasks` — soft-deadline tasks, chores, PM instances, corrective breakdown follow-ups (`kind: 'task' | 'chore' | 'pm' | 'corrective' | 'outsource_call'`), impact level, contractor link, scheduled calendar link.
-- `home_service_logs` — immutable-style service/repair/cost ledger linked to `home_assets` and optional receipt `files.upload` ids.
+- `home_tasks` — soft-deadline tasks, chores, PM instances, issue follow-ups (`kind: 'task' | 'chore' | 'pm' | 'issue' | 'outsource_call'`), `issue_pattern` (`'specific' | 'repetitive'`), impact level, contractor link, scheduled calendar link.
+- `home_service_logs` — lightweight dated history (`asset`, `occurred_on`, `summary`, `actor: 'diy' | 'contractor'`, `issue_pattern?: 'specific' | 'repetitive'`). No receipt/cost fields.
 - `home_weather_state` — seasonal suppression & `cap_id` dismissal ledger (so `"Already winterized"` or dismissed storm tips never nag twice).
