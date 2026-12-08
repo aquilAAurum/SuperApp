@@ -496,13 +496,15 @@
 
   {#if wx.banner}
     <!-- CA-18: not a live region and not dismissable; it is information, not a notification. -->
-    <button type="button" class="wx-banner" role="link" data-testid="wx-banner" aria-label={wx.banner.spoken} onclick={() => shell.openLink(WEATHER_LINK)}>
+    <button type="button" class="wx-banner" role="link" data-testid="wx-banner" onclick={() => shell.openLink(WEATHER_LINK)}>
+      <!-- WCAG 2.5.3: the visible text is the accessible name; extra context is visually hidden. -->
       <span class="wxb-glyph" aria-hidden="true"><Glyph name="storm-warning" size={24} /></span>
-      <span class="wxb-text" aria-hidden="true">
+      <span class="wxb-text">
         <span class="wxb-title">{wx.banner.title}</span>
         <span class="wxb-line">{wx.banner.line}</span>
       </span>
-      {#if wx.banner.more}<span class="wxb-more" aria-hidden="true">{wx.banner.more}</span>{/if}
+      {#if wx.banner.more}<span class="wxb-more">{wx.banner.more}</span>{/if}
+      <span class="visually-hidden">. Opens Weather.</span>
     </button>
   {/if}
 
@@ -584,8 +586,9 @@
             <li class="drive" data-testid={`drive-${e.item.id}`}>
               <time class="time num">{fmtClock(e.startMin)}</time>
               <span class="dbar" aria-hidden="true"></span>
-              <button type="button" class="dbody" aria-label={driveSpoken(e)} onclick={() => shell.eventSheet.set(e.item)}>
-                <span class="dtitle"><Glyph name="drive" size={16} /><span class="t">{clip(`${driveWhat(e)} ${e.item.title}`)}</span></span>
+              <button type="button" class="dbody" onclick={() => shell.eventSheet.set(e.item)}>
+                <!-- WCAG 2.5.3: visible text is part of the accessible name; extra context is visually hidden. -->
+                <span class="dtitle"><Glyph name="drive" size={16} /><span class="t">{clip(`${driveWhat(e)} ${e.item.title}`)}</span><span class="visually-hidden">, {driveSpoken(e)}</span></span>
                 <span class="meta num" aria-hidden="true">{#if driveNow(e)}<strong>Leave now</strong> · until {fmtClock(e.endMin)}{:else}{driveRange(e)} · {driveLength(e)} (fixed){/if}</span>
                 {#if e.overlaps}<span class="doverlap" aria-hidden="true"><Glyph name="warning" size={14} /> Overlaps {e.overlaps}</span>{/if}
               </button>

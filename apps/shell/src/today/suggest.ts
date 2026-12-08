@@ -80,7 +80,7 @@ export function suggestBlocks(plan: DayPlan, piles: ReachPiles, glances: readonl
   // A call with whoever has waited longest (Stale first, then Aging).
   const waiting = dismissed.has('reach:*') ? undefined : [...piles.stale, ...piles.aging].find((e) => {
     const id = personIdOf(e.item);
-    return id && !dismissed.has(`reach:${id}`);
+    return id && !dismissed.has(`reach:${id}`) && !out.some((x) => x.person === id);
   });
   if (waiting && out.length < MAX) {
     const id = personIdOf(waiting.item)!;
