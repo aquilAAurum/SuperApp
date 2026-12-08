@@ -1,7 +1,7 @@
 {
   "id": "contacts",
   "name": "Contacts",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "sdk": ">=1.6 <2.0",
   "entry": "index.html",
   "formFactors": [
@@ -44,10 +44,17 @@
   },
   "deepLinks": [
     "/person/:id?add_email",
-    "/org/:id",
-    "/new?name&email"
+    "/new?name&email",
+    "/org/:id"
   ],
-  "intents": [],
+  "intents": [
+    {
+      "action": "share.receive",
+      "types": [
+        "text/plain"
+      ]
+    }
+  ],
   "car": null,
   "background": {
     "tasks": []
