@@ -383,7 +383,10 @@ function digestGlances(headlines, date) {
 
 // ---- PocketBase adapter (JSVM only) ----------------------------------------------------------
 
-var HEADERS = { "User-Agent": "Supra-digest/1.0", Accept: "application/rss+xml, application/atom+xml, application/xml, text/xml, text/html;q=0.8" };
+/** feed-core.js loads this file, so it is required only when the adapter runs (no load-time cycle). */
+function feedCore() {
+  return require(typeof __hooks === "string" ? __hooks + "/lib/feed-core.js" : "./feed-core.js");
+}
 
 /**
  * A text fetcher over one-request `send`: hop-checked redirects, 2xx only, the 1 MB cap before the
@@ -410,7 +413,8 @@ function makeFetchText(send, toText, opts) {
  * hop-by-hop control, and the adapter picks it up unchanged if PocketBase ever exposes manual redirects.
  */
 function pbSend(url) {
-  return $http.send({ url: url, method: "GET", timeout: 10, headers: HEADERS });
+  // One request builder for every outbound feed request (generic User-Agent, no cookies; AE-08, T-83).
+  return $http.send(feedCore().buildRequest(url));
 }
 
 function fetchText(url, o) {
@@ -460,14 +464,44 @@ function ymd(d) {
   return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate());
 }
 
-/** Refresh one owner's digest: fetch every source, record status, publish the headline glances. */
+/** A source's stored items from the Aerie archive as the digest's { title, link, at }. */
+function archiveItems(app, feed, owner, sourceId) {
+  try {
+    var rows = app.findRecordsByFilter("aerie_items", "owner = {:o} && source = {:s} && deleted = false", "-published_at", 50, 0, { o: owner, s: sourceId });
+    return feed.digestItems(
+      rows.map(function (r) {
+        return { source: sourceId, title: r.getString("title"), link: r.getString("link"), published_at: r.getString("published_at"), deleted: false };
+      }),
+      sourceId,
+    );
+  } catch (_) {
+    return [];
+  }
+}
+
+/** Refresh one owner's digest: read shared sources from the archive, fetch the rest, publish the headline glances. */
 function refreshOwner(app, hash, owner) {
-  var sources = app.findRecordsByFilter("digest_sources", "owner = {:o}", "sort,created", 50, 0, { o: owner });
+  // The Aerie's own catalogue rows (use: aerie only) never reach Today's headlines; rows with no `use` predate it.
+  var all = app.findRecordsByFilter("digest_sources", "owner = {:o}", "sort,created", 200, 0, { o: owner });
+  var sources = [];
+  for (var n = 0; n < all.length; n++) {
+    var use = Array.prototype.slice.call(all[n].getStringSlice("use"));
+    if (!use.length || use.indexOf("digest") >= 0) sources.push(all[n]);
+  }
   var read = [];
   var working = 0;
+  var feed = feedCore();
   for (var i = 0; i < sources.length; i++) {
     var s = sources[i];
     var items = [];
+    if (feed.usesAerie(s.getStringSlice("use"))) {
+      // ADR-023 #4: a source shared with The Aerie is fetched once by the aerie cron (feed-core.js) and
+      // stored in aerie_items. The digest only reads the archive; its picking rules are unchanged.
+      items = archiveItems(app, feed, owner, s.id);
+      if (s.getString("status") === "working") working++;
+      read.push({ name: s.getString("name"), items: items });
+      continue;
+    }
     try {
       var url = s.getString("feed_url");
       if (!url) {

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { zipSync } from 'fflate';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 const PB = process.env.PB_URL ?? 'http://127.0.0.1:8090';
 const SU_EMAIL = process.env.PB_SUPERUSER_EMAIL ?? 'ci-admin@example.test';
@@ -761,5 +761,133 @@ describe('owner view: inbox and log export (SA-2026-005 S2)', () => {
     const later = await api('/api/sa/owner/purge', { method: 'POST', token: su, body: { nowMs: now + 30 * DAY + 60_000 } });
     expect(later.body.diagnostics).toBeGreaterThanOrEqual(1);
     expect((await api(`/api/collections/diagnostics/records/${diag.body.id}`, { token: user })).status).toBe(404);
+  });
+});
+
+describe('The Aerie server archive (SA-2026-014 §8, ADR-023, AE-05, AE-06, AE-10, AE-15)', () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  const post = (token: string, collection: string, recordId: string, op: string, payload: Record<string, unknown>, baseVersion?: number) =>
+    api('/api/sa/ops', { token, body: { opId: opId(), collection, recordId, op, payload, ...(baseVersion ? { baseVersion } : {}) } });
+  let owner = '';
+  let ownerId = '';
+  let other = '';
+  const newUser = async (tag: string) => {
+    const email = `aerie-${tag}-${Date.now()}@example.test`;
+    expect((await api('/api/collections/users/records', { token: su, body: { email, password: 'aerie-password-123', passwordConfirm: 'aerie-password-123', name: tag } })).status).toBe(200);
+    const a = await api('/api/collections/users/auth-with-password', { body: { identity: email, password: 'aerie-password-123' } });
+    return { token: a.body.token as string, id: a.body.record.id as string };
+  };
+  const item = (o: Record<string, unknown>) => ({ owner: ownerId, version: 1, deleted: false, source: 'srcaaaaaaaaaaaa', source_name: 'Town', section: 'town', kind: 'news', title: 'T', link: 'https://www.milfordma.gov/a', dedupe_key: rid(), ...o });
+
+  beforeAll(async () => {
+    const a = await newUser('owner');
+    owner = a.token;
+    ownerId = a.id;
+    other = (await newUser('other')).token;
+  });
+
+  // The seeded catalogue rows would be fetched by the cron on the real sites: remove them whatever happens.
+  afterAll(async () => {
+    for (const c of ['digest_sources', 'aerie_settings', 'aerie_items', 'aerie_feeds']) {
+      const rows = await api(`/api/collections/${c}/records?perPage=500&filter=${encodeURIComponent(`owner="${ownerId}"`)}`, { token: su });
+      for (const r of (rows.body?.items ?? []) as { id: string }[]) await api(`/api/collections/${c}/records/${r.id}`, { method: 'DELETE', token: su });
+    }
+  });
+
+  it('AE-06: aerie_items and aerie_feeds refuse client writes directly and through ops', async () => {
+    for (const c of ['aerie_items', 'aerie_feeds']) {
+      const body = c === 'aerie_items' ? item({}) : { owner: ownerId, version: 1, source: 'srcaaaaaaaaaaaa', name: 'x', status: 'working' };
+      expect((await api(`/api/collections/${c}/records`, { token: owner, body })).status).toBe(403);
+      const ops = await post(owner, c, rid(), 'create', c === 'aerie_items' ? { title: 'Fake', dedupe_key: 'k', source: 'srcaaaaaaaaaaaa' } : { name: 'Fake', source: 'srcaaaaaaaaaaaa' });
+      expect(ops.status).toBe(403);
+      expect(ops.body.code).toBe('SCOPE_DENIED');
+    }
+    // A server-written row cannot be edited or deleted by its owner, directly or by ops.
+    const made = await api('/api/collections/aerie_items/records', { token: su, body: item({ title: 'Real' }) });
+    expect(made.status).toBe(200);
+    const id = made.body.id as string;
+    expect((await api(`/api/collections/aerie_items/records/${id}`, { method: 'PATCH', token: owner, body: { title: 'Forged' } })).status).toBe(403);
+    expect((await api(`/api/collections/aerie_items/records/${id}`, { method: 'DELETE', token: owner })).status).toBe(403);
+    expect((await post(owner, 'aerie_items', id, 'update', { title: 'Forged' }, 1)).status).toBe(403);
+    expect((await post(owner, 'aerie_items', id, 'delete', {}, 1)).status).toBe(403);
+    expect((await api(`/api/collections/aerie_items/records/${id}`, { token: owner })).body.title).toBe('Real');
+  });
+
+  it('AE-06: reads are owner-only', async () => {
+    const made = await api('/api/collections/aerie_items/records', { token: su, body: item({ title: 'Mine' }) });
+    expect(made.status).toBe(200);
+    expect((await api(`/api/collections/aerie_items/records/${made.body.id}`, { token: owner })).status).toBe(200);
+    expect((await api(`/api/collections/aerie_items/records/${made.body.id}`, { token: other })).status).toBe(404);
+    expect((await api('/api/collections/aerie_items/records', { token: other })).body.items).toEqual([]);
+    expect((await api('/api/collections/aerie_items/records')).body?.items ?? []).toHaveLength(0);
+  });
+
+  it('AE-06: only https links are stored', async () => {
+    expect((await api('/api/collections/aerie_items/records', { token: su, body: item({ link: 'http://insecure.example.com/a' }) })).status).toBe(400);
+    expect((await api('/api/collections/aerie_items/records', { token: su, body: item({ link: 'javascript:alert(1)' }) })).status).toBe(400);
+  });
+
+  it('AE-06: digest_sources refuses the server-only Aerie fields from the client, and still takes a plain source', async () => {
+    const base = { owner: ownerId, name: 'Mine', kind: 'feed', input: 'https://feeds.invalid/aerie', status: 'pending' };
+    const ok = await api('/api/collections/digest_sources/records', { token: owner, body: base });
+    expect(ok.status).toBe(200);
+    for (const extra of [{ use: ['aerie'] }, { section: 'town' }, { trust: 'official' }, { interval_min: 10 }, { window: '07-22' }, { etag: 'x' }, { body_hash: 'x' }, { next_fetch_at: '2026-01-01' }, { fail_count: 1 }, { origin: 'aerie_starter' }]) {
+      const c = await api('/api/collections/digest_sources/records', { token: owner, body: { ...base, ...extra } });
+      expect(c.status, JSON.stringify(extra)).toBeGreaterThanOrEqual(400);
+      const u = await api(`/api/collections/digest_sources/records/${ok.body.id}`, { method: 'PATCH', token: owner, body: extra });
+      expect(u.status, JSON.stringify(extra)).toBeGreaterThanOrEqual(400);
+    }
+    expect((await api(`/api/collections/digest_sources/records/${ok.body.id}`, { method: 'DELETE', token: owner })).status).toBe(204);
+  });
+
+  it('AE-15: aerie_settings writes succeed through ops (versioned, validated); direct writes are refused', async () => {
+    const id = rid();
+    const r = await post(owner, 'aerie_settings', id, 'create', { alert_push: 'nudge', quiet_start: '22:00', quiet_end: '07:00', sections: ['town', 'news'], hidden_sources: [], town: 'Milford' });
+    expect(r.status).toBe(200);
+    expect(r.body.record).toMatchObject({ id, version: 1, alert_push: 'nudge', quiet_start: '22:00', town: 'Milford' });
+    const up = await post(owner, 'aerie_settings', id, 'update', { alert_push: 'off', quiet_start: '21:30' }, 1);
+    expect(up.status).toBe(200);
+    expect(up.body.record).toMatchObject({ version: 2, alert_push: 'off', quiet_start: '21:30' });
+    // Q-4: there is no "alert" push level; quiet hours must be HH:MM.
+    expect((await post(owner, 'aerie_settings', id, 'update', { alert_push: 'alert' }, 2)).status).toBe(400);
+    expect((await post(owner, 'aerie_settings', id, 'update', { quiet_start: '25:99' }, 2)).status).toBe(400);
+    expect((await api('/api/collections/aerie_settings/records', { token: owner, body: { owner: ownerId, version: 1, alert_push: 'off' } })).status).toBe(403);
+    expect((await api(`/api/collections/aerie_settings/records/${id}`, { token: other })).status).toBe(404);
+    // The first save seeds the Milford catalogue as the owner's hidden Aerie rows: Settings → Digest does not list them.
+    const seeded = await api(`/api/collections/digest_sources/records?perPage=100&filter=${encodeURIComponent(`owner="${ownerId}"`)}`, { token: su });
+    expect(seeded.body.items.some((s: { origin: string }) => s.origin === 'aerie_starter')).toBe(true);
+    expect((await api('/api/collections/digest_sources/records', { token: owner })).body.items.filter((s: { origin: string }) => s.origin === 'aerie_starter')).toEqual([]);
+  });
+
+  it('AE-10: source health is readable by its owner only and cannot be forged', async () => {
+    const h = await api('/api/collections/aerie_feeds/records', { token: su, body: { owner: ownerId, version: 1, source: 'srcaaaaaaaaaaaa', name: 'Town Alert Center', section: 'alerts', trust: 'official', status: 'failing', last_error: 'HTTP 503', items: 0, polls: 5, not_modified: 1, unchanged: 0 } });
+    expect(h.status).toBe(200);
+    const mine = await api(`/api/collections/aerie_feeds/records/${h.body.id}`, { token: owner });
+    expect(mine.body).toMatchObject({ status: 'failing', last_error: 'HTTP 503', polls: 5 });
+    expect((await api(`/api/collections/aerie_feeds/records/${h.body.id}`, { token: other })).status).toBe(404);
+    expect((await api(`/api/collections/aerie_feeds/records/${h.body.id}`, { method: 'PATCH', token: owner, body: { status: 'working' } })).status).toBe(403);
+    expect((await post(owner, 'aerie_feeds', h.body.id, 'update', { status: 'working' }, 1)).status).toBe(403);
+    expect((await api(`/api/collections/aerie_feeds/records/${h.body.id}`, { token: owner })).body.status).toBe('failing');
+    // Only a superuser may run the cycle or the purge by hand.
+    expect((await api('/api/sa/aerie/refresh', { method: 'POST', token: owner, body: {} })).status).toBeGreaterThanOrEqual(401);
+    expect((await api('/api/sa/aerie/purge', { method: 'POST', token: owner, body: {} })).status).toBeGreaterThanOrEqual(401);
+  });
+
+  it('AE-05: retention soft-deletes expired items, and tombstones go after 14 days', async () => {
+    const now = Date.now();
+    const iso = (ms: number) => new Date(ms).toISOString();
+    const mk = async (title: string, o: Record<string, unknown>) => (await api('/api/collections/aerie_items/records', { token: su, body: item({ title, ...o }) })).body.id as string;
+    const expired = await mk('expired', { published_at: iso(now - 40 * DAY), fetched_at: iso(now - 40 * DAY), expires_at: iso(now - 10 * DAY) });
+    const fresh = await mk('fresh', { published_at: iso(now - DAY), fetched_at: iso(now - DAY), expires_at: iso(now + 29 * DAY) });
+    const run = await api('/api/sa/aerie/purge', { method: 'POST', token: su, body: {} });
+    expect(run.status).toBe(200);
+    expect((await api(`/api/collections/aerie_items/records/${expired}`, { token: owner })).body.deleted).toBe(true);
+    expect((await api(`/api/collections/aerie_items/records/${fresh}`, { token: owner })).body.deleted).toBe(false);
+    // 15 days later the tombstone is purged for good and the live item is untouched (it has not expired).
+    const later = await api('/api/sa/aerie/purge', { method: 'POST', token: su, body: { nowMs: now + 15 * DAY } });
+    expect(later.status).toBe(200);
+    expect(later.body.purged).toBeGreaterThanOrEqual(1);
+    expect((await api(`/api/collections/aerie_items/records/${expired}`, { token: owner })).status).toBe(404);
+    expect((await api(`/api/collections/aerie_items/records/${fresh}`, { token: owner })).body.deleted).toBe(false);
   });
 });

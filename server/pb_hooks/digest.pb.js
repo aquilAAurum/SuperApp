@@ -39,16 +39,29 @@ routerAdd(
   "/api/sa/digest/starters",
   (e) => {
     const owner = e.auth.id;
-    if (e.app.findRecordsByFilter("digest_sources", "owner = {:o}", "", 1, 0, { o: owner }).length) return e.json(409, { code: "CONFLICT", message: "You already have sources." });
+    // The Aerie's own catalogue rows (origin aerie_starter) are not the owner's list (ADR-023).
+    if (e.app.findRecordsByFilter("digest_sources", "owner = {:o} && origin != 'aerie_starter'", "", 1, 0, { o: owner }).length) return e.json(409, { code: "CONFLICT", message: "You already have sources." });
     const lib = require(`${__hooks}/lib/digest-core.js`);
     const c = e.app.findCollectionByNameOrId("digest_sources");
     lib.STARTERS.forEach((s, i) => {
-      const r = new Record(c);
-      r.set("owner", owner);
-      r.set("name", s.name);
-      r.set("kind", s.kind);
-      r.set("input", s.input);
-      r.set("status", "pending");
+      // A starter The Aerie already fetches becomes shared (fetched once), not a second row.
+      let r;
+      try {
+        r = e.app.findFirstRecordByFilter("digest_sources", "owner = {:o} && input = {:i}", { o: owner, i: s.input });
+      } catch (_) {
+        r = null;
+      }
+      if (r) r.set("use", ["digest", "aerie"]);
+      else {
+        r = new Record(c);
+        r.set("owner", owner);
+        r.set("name", s.name);
+        r.set("kind", s.kind);
+        r.set("input", s.input);
+        r.set("status", "pending");
+        r.set("use", ["digest"]);
+      }
+      r.set("origin", "starter");
       r.set("sort", i);
       e.app.save(r);
     });
