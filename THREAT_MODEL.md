@@ -276,4 +276,13 @@ New surface: lossless Contact & Organization Merge over `contacts_*` collections
 | T-94 | Tampering / XSS | **Malicious HTML/script in scraped org metadata, RSS titles, or inline Markdown notes** | M | M | Medium | Server strips HTML tags, scripts, control & bidi chars, storing plain UTF-8 text only; `contacts_org_news` has `null` create/update/delete rules (hooks-only writes, owner-only reads, T-86 pattern); subapp renders all Markdown, wikilinks, org descriptions, and headlines via safe DOM construction / `textContent` (zero `innerHTML`, strict `srcdoc` CSP); external news links open through `launcher.open` (`https:`-only, host shown) | Unit hostile HTML/script/bidi fixtures (`P25-C5`, `P25-C7`); E2E `contacts.spec.ts` |
 | T-95 | Tampering / Data loss | **Destructive or partial Contact/Org Merge:** merging duplicates silently drops interactions, contact points, or edges, or corrupts self-edges | L | M | Medium | Pure deterministic `planMerge(model, survivorId, absorbedId)` validates both entities exist, match kind, and differ; deduplicates contact points (`channel + value_norm`) and edges (no self-loops); preserves newer `last_touch` and appends non-empty body under dated heading; soft-deletes absorbed entity (`deleted = true`, 14-day restore per ADR-005); requires explicit owner confirmation preview before applying | Unit `model.test.ts` lossless merge, dedupe & self-edge tests (`P25-C4`); E2E merge flow |
 
+### C.15b Supra Calendar Adds & Edits (SA-2026-017, Sprint P2-5b)
+
+New surface: automatic interaction logging for matched contacts in past calendar meetings (`CA-12`), multi-person selection & Contacts picker in event creation, and EatWell meal-slot projection onto Today (`CA-3`). Authored by Mara (`gemini-antigravity`, 2026-12-08).
+
+| ID | Category | Threat | Likelihood | Impact | Severity | Control (HB-ID) | Verifying test |
+| :-- | :-- | :-- | :-- | :-- | :-- | :-- | :-- |
+| T-107 | Tampering / Info disclosure | **Auto-logged meeting touchpoints flood or leak calendar event details:** recurring/large meetings spam `contacts_interactions` or copy sensitive calendar notes/attendee emails to the server | M | M | Medium | Auto-log runs only after meeting `end` time passes, skips declined/cancelled events, caps auto-logging at `<= 12` matched attendees (manual opt-in for larger invites), deduplicates deterministically by `meeting:<eventId>:<date>:<personId>`, and writes only date, `kind: 'Meeting'`, and a short sanitized title (≤ 80 chars, zero raw attendee emails or calendar body notes) to owner-only `contacts_interactions` via `/api/sa/ops` | Unit `meeting-log.test.ts` dedupe, cap & redaction assertions (`CA-12`) |
+
+
 
