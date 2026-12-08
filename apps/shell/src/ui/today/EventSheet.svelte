@@ -191,8 +191,8 @@
     };
     document.addEventListener('visibilitychange', onVisible);
     if (ref) {
-      void Promise.all([shell.calendars.attendees(item), shell.quickAddPeople()]).then(([a, people]) => {
-        rows = matchAttendees(a, people, [shell.state.get().user?.email ?? '']);
+      void Promise.all([shell.calendars.attendees(item), shell.quickAddPeople(), shell.ownerEmails()]).then(([a, people, mine]) => {
+        rows = matchAttendees(a, people, mine);
       });
     }
     return () => document.removeEventListener('visibilitychange', onVisible);
@@ -255,7 +255,6 @@
     <section class="wx" aria-labelledby="ev-wx-h" data-testid="event-weather">
       <h3 id="ev-wx-h" class="visually-hidden">Weather</h3>
       <p class="wxline"><Glyph name={wx.card.glyph} size={20} /><span>{wx.card.condition}</span></p>
-      {#if wx.card.asOf}<p class="wxmuted">Forecast as of {wx.card.asOf}</p>{/if}
       {#if wx.card.drive}
         <p class="wxdrive" class:warn={wx.card.drive.warn} data-testid="event-drive">
           {#if wx.card.drive.warn}<Glyph name="warning" size={18} />{/if}<span><strong>Drive:</strong> {wx.card.drive.text}</span>
@@ -342,7 +341,7 @@
         <li>
           <div class="who">
             <span class="name">{r.name}{r.organizer ? ' · organiser' : ''}</span>
-            <span class="muted small">{r.matchedBy === 'name' ? `In Contacts by name${r.email ? ` · ${r.email}` : ''}` : r.contact ? 'In Contacts' : r.email}{r.status ? ` · ${r.status}` : ''}</span>
+            <span class="muted small">{r.contact ? r.email || 'In Contacts' : r.email}{r.status ? ` · ${r.status}` : ''}</span>
           </div>
           {#if r.contact}
             <!-- Matched by name: the card offers to add this address (Contacts 0.7.0). -->

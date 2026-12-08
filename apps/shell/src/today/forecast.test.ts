@@ -61,12 +61,13 @@ describe('forecastFor (P23-W3..W5)', () => {
     expect(forecastFor(item({ start: `${TOMORROW}T15:20`, end: `${TOMORROW}T15:30` }), mixed, [], NOW)!.text).toBe('Clear · 60°');
   });
 
-  it('labels a forecast older than 3 hours with "as of HH:MM"', () => {
+  it('flags a forecast older than 3 hours as stale but never prints "as of" (CA-15)', () => {
     const stale = [day(TOMORROW, quarter(TOMORROW, 0, 1440), HOURS_AGO(5))];
     const f = forecastFor(item(), stale, [], new Date(NOW.getTime()))!;
     expect(f.stale).toBe(true);
-    expect(f.text).toMatch(/^Rain 70% · 52° · as of \d{2}:\d{2}$/);
-    expect(f.a11y).toMatch(/Forecast as of \d{2}:\d{2}\.$/);
+    expect(f.text).toBe('Rain 70% · 52°');
+    expect(f.text).not.toMatch(/as of/i);
+    expect(f.a11y).not.toMatch(/as of/i);
     const exactly = [day(TOMORROW, quarter(TOMORROW, 0, 1440), new Date(NOW.getTime() - 3 * 3600_000).toISOString())];
     expect(forecastFor(item(), exactly, [], NOW)!.stale).toBe(false); // "older than 3 h", not "3 h or older"
   });
@@ -98,9 +99,9 @@ describe('drive verdict (P23-W4)', () => {
     expect(forecastFor(pick, icy, [pick], NOW)!.card.drive).toBeNull();
   });
 
-  it('keeps the stale label on a warning, and maps words within 36 characters', () => {
+  it('has no stale label on a warning, and maps words within 36 characters', () => {
     const stale = [day(TOMORROW, quarter(TOMORROW, 17 * 60, 18 * 60, { drive: 'heads_up', drive_why: 'Visibility 0.8 mi' }), HOURS_AGO(6))];
-    expect(forecastFor(pick, stale, [pick, drive], NOW)!.text).toMatch(/^Poor visibility: allow extra time · as of \d{2}:\d{2}$/);
+    expect(forecastFor(pick, stale, [pick, drive], NOW)!.text).toBe('Poor visibility: allow extra time');
     for (const [v, why] of [['warning', 'Winter Storm Warning'], ['likely', 'Fog, visibility under ¼ mi'], ['likely', 'Flood Watch'], ['weird', 'x']] as const) expect(driveWords(v, why).length).toBeLessThanOrEqual(36);
     expect(driveWords('weird', 'x')).toBe('Check the drive');
     expect(driveWords('likely', 'Flood Watch')).toBe('Check the drive');

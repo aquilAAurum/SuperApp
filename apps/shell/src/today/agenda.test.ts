@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { routeOfLink, appOfLink, categoryOf, isFyi, matchesFilter, fmtDuration, glanceProgress, initialsOf, NEVER_TOUCHED_NOTE, nowNext, openSummary, parseWhen, planDay, reachPiles, shortName, weekOf, type AgendaItem } from './agenda.ts';
+import { routeOfLink, appOfLink, categoryOf, fmtClock, fmtClock24, isFyi, matchesFilter, fmtDuration, glanceProgress, initialsOf, NEVER_TOUCHED_NOTE, nowNext, openSummary, parseWhen, planDay, reachPiles, shortName, weekOf, type AgendaItem } from './agenda.ts';
 
 const at = (h: number, m = 0) => new Date(2026, 10, 28, h, m); // Sat 28 Nov 2026
 const item = (p: Partial<AgendaItem> & Pick<AgendaItem, 'start'>): AgendaItem => ({ id: p.title ?? p.start, kind: 'event', title: 'x', source_app: 'shell', status: 'open', ...p });
@@ -78,6 +78,8 @@ describe('helpers', () => {
     expect(parseWhen('2026-11-28')).toEqual({ day: '2026-11-28', min: null });
     expect(parseWhen('nope')).toBeNull();
     expect(fmtDuration(150)).toBe('2 h 30 min');
+    expect([7 * 60, 12 * 60, 14 * 60, 0, 12 * 60 + 5, 23 * 60 + 59].map(fmtClock)).toEqual(['7:00 AM', '12:00 PM', '2:00 PM', '12:00 AM', '12:05 PM', '11:59 PM']);
+    expect(fmtClock24(14 * 60 + 5)).toBe('14:05'); // ISO timestamps only
     expect(appOfLink('superapp://contacts/person/abc')).toBe('contacts');
     expect(appOfLink('https://x')).toBeNull();
     expect(glanceProgress({ id: 'g', app_id: 'eatwell', key: 'intake', date: 'd', title: 't', value: 1500, target: 2000 })).toBe(0.75);

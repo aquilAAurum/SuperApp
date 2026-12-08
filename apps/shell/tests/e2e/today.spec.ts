@@ -34,14 +34,14 @@ test.describe('Today home (SA-2026-009)', () => {
     await expect(page.getByRole('button', { name: 'Sync centre', exact: true })).toHaveCount(0);
     const now = page.getByTestId('now-card');
     await expect(now).toContainText('Free time');
-    await expect(now).toContainText('2 h 25 min until 12:30');
-    await expect(now).toContainText('Next: Lunch with Sam at 12:30');
+    await expect(now).toContainText('2 h 25 min until 12:30 PM');
+    await expect(now).toContainText('Next: Lunch with Sam at 12:30 PM');
     await expect(page.getByRole('list', { name: 'All day' })).toContainText('Birthday: Ada Lovelace (35)');
     const timeline = page.getByTestId('timeline');
     await expect(timeline).toContainText('Standup');
     await expect(timeline).toContainText('Free · 2 h 28 min');
-    await expect(timeline).toContainText('17:00–18:00 · Kid 1');
-    await expect(page.getByRole('listitem', { name: 'Now, 10:02' })).toBeVisible();
+    await expect(timeline).toContainText('5:00 PM–6:00 PM · Kid 1');
+    await expect(page.getByRole('listitem', { name: 'Now, 10:02 AM' })).toBeVisible();
     // Live dock: one metric per app.
     await expect(page.getByTestId('glance-eatwell-intake')).toHaveText('760 kcal left');
     await expect(page.getByTestId('tile-eatwell')).toContainText('1.2 L water');
@@ -102,7 +102,7 @@ test.describe('Today home (SA-2026-009)', () => {
     await sheet.getByLabel('Partner').check();
     await sheet.getByRole('button', { name: 'Add', exact: true }).click();
     await expect(page.getByTestId('timeline')).toContainText('Dentist');
-    await expect(page.getByTestId('timeline')).toContainText('15:30–16:15');
+    await expect(page.getByTestId('timeline')).toContainText('3:30 PM–4:15 PM');
     await expect.poll(() => server.ops.liveRecords('core_agenda').find((r) => r.title === 'Dentist')).toMatchObject({ kind: 'event', source_app: 'shell', category: 'partner', commitment: 'hard' });
 
     await page.getByRole('button', { name: 'Week', exact: true }).click();
@@ -305,7 +305,7 @@ test.describe('Weather on Today (P23-W2..W7)', () => {
     seedForecast(server, '2026-11-28T05:30:00');
     item(server, 1, { title: 'Standup', start: `${DAY}T09:00`, end: `${DAY}T09:30` });
     await signIn(page);
-    await expect(page.getByTestId('agenda-ux0000000000001').getByTestId('wx-line')).toHaveText('Rain 70% · 52° · as of 05:30');
+    await expect(page.getByTestId('agenda-ux0000000000001').getByTestId('wx-line')).toHaveText('Rain 70% · 52°');
   });
 
   test('no forecast, no line, no error row (P23-W3)', async ({ page, server }) => {
@@ -413,7 +413,7 @@ test.describe('Today UX (P23-U2, U4..U6)', () => {
 
   test('P23-U6: an agenda row shows its category chip and who it involves, inside the same button', async ({ page, server }) => {
     void server;
-    await expect(page.getByTestId(`agenda-${rid(31)}`)).toContainText('15:00–15:30 · Partner');
+    await expect(page.getByTestId(`agenda-${rid(31)}`)).toContainText('3:00 PM–3:30 PM · Partner');
     await expect(page.getByTestId(`agenda-${rid(31)}`).getByRole('button')).toHaveCount(1);
     await expect(page.getByTestId(`agenda-${rid(31)}`).getByTestId('people-indicator')).toBeVisible({ timeout: 10_000 });
     await expect(page.getByTestId(`agenda-${rid(31)}`).getByRole('button')).toHaveAccessibleName(/Coffee catch-up/);

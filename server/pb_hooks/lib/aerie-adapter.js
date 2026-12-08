@@ -49,12 +49,17 @@ function loadItems(app, owner) {
   return out;
 }
 
-/** Owners who use The Aerie: they have saved its settings, or already hold catalogue sources. */
+/**
+ * Owners who use The Aerie: every active user (so starters are seeded and history fetched before settings
+ * are ever saved, CA-16), plus anyone who saved its settings or holds digest sources.
+ */
 function owners(app) {
   var o = {};
+  var users = app.findRecordsByFilter("users", "id != ''", "", 2000, 0);
+  for (var u = 0; u < users.length; u++) o[users[u].id] = true;
   var rows = app.findRecordsByFilter("aerie_settings", "deleted = false", "", 2000, 0);
   for (var i = 0; i < rows.length; i++) o[rows[i].getString("owner")] = true;
-  var src = app.findRecordsByFilter("digest_sources", "origin = 'aerie_starter'", "", 2000, 0);
+  var src = app.findRecordsByFilter("digest_sources", "id != ''", "", 2000, 0);
   for (var j = 0; j < src.length; j++) o[src[j].getString("owner")] = true;
   return Object.keys(o);
 }

@@ -35,7 +35,7 @@ export type WxGlyph = 'sun' | 'cloud' | 'rain' | 'snow' | 'wind' | 'storm';
 export interface ItemForecast {
   /** Glyph for the compact line: a condition glyph, or `warning` when a drive verdict replaced it. */
   glyph: WxGlyph | 'warning';
-  /** The compact line (Today row), already including `· as of HH:MM` when stale. */
+  /** The compact line (Today row), never carries an "as of" stamp (CA-15). */
   text: string;
   /** Appended to the row's accessible name, e.g. `Weather: Rain 70%, 52 degrees.` */
   a11y: string;
@@ -201,7 +201,6 @@ export function forecastFor(item: AgendaItem, days: readonly ForecastDay[], item
   const issuedMs = Date.parse(issued);
   const stale = !Number.isNaN(issuedMs) && now.getTime() - issuedMs > STALE_AFTER_MS;
   const asOf = stale ? clockOf(issued) : null;
-  const tail = asOf ? ` · as of ${asOf}` : '';
 
   const pop = slot.pop !== null && slot.pop >= 20 && cond.showPop ? Math.round(slot.pop) : null;
   const temp = slot.temp !== null ? `${Math.round(slot.temp)}°` : '';
@@ -223,8 +222,8 @@ export function forecastFor(item: AgendaItem, days: readonly ForecastDay[], item
 
   return {
     glyph: warn ? 'warning' : cond.glyph,
-    text: `${warn ? words : outdoor}${tail}`,
-    a11y: `${warn ? `Drive warning: ${words.replace(': ', ', ')}.` : `Weather: ${spoken}.`}${asOf ? ` Forecast as of ${asOf}.` : ''}`,
+    text: warn ? words : outdoor,
+    a11y: warn ? `Drive warning: ${words.replace(': ', ', ')}.` : `Weather: ${spoken}.`,
     warn,
     ...(warn ? { verdict: { verdict: drive!.drive, why: drive!.drive_why } } : {}),
     stale,

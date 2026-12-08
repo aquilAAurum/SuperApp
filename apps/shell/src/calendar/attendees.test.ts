@@ -25,6 +25,20 @@ describe('calendar attendees ↔ contacts', () => {
     ]);
   });
 
+  it('leaves out every one of your addresses: work, personal and calendar account (CA-11)', () => {
+    const rows = matchAttendees(
+      [
+        { name: 'Me', email: 'Nick@work.example', status: 1, organizer: false },
+        { name: 'Me', email: 'nick@home.example', status: 1, organizer: false },
+        { name: 'Me', email: 'nick.cal@gmail.example', status: 1, organizer: true },
+        { name: 'Ava T', email: 'ava@northwind.example', status: 1, organizer: false },
+      ],
+      people,
+      ['nick@work.example', 'nick@home.example', 'NICK.CAL@gmail.example'],
+    );
+    expect(rows.map((r) => r.email)).toEqual(['ava@northwind.example']);
+  });
+
   it('matches by a name only one contact has, from the calendar name or the address', () => {
     const team = [...people, { id: 'person000000003', displayName: 'Chris Lee', emails: [] }, { id: 'person000000004', displayName: 'Chris  Lee', emails: [] }, { id: 'person000000005', displayName: 'José Núñez', emails: [] }];
     const rows = matchAttendees(

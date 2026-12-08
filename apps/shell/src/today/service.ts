@@ -12,7 +12,7 @@ import type { SyncEngine } from '../sync/engine.ts';
 import { writable, type Writable } from '../ui/store.ts';
 import { snapshotOf, type Snapshot } from './snapshot.ts';
 import { toForecastDays, type ForecastDay } from './forecast.ts';
-import { fmtClock, isOpen, ymd, type AgendaCategory, type AgendaItem, type AgendaKind, type Commitment, type Glance } from './agenda.ts';
+import { fmtClock24, isOpen, ymd, type AgendaCategory, type AgendaItem, type AgendaKind, type Commitment, type Glance } from './agenda.ts';
 
 export const PREF_TODAY_HEALTH = 'today.health';
 
@@ -54,7 +54,7 @@ export interface TodayDeps {
   saveSnapshot?: (json: string) => Promise<void>;
 }
 
-const iso = (day: string, min: number) => `${day}T${fmtClock(min)}`;
+const iso = (day: string, min: number) => `${day}T${fmtClock24(min)}`;
 
 export class TodayService {
   /** Synced core_agenda items plus read-only phone calendar events (ADR-013 #2), merged. */

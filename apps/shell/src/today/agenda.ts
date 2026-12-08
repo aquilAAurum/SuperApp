@@ -242,7 +242,14 @@ export function weekOf(items: readonly AgendaItem[], day: string, now: Date): We
   });
 }
 
-export const fmtClock = (min: number) => `${pad(Math.floor(min / 60) % 24)}:${pad(min % 60)}`;
+/** 24-hour `HH:MM` for ISO timestamps only (never shown to the owner). */
+export const fmtClock24 = (min: number) => `${pad(Math.floor(min / 60) % 24)}:${pad(min % 60)}`;
+
+/** Owner-facing 12-hour clock: `7:00 AM`, `12:00 PM`, `2:00 PM`, `12:00 AM` (CA-2). */
+export const fmtClock = (min: number) => {
+  const h = Math.floor(min / 60) % 24;
+  return `${h % 12 || 12}:${pad(min % 60)} ${h < 12 ? 'AM' : 'PM'}`;
+};
 
 export function fmtDuration(min: number): string {
   const h = Math.floor(min / 60);

@@ -1258,6 +1258,27 @@ export class Shell {
     }
   }
 
+  /**
+   * Every address that is the owner's own (CA-11): the sign-in email, each sending account in the local
+   * contacts_identities mirror, and each device-calendar account. Lower-cased, deduplicated.
+   */
+  async ownerEmails(): Promise<string[]> {
+    const out = new Set<string>();
+    const add = (v: unknown) => {
+      const e = typeof v === 'string' ? v.trim().toLowerCase() : '';
+      if (e.includes('@')) out.add(e);
+    };
+    add(this.state.get().user?.email);
+    try {
+      const { items } = await this.sync.data.list('contacts_identities', {});
+      for (const r of items) if (!r.deleted) add((r as unknown as { address?: unknown }).address);
+    } catch {
+      /* no mirror yet: the other sources still apply */
+    }
+    for (const c of this.calendars.calendars.get()) add(c.account);
+    return [...out];
+  }
+
   /** Today's contact sheet: the core_people twin (local mirror first, then the server). */
   async person(id: string): Promise<CorePerson | null> {
     const local = await this.sync.data.get('core_people', id).catch(() => null);
