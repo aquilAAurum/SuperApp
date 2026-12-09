@@ -148,9 +148,13 @@ test.describe('Home Director subapp', () => {
     await expect(kit).toBeVisible();
     for (const tier of ['Protect the House', 'Keep It Running', 'Nice to Have']) await expect(kit.getByRole('heading', { name: tier })).toBeVisible();
     expect(server.ops.liveRecords('tasks_pm_rules')).toHaveLength(0);
-    await kit.getByRole('button', { name: /^Add selected \(\d+\)$/ }).click();
+    const addBtn = kit.getByRole('button', { name: /^Add selected \((\d+)\)$/ });
+    const wanted = Number(/(\d+)/.exec((await addBtn.textContent()) ?? '')![1]);
+    await addBtn.click();
     await expect(toast(page)).toContainText(/Added \d+ maintenance tasks?\./);
-    await expect.poll(() => server.ops.liveRecords('tasks_pm_rules').length, { timeout: 15_000 }).toBeGreaterThan(0);
+    // Wait for ALL selected rules and PM items to flush (not just the first batch).
+    await expect.poll(() => server.ops.liveRecords('tasks_pm_rules').length, { timeout: 15_000 }).toBe(wanted);
+    await expect.poll(() => items(server).filter((t) => t.kind === 'pm').length, { timeout: 15_000 }).toBe(wanted);
     const pm = items(server).filter((t) => t.kind === 'pm');
     expect(pm.length).toBe(server.ops.liveRecords('tasks_pm_rules').length);
     expect(pm.some((t) => t.criticality === 'protect')).toBe(true);
