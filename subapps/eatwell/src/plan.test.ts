@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import type { BusEvent } from '@superapp/sdk';
+import { coreRecipeFoods, HANDLED_MAX, ingestGroceries, ingestMenu, legacyExportPayloads, RECIPE_BOOK_LABEL, rememberHandled, TOPIC_GROCERIES_SEND, TOPIC_MENU_SEND, transferKey } from './bridge.ts';
 import { aisleFor, cleanSearchName, copyWeek, formatIngredient, GROCERY_STORES, storeSearchUrl,groceriesForWeek, groupByAisle, mergeIntoList, parseIngredient, plannedKcal, weekDays, weekStart, type PlanItem, type Recipe } from './plan.ts';
 
 describe('weeks', () => {
@@ -139,5 +141,61 @@ describe('grocery store search links (T-91)', () => {
       expect(decodeURIComponent(term)).toBe('honeycrisp apples');
       for (const leak of ['2 ', ' lb', 'Produce', 'stir', 'kcal']) expect(decodeURIComponent(term)).not.toContain(leak);
     }
+  });
+});
+
+describe('Recipe Book bridge (RB-7, RB-8, T-101)', () => {
+  const ev = (topic: string, transferId: string, payload: Record<string, unknown>, sourceApp = 'recipes'): BusEvent => ({ id: `e-${transferId}`, topic, transferId, sourceApp, payload, createdAt: '2026-12-09T00:00:00Z' });
+
+  it('lists saved core recipes as Recipe Book foods and skips deleted or odd rows', () => {
+    const foods = coreRecipeFoods([
+      { recipe_id: 'r2', title: 'Zucchini soup', nutrition: { kcal: 180.4, carb_g: 20 }, ingredients: [{ name: 'zucchini' }] },
+      { recipe_id: 'r1', title: 'Apple pie', favorite: true },
+      { recipe_id: 'r3', title: 'Gone', deleted: true },
+      { recipe_id: 'r4' },
+      null,
+      'x',
+    ]);
+    expect(foods.map((f) => f.name)).toEqual(['Apple pie', 'Zucchini soup']);
+    expect(foods[1]).toMatchObject({ ref: 'c:r2', brand: RECIPE_BOOK_LABEL, source: 'recipe', kcal: 180, carbs_g: 20, ingredients: ['zucchini'] });
+    expect(foods[0]!.favorite).toBe(true);
+  });
+
+  it('ingests a menu once per transferId, validating the payload', () => {
+    const e = ev(TOPIC_MENU_SEND, 't1', { targetDate: '2026-12-10', meal: 'lunch', items: [{ recipeId: 'r1', name: 'Soup', servings: 2, nutrition: { kcal: 100 } }, { recipeId: '', name: 'bad', servings: 1 }, { recipeId: 'r2', name: 'Neg', servings: -1 }] });
+    const first = ingestMenu(e, [], [])!;
+    expect(first.count).toBe(1);
+    expect(first.rows[0]).toMatchObject({ date: '2026-12-10', meal: 'lunch', name: 'Soup', servings: 2, food_ref: 'c:r1', kcal: 100, transfer_id: 'recipes.menu.send|t1' });
+    expect(ingestMenu(e, [first.key], [])).toBeNull();
+    expect(ingestMenu(e, [], [{ ...first.rows[0]!, id: 'p1' } as PlanItem & { transfer_id: string }])).toBeNull();
+    expect(ingestMenu({ ...e, sourceApp: 'other' }, [], [])).toBeNull();
+    expect(ingestMenu(ev(TOPIC_MENU_SEND, 't2', { targetDate: '2026-02-31', items: [] }), [], [])!.count).toBe(0);
+  });
+
+  it('ingests groceries once per transferId and merges repeats', () => {
+    const e = ev(TOPIC_GROCERIES_SEND, 'g1', { sourceLabel: 'Sunday', items: [{ name: 'Milk', qty: 1, unit: 'l' }, { name: 'milk', qty: 2, unit: 'l' }, { name: '', qty: 1 }] });
+    const res = ingestGroceries(e, [], [])!;
+    expect(res.rows).toHaveLength(1);
+    expect(res.rows[0]).toMatchObject({ qty: 3, source: 'recipes:Sunday', transfer_id: 'recipes.groceries.send|g1' });
+    expect(ingestGroceries(e, rememberHandled([], res.key), [])).toBeNull();
+    // the same id on the other topic is a different event
+    expect(transferKey(TOPIC_MENU_SEND, 'g1')).not.toBe(transferKey(TOPIC_GROCERIES_SEND, 'g1'));
+  });
+
+  it('remembers at most HANDLED_MAX ids without repeats', () => {
+    let hs: string[] = [];
+    for (let i = 0; i < HANDLED_MAX + 5; i++) hs = rememberHandled(hs, `k${i}`);
+    hs = rememberHandled(hs, `k${HANDLED_MAX + 4}`);
+    expect(hs).toHaveLength(HANDLED_MAX);
+    expect(hs.at(-1)).toBe(`k${HANDLED_MAX + 4}`);
+    expect(hs).not.toContain('k0');
+  });
+
+  it('exports legacy recipes in deterministic payloads', () => {
+    const r = { id: 'a1', name: 'Chili', ingredients: [{ name: 'beans', qty: 2 }], kcal: 300 } as Recipe;
+    const out = legacyExportPayloads([r, { ...r, id: 'a2', deleted: true } as Recipe]);
+    expect(out).toHaveLength(1);
+    expect(out[0]!.transferId).toBe('legacy-00-a1');
+    expect(legacyExportPayloads([r])).toEqual(out);
   });
 });

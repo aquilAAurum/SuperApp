@@ -20,7 +20,7 @@ var SYNCED_MARKER_FIELDS = ["version", "deleted", "owner", "origin_device"];
  * the phone mirrors them read-only, which would otherwise make them look writable through ops (T-80,
  * T-86: a forged op must not write fake items or source health). applyOp refuses them for every user.
  */
-var SERVER_DERIVED = ["aerie_items", "aerie_feeds", "weather_snapshots", "weather_alerts", "weather_briefs", "core_forecast", "contacts_org_news"];
+var SERVER_DERIVED = ["aerie_items", "aerie_feeds", "weather_snapshots", "weather_alerts", "weather_briefs", "core_forecast", "contacts_org_news", "core_recipes"];
 
 function isObject(v) {
   return typeof v === "object" && v !== null && !Array.isArray(v);

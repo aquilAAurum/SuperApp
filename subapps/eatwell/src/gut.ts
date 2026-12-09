@@ -8,31 +8,11 @@
 import type { Entry, Meal } from './model.ts';
 import { parseYmd } from './model.ts';
 import type { Recipe } from './plan.ts';
-import { detectTriggers, FODMAP_IDS, impliedIngredients, TRIGGER_BY_ID, type Scannable } from './triggers.ts';
+import { detectTriggers, estimateGutFlags, TRIGGER_BY_ID, type GutFlags, type Level, type Scannable } from '@superapp/nutrition';
 
-export type Level = 'low' | 'medium' | 'high';
-export interface GutFlags {
-  gasRisk: Level;
-  fodmap: 'low' | 'caution' | 'high';
-  flareSafe: boolean;
-}
-
-const CRUCIFEROUS = /(?<![a-z])(broccoli|cabbage|cauliflower|brussels|kale|bok choy|carbonated|soda|sparkling)/;
-const FODMAP_CAUTION = /(?<![a-z])(avocado|sweet potato|broccoli|almond|cottage cheese|blueberr|cranberr|raisin|dried|oat)/;
-
-export function estimateGutFlags(food: Scannable): GutFlags {
-  const hits = new Set(detectTriggers(food).map((h) => h.id));
-  const text = [food.name, ...(food.ingredients?.length ? food.ingredients : impliedIngredients(food.name))].join(' ').toLowerCase();
-  const fodmapHits = FODMAP_IDS.filter((id) => hits.has(id));
-  const gasRisk: Level =
-    hits.has('gos') || hits.has('onion') || hits.has('garlic') || hits.has('sugar_alcohols') || CRUCIFEROUS.test(text)
-      ? 'high'
-      : hits.has('lactose') || hits.has('fructans') || hits.has('fructose') || hits.has('polyols')
-        ? 'medium'
-        : 'low';
-  const fodmap = fodmapHits.length ? 'high' : FODMAP_CAUTION.test(text) ? 'caution' : 'low';
-  return { gasRisk, fodmap, flareSafe: !hits.has('roughage') && !hits.has('spicy') && gasRisk !== 'high' };
-}
+// estimateGutFlags moved to @superapp/nutrition (ADR-024 #15); re-exported so EatWell's imports are unchanged.
+export { estimateGutFlags };
+export type { GutFlags, Level };
 
 // ------------------------------------------------------------------ check-ins
 
