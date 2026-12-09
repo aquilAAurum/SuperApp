@@ -146,6 +146,45 @@ describe('alerts (§6.1, §6.4)', () => {
   });
 });
 
+describe('core_forecast alert projection (T-112)', () => {
+  const raw = {
+    cap_id: 'urn:a1',
+    event: 'High Wind Warning',
+    kind: 'warning',
+    severity: 'Severe',
+    urgency: 'Immediate',
+    certainty: 'Likely',
+    headline: '<b>High Wind Warning</b> until 7 AM',
+    description: '<script>alert(1)</script> Gusts to 60 mph.',
+    instruction: 'Secure outdoor objects <img src=x onerror=1>',
+    onset: '2026-12-02T05:00:00Z',
+    ends: '2026-12-03T12:00:00Z',
+    refs: ['urn:a0'],
+  };
+
+  it('keeps only cap_id, event, kind, severity, onset, ends and active', () => {
+    const [p] = w.projectCoreAlerts([raw]) as Row[];
+    expect(p).toEqual({ cap_id: 'urn:a1', event: 'High Wind Warning', kind: 'warning', severity: 'Severe', onset: '2026-12-02T05:00:00Z', ends: '2026-12-03T12:00:00Z', active: true });
+    for (const k of ['description', 'instruction', 'headline', 'urgency', 'certainty', 'refs']) expect(p).not.toHaveProperty(k);
+  });
+
+  it('honors an explicit active flag, caps strings and the list, and strips markup and control characters', () => {
+    const hostile = { ...raw, cap_id: 'x'.repeat(500), event: '<img src=x>Wind\u0000‮' + 'y'.repeat(300), active: false };
+    const [p] = w.projectCoreAlerts([hostile]) as Row[];
+    expect(p!.active).toBe(false);
+    expect(String(p!.cap_id)).toHaveLength(200);
+    expect(String(p!.event).length).toBeLessThanOrEqual(120);
+    expect(String(p!.event)).not.toMatch(/[<>\u0000]/);
+    const many = Array.from({ length: 50 }, (_, i) => ({ ...raw, cap_id: `urn:${i}` }));
+    expect((w.projectCoreAlerts(many) as Row[]).length).toBe(20);
+  });
+
+  it('drops aurora and id-less entries and tolerates non-arrays', () => {
+    expect(w.projectCoreAlerts([{ ...raw, cap_id: 'aurora:2026-12-02' }, { ...raw, cap_id: '' }])).toEqual([]);
+    expect(w.projectCoreAlerts(null)).toEqual([]);
+  });
+});
+
 describe('15-min slots and verdicts (§3.5, §7.3)', () => {
   it('fills today and tomorrow in 15-min steps with interpolated temperature', () => {
     const hr = w.buildHourly(GRID, HOURLY, NOW, 168);

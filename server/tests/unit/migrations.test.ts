@@ -124,6 +124,34 @@ describe('1766900000_home_director.js', () => {
   });
 });
 
+// SA-2026-018 (P3-2 S1, HD-7 / HD-9, T-112): additive daily + alerts on core_forecast and widened status enums.
+describe('1767000000_home_director_p32.js', () => {
+  const src = readFileSync(join(dir, '1767000000_home_director_p32.js'), 'utf8');
+  const split = src.indexOf('  (app) => {', src.indexOf('app.save(state);'));
+  const up = src.slice(0, split);
+  const down = src.slice(split);
+  it('adds optional daily and alerts JSON fields to core_forecast', () => {
+    expect(up).toContain('findCollectionByNameOrId("core_forecast")');
+    expect(up).toContain('new JSONField({ name: "daily", maxSize: 16384 })');
+    expect(up).toContain('new JSONField({ name: "alerts", maxSize: 16384 })');
+    expect(up).not.toContain('required: true');
+  });
+  it('widens tasks_items.status with pending_check and tasks_weather_state.status with enabled', () => {
+    expect(up).toContain('["open", "scheduled", "pending_check", "done", "skipped"]');
+    expect(up).toContain('["suppressed", "dismissed", "enabled"]');
+  });
+  it('is additive: creates and deletes nothing', () => {
+    expect(src).not.toContain('new Collection');
+    expect(src).not.toContain('app.delete');
+  });
+  it('reverses every change on down', () => {
+    expect(down).toContain('removeByName("daily")');
+    expect(down).toContain('removeByName("alerts")');
+    expect(down).toContain('["open", "scheduled", "done", "skipped"]');
+    expect(down).toContain('["suppressed", "dismissed"]');
+  });
+});
+
 // SA-2026-007 §15 (P2-5c, C21-2 / C21-4): additive prior_orgs and interests on contacts_people.
 describe('1766650000_contacts_v2_1.js', () => {
   const src = readFileSync(join(dir, '1766650000_contacts_v2_1.js'), 'utf8');
