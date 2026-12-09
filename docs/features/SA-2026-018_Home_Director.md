@@ -38,11 +38,11 @@ Supra Home Director unifies personal tasks, family/kids' chores, residential pre
 
 ## 3. Residential CMMS: Home Assets, Preventive Maintenance & Issue Tracking (`HD-4..HD-6`)
 
-1. **Home Equipment & Asset Registry (`home_assets`, `HD-4`):**
+1. **Home Equipment & Asset Registry (`tasks_assets`, `HD-4`):**
    - Categories: `HVAC`, `Plumbing & Water`, `Appliances`, `Electrical & Power`, `Exterior & Roof`, `Lawn & Yard`, `Vehicles`, `Safety`.
    - Fields: `name`, `category`, `location`, `make`, `model_number`, `serial_number`, `installed_on`, `warranty_until`, `expected_life_years`, `consumables` (e.g. `20x25x1 MERV-11 filter`, `GE XWFE`), `preferred_contractor_id` (Contacts entity id), `status` (`running` | `issue_open` | `out_of_service`), optional `manual_file_ids` (`files.upload` for owner's manual or nameplate photo), `notes`.
    - Consumables include a privacy-safe encoded retail search link via `launcher.open` (zero home address, serial number, or owner info in URLs, `T-111`).
-2. **Preventive Maintenance Starter Kit (`home_pm_rules`, `HD-5`):**
+2. **Preventive Maintenance Starter Kit (`tasks_pm_rules`, `HD-5`):**
    - Opt-in New England / Milford starter templates (HVAC filter `every! 90d`, seasonal HVAC tune-ups, dryer vent `every! 6m`, water heater flush `every! 12m`, fridge filter/coils `every! 6m`, sump pump `every! 6m`, smoke/CO DST check, gutters, exterior spigots/irrigation winterization, chimney sweep, lawn care, generator/snowblower).
    - Three calm criticality tiers: **Protect the House**, **Keep It Running**, **Nice to Have**.
 3. **Breakdown & Issue Tracking (`PM → Issue`, `HD-6`):**
@@ -51,7 +51,7 @@ Supra Home Director unifies personal tasks, family/kids' chores, residential pre
      - `usable`: flexible soft-window follow-up task (`This Week`).
      - `check_before_next_use`: follow-up task **and** pins a pre-use heads-up badge (`⚠ Open issue: <note>`) onto the next recurrence of the parent task/PM so damaged equipment isn't run blindly.
      - `out_of_service`: sets Asset status to `out_of_service`, promotes to **Protect the House**, and offers 1-tap **Outsource → Call Preferred Contractor**.
-   - Resolving a PM or issue appends a lightweight dated entry to **`home_service_logs`** (date, DIY vs contractor, short note, and `specific` vs `repetitive` tag — zero root-cause forms or receipt/cost accounting).
+   - Resolving a PM or issue appends a lightweight dated entry to **`tasks_service_logs`** (date, DIY vs contractor, short note, and `specific` vs `repetitive` tag — zero root-cause forms or receipt/cost accounting).
 
 ---
 
@@ -62,7 +62,7 @@ Supra Home Director unifies personal tasks, family/kids' chores, residential pre
 - **2-Step Outsource Work Order (`HD-8`):**
   1. Marking any task, PM, or issue as **Outsource** linked to a Contacts contractor spawns **Step 1**: `"Call <Contractor> — Schedule <Task>"` with a **Phone-Ready Brief** (1-tap Call/Text/Email beside the Asset's Make, Model #, Serial #, Open Issue Note, and Last Service Date).
   2. Tapping **`Mark Scheduled`** completes Step 1, creates a Calendar event in `core_agenda` (linked to the contractor Contact so `CA-14c` / `CA-12` track it), and sets the work order to `Scheduled · <Day Time>`.
-  3. After the visit time passes, a 1-tap close-out marks it done (optional short note), appends to `home_service_logs`, closes linked issues, and resets the Asset's PM clock.
+  3. After the visit time passes, a 1-tap close-out marks it done (optional short note), appends to `tasks_service_logs`, closes linked issues, and resets the Asset's PM clock.
 
 ---
 
@@ -78,9 +78,9 @@ Reads local mirrored `core_forecast` and `weather_alerts` with zero external cal
 
 ## 6. Data Model (`server/pb_migrations/1766900000_home_director.js`)
 
-Owner-only collections synced via `/api/sa/ops` (`version`, `deleted`, `owner`, `origin_device`):
-- `home_assets` — equipment registry, specs, consumables, warranty, preferred contractor, operational status.
-- `home_pm_rules` — recurring PM templates (`after_completion` or `fixed`/seasonal, criticality tier, default owner/outsource, `needs_dry`).
-- `home_tasks` — soft-deadline tasks, chores, PM instances, issue follow-ups (`kind: 'task' | 'chore' | 'pm' | 'issue' | 'outsource_call'`), `issue_pattern` (`'specific' | 'repetitive'`), impact level, contractor link, scheduled calendar link.
-- `home_service_logs` — lightweight dated history (`asset`, `occurred_on`, `summary`, `actor: 'diy' | 'contractor'`, `issue_pattern?: 'specific' | 'repetitive'`). No receipt/cost fields.
-- `home_weather_state` — seasonal suppression & `cap_id` dismissal ledger (so `"Already winterized"` or dismissed storm tips never nag twice).
+Owner-only collections synced via `/api/sa/ops` (`version`, `deleted`, `owner`, `origin_device`), prefixed `tasks_` to match the `subapps/tasks` manifest id (`validateManifest`):
+- `tasks_assets` — equipment registry, specs, consumables, warranty, preferred contractor, operational status.
+- `tasks_pm_rules` — recurring PM templates (`after_completion` or `fixed`/seasonal, criticality tier, default owner/outsource, `needs_dry`).
+- `tasks_items` — soft-deadline tasks, chores, PM instances, issue follow-ups (`kind: 'task' | 'chore' | 'pm' | 'issue' | 'outsource_call'`), `issue_pattern` (`'specific' | 'repetitive'`), impact level, contractor link, scheduled calendar link.
+- `tasks_service_logs` — lightweight dated history (`asset`, `occurred_on`, `summary`, `actor: 'diy' | 'contractor'`, `issue_pattern?: 'specific' | 'repetitive'`). No receipt/cost fields.
+- `tasks_weather_state` — seasonal suppression & `cap_id` dismissal ledger (so `"Already winterized"` or dismissed storm tips never nag twice).
