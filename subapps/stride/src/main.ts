@@ -48,8 +48,10 @@ function render(focusKey?: string): void {
 
 // Glance + soft agenda: published after state changes, de-duplicated by content and serialised.
 let lastSig = '';
+let deferWrites = false;
 let publishing: Promise<void> = Promise.resolve();
 function queuePublish(): void {
+  if (deferWrites) return;
   const hz = horizonNow();
   const input = { today: S.today, eventName: hz.eventName, weekN: hz.weekN, totalWeeks: hz.totalWeeks, plannedToday: todaySessions().filter((s) => s.status === 'planned' || s.status === undefined).length, openProposals: openProposals().length };
   const sessions = todaySessions();
@@ -164,9 +166,16 @@ async function main(): Promise<void> {
   sa.app.onBack(onBack);
   sa.app.onNavigate((e) => openRoute(e.route));
   sa.data.onSyncFailed(() => toast('A change needs attention. Open the Sync centre.'));
+  const start = await sa.app.getContext().catch(() => null);
+  // T-66: an inbound link or cross-app open writes nothing until the user acts.
+  deferWrites = start !== null && start.openedBy !== undefined && start.openedBy !== 'shell';
+  if (deferWrites) {
+    const undefer = (): void => { deferWrites = false; };
+    document.addEventListener('pointerdown', undefer, { capture: true, once: true });
+    document.addEventListener('keydown', undefer, { capture: true, once: true });
+  }
   await loadAll();
   subscribeLive();
-  const start = await sa.app.getContext().catch(() => null);
   if (start && start.route !== '/') openRoute(start.route);
   else render();
   await sa.app.ready();

@@ -302,22 +302,23 @@ function loadPlan(): void {
   const seeded = new Set(arr(phases.seeded_weeks).filter((w): w is string => typeof w === 'string'));
   const keepFrom = addDays(weekStartOf(S.today), -28);
   let plan = arr(phases.plan).filter(isSession).filter((s) => s.date >= keepFrom);
-  let changed = false;
   for (const w of [weekStartOf(S.today), addDays(weekStartOf(S.today), 7)]) {
     if (seeded.has(w)) continue;
     plan = [...plan, ...defaultWeekPlan(w)];
     seeded.add(w);
-    changed = true;
   }
   S.plan = plan;
-  if (changed) void savePlan([...seeded]);
+  // Seeded weeks stay in memory; they are persisted with the first user-driven savePlan (T-66: loading never writes).
+  memSeeded = [...seeded];
 }
+
+let memSeeded: string[] = [];
 
 export async function savePlan(seeded?: string[]): Promise<void> {
   try {
     await queueGoal(async () => {
       const phases = obj(goal().phases);
-      const seededWeeks = seeded ?? arr(phases.seeded_weeks);
+      const seededWeeks = seeded ?? [...new Set([...arr(phases.seeded_weeks), ...memSeeded])];
       await writeGoal({ phases: { ...phases, plan: S.plan, seeded_weeks: seededWeeks } });
     });
   } catch {
