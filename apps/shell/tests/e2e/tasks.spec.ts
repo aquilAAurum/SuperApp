@@ -376,7 +376,7 @@ test.describe('Home Director subapp', () => {
     await expect.poll(() => wxState(server).find((r) => r.key === 'chores:parent_check')?.status, { timeout: 15_000 }).toBe('enabled');
 
     await f.getByRole('checkbox', { name: 'Make the bed' }).click();
-    await expect(f.getByText('Waiting for parent check', { exact: true })).toBeVisible();
+    await expect(f.locator('.chip', { hasText: 'Waiting for parent check' })).toBeVisible();
     await expect.poll(() => byTitle(server, 'Make the bed')[0]?.status, { timeout: 15_000 }).toBe('pending_check');
     await expect(f.locator('.streak')).toHaveCount(0);
 
@@ -415,8 +415,9 @@ test.describe('Home Director subapp', () => {
       await tab(page, 'Chores').click();
       await axe(page);
       await f.getByRole('switch', { name: 'Parent checks off' }).click();
+      await expect(f.getByRole('switch', { name: 'Parent checks off' })).toHaveAttribute('aria-checked', 'true');
       await f.getByRole('checkbox', { name: 'Make the bed' }).click();
-      await expect(f.getByText('Waiting for parent check', { exact: true })).toBeVisible();
+      await expect(f.locator('.chip', { hasText: 'Waiting for parent check' })).toBeVisible();
       await axe(page);
       await tab(page, 'Home Assets').click();
       await expect(f.getByRole('heading', { level: 1, name: 'Home Assets' })).toBeVisible();

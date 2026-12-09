@@ -174,7 +174,8 @@ describe('core_forecast alert projection (T-112)', () => {
     expect(p!.active).toBe(false);
     expect(String(p!.cap_id)).toHaveLength(200);
     expect(String(p!.event).length).toBeLessThanOrEqual(120);
-    expect(String(p!.event)).not.toMatch(/[<>\u0000]/);
+    expect(String(p!.event)).not.toMatch(/[<>]/);
+    expect([...String(p!.event)].every((ch) => ch.charCodeAt(0) >= 0x20)).toBe(true);
     const many = Array.from({ length: 50 }, (_, i) => ({ ...raw, cap_id: `urn:${i}` }));
     expect((w.projectCoreAlerts(many) as Row[]).length).toBe(20);
   });
