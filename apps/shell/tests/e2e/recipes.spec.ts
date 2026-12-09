@@ -1,6 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import type { Page } from '@playwright/test';
-import { expect, signIn, test } from './fixtures.ts';
+import { expect, signIn, test, type MockServer } from './fixtures.ts';
 
 // Recipe Book 0.1.0 + EatWell 0.9.0 bridge (SA-2026-016, P2-6 S4c) inside the real shell, against the mocked
 // server. RB-3/RB-4 import + Cook View, RB-5/RB-6 gatherings, RB-7/RB-8/T-101 the durable bus, P26-G3 the
@@ -20,10 +20,8 @@ const axeFor = async (page: Page, appId?: 'recipes' | 'eatwell') => {
   expect(r.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`)).toEqual([]);
 };
 
-type Server = { ops: { records: Map<string, never>; liveRecords: (c: string) => Record<string, unknown>[] } };
-
 /** Seed saved recipes straight into the mocked server (what Test 1 does through the UI). */
-function seedRecipe(server: Server, id: string, title: string, ingredients: { qty?: number; unit?: string; name: string }[], collection = 'recipes_recipes'): void {
+function seedRecipe(server: MockServer, id: string, title: string, ingredients: { qty?: number; unit?: string; name: string }[], collection = 'recipes_recipes'): void {
   server.ops.records.set(`${collection}/${id}`, {
     id,
     owner: OWNER,
