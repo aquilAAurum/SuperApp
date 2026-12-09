@@ -3,7 +3,7 @@
 // Foods (own foods and favorites) and Goals. No ads, no coaching, no streak nagging.
 // Data: eatwell_* through @superapp/sdk (works offline from the shell's mirror). Activity: Health
 // Connect through the shell's device.health.* bridge (ADR-010). DOM via createElement/textContent only.
-import { connect, BridgeError, type FoodProduct } from '@superapp/sdk';
+import { connect, BridgeError, type BusEvent, type FoodProduct } from '@superapp/sdk';
 import { bars, line, ring } from './charts.ts';
 import { watchAll } from './data.ts';
 import { BUILTIN_BY_REF } from './foods.ts';
@@ -11,6 +11,18 @@ import { FOODDB_ATTRIBUTION } from './fooddb.ts';
 import { Health, type DayActivity } from './health.ts';
 import { BRISTOL, estimateGutFlags, findSuspects, SYMPTOM_KINDS, SYMPTOM_LABEL, type Symptom, type SymptomKind } from './gut.ts';
 import { avoidHits, TRIGGERS, type TriggerCategory } from './triggers.ts';
+import {
+  coreRecipeFoods,
+  HANDLED_MAX,
+  ingestGroceries,
+  ingestMenu,
+  legacyExportPayloads,
+  legacyRecipes,
+  rememberHandled,
+  TOPIC_EXPORT,
+  TOPIC_GROCERIES_SEND,
+  TOPIC_MENU_SEND,
+} from './bridge.ts';
 import { ImportError, planImport, summary as importSummary, type ImportPlan } from './importer.ts';
 import { nextReminder, REMINDER_ID, REMINDER_MEALS, reminderTime } from './reminders.ts';
 import {
@@ -158,6 +170,9 @@ let trendStepsKey = '';
 let loaded = false;
 /** The owner is typing in the Goals form; data changes must not rebuild it under them. */
 let goalsDirty = false;
+/** Saved Recipe Book recipes (core_recipes, read-only mirror), shown in the pickers as "Recipe Book" (RB-8). */
+let coreFoods: Loggable[] = [];
+const foodCatalog = (): Loggable[] => [...coreFoods, ...catalog(raw)];
 
 const settings = () => settingsOf(raw);
 const units = () => settings().units;
@@ -490,17 +505,17 @@ function addSheet(s: Extract<Sheet, { kind: 'add' }>): HTMLElement {
     let items: Loggable[];
     let empty: string;
     if (s.query.trim()) {
-      const found = searchFoods(catalog(raw), s.query);
+      const found = searchFoods(foodCatalog(), s.query);
       items = settings().gentle_mode ? [...found.filter((f) => isGentle(f)), ...found.filter((f) => !isGentle(f))] : found;
       empty = `Nothing matches "${s.query.trim()}". Try a simpler word (e.g. "yogurt"), create it as your own food, or quick add calories.`;
     } else if (s.list === 'recent') {
       items = recentFoods(raw);
       empty = 'Foods you log show up here.';
     } else if (s.list === 'favorites') {
-      items = favorites(raw);
+      items = [...favorites(raw), ...coreFoods.filter((f) => f.favorite)];
       empty = 'Tap ☆ on a food to keep it here.';
     } else {
-      items = catalog(raw).filter((f) => f.source === 'own' || f.source === 'recipe');
+      items = foodCatalog().filter((f) => f.source === 'own' || f.source === 'recipe');
       empty = 'Foods and recipes you create show up here.';
     }
     results.replaceChildren(...(items.length ? items.map((f) => foodRow(f, () => openServing(f, s.meal, s.plan))) : [h('li', { class: 'empty muted', 'data-testid': 'food-empty' }, empty)]));
@@ -1587,6 +1602,73 @@ async function addWeekToGroceries(start: string): Promise<void> {
   toast(add.length || bump.length ? `Groceries: ${add.length} added${bump.length ? `, ${bump.length} updated` : ''}.` : 'Everything is already on the list.');
 }
 
+// ------------------------------------------------------------------ Recipe Book bridge (RB-7, RB-8, RB-9, T-101)
+
+const HANDLED_KEY = 'eatwell.bridge.handled';
+let handled: string[] = [];
+try {
+  const stored: unknown = JSON.parse(localStorage.getItem(HANDLED_KEY) ?? '[]');
+  if (Array.isArray(stored)) handled = stored.filter((x): x is string => typeof x === 'string').slice(-HANDLED_MAX);
+} catch {
+  handled = [];
+}
+const remember = (key: string): void => {
+  handled = rememberHandled(handled, key);
+  try {
+    localStorage.setItem(HANDLED_KEY, JSON.stringify(handled));
+  } catch {
+    /* private mode: the transfer_id on the written rows still dedupes */
+  }
+};
+/** Events are handled one at a time, so a live push and a poll can never write the same transfer twice. */
+let inbox: Promise<void> = Promise.resolve();
+
+async function handleBusEvent(ev: BusEvent): Promise<void> {
+  const ours = ev.topic === TOPIC_MENU_SEND || ev.topic === TOPIC_GROCERIES_SEND;
+  if (!ours) return;
+  const res = ev.topic === TOPIC_MENU_SEND ? ingestMenu(ev, handled, raw.plan) : ingestGroceries(ev, handled, raw.groceries);
+  if (res) {
+    const collection = ev.topic === TOPIC_MENU_SEND ? COLLECTIONS.plan : COLLECTIONS.groceries;
+    for (const row of res.rows) await save(collection, row as unknown as Record<string, unknown>);
+    for (const b of res.bump) await save(COLLECTIONS.groceries, { qty: b.qty }, b.item);
+    remember(res.key);
+    if (res.count) toast(`Added ${res.count} ${res.count === 1 ? 'item' : 'items'} from Recipe Book`);
+  }
+  // Handled now, or already handled earlier (a replay): either way the server can stop sending it.
+  await sa.bus.ack(ev.id).catch(() => undefined);
+}
+
+function receive(ev: BusEvent): void {
+  inbox = inbox.then(() => handleBusEvent(ev)).catch((err) => toast(errorText(err), 'error'));
+}
+
+async function startBridge(): Promise<void> {
+  // core_recipes is a read-only projection; missing scope, an older server or an empty book just means no extra foods.
+  const loadCore = (rows: unknown[]) => {
+    coreFoods = coreRecipeFoods(rows);
+    if (loaded && (!sheet() || sheet()?.kind === 'add')) render();
+  };
+  try {
+    await sa.data.subscribe('core_recipes', (rows) => loadCore(rows), {});
+  } catch {
+    coreFoods = [];
+  }
+  try {
+    for (const t of [TOPIC_MENU_SEND, TOPIC_GROCERIES_SEND]) await sa.bus.on(t, receive);
+    // A closed receiver catches up on open.
+    for (const t of [TOPIC_MENU_SEND, TOPIC_GROCERIES_SEND]) for (const ev of (await sa.bus.poll(t)).events) receive(ev);
+  } catch {
+    /* older shell (API < 1.8) or scope denied: the bridge is simply off */
+  }
+}
+
+/** RB-9: one tap sends the legacy recipes to Recipe Book (idempotent there) and opens it. Nothing is deleted here. */
+async function moveLegacyRecipes(): Promise<void> {
+  const payloads = legacyExportPayloads(raw.recipes);
+  for (const p of payloads) await sa.bus.emit(TOPIC_EXPORT, p.payload, { transferId: p.transferId, targetApp: 'recipes' });
+  await sa.nav.open('superapp://recipes/');
+}
+
 // ------------------------------------------------------------------ Recipes
 
 const blankRecipe = (name = ''): RecipeDraft => ({ name, yield_servings: '4', ingredients: '', kcal: '', protein_g: '', carbs_g: '', fat_g: '', notes: '' });
@@ -1610,6 +1692,14 @@ function recipesView(): HTMLElement {
     'div',
     { class: 'view' },
     h('div', { class: 'daybar' }, btn('←', () => switchTab('plan'), 'icon', { 'aria-label': 'Back to Plan' }), h('h1', null, 'Recipes'), btn('New', () => openSheet({ kind: 'recipe', draft: blankRecipe(), error: '' }), 'add', { 'data-testid': 'recipe-new' })),
+    legacyRecipes(raw.recipes).length
+      ? h(
+          'section',
+          { class: 'card' },
+          h('p', { class: 'muted small' }, 'Your saved recipes can live in Recipe Book. They stay here too until you delete them.'),
+          btn('Move legacy recipes to Recipe Book', () => run(moveLegacyRecipes(), 'Sent to Recipe Book'), 'wide', { 'data-testid': 'recipes-move-legacy' }),
+        )
+      : null,
     h(
       'section',
       { class: 'card' },
@@ -1911,6 +2001,7 @@ async function main(): Promise<void> {
   });
   await sa.app.ready();
   void loadActivity();
+  void startBridge();
   sa.data.onSyncFailed((e) => toast(`A change in ${e.collection.replace('eatwell_', '')} needs attention in Supra's Sync centre.`, 'error'));
   // A new day while the app stays open: follow it if the owner was on "today".
   let lastToday = localToday();
