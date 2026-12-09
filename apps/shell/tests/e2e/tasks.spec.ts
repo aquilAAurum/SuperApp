@@ -204,7 +204,7 @@ test.describe('Home Director subapp', () => {
     await expect.poll(() => server.ops.liveRecords('tasks_assets')[0]?.status, { timeout: 15_000 }).toBe('out_of_service');
 
     // Resolve the newest issue: a light, dated Service Log row (no root cause, cost or receipt fields).
-    await detail.getByRole('button', { name: 'Resolve', exact: true }).first().click();
+    await detail.locator('.card.inner', { hasText: 'Pilot will not light' }).getByRole('button', { name: 'Resolve', exact: true }).click();
     await dialog(page, 'Resolve issue').getByRole('button', { name: 'Save', exact: true }).click();
     await expect(toast(page)).toContainText('Resolved. Added to the Service Log.');
     await expect.poll(() => server.ops.liveRecords('tasks_service_logs').find((l) => String(l.summary).startsWith('Fixed:')), { timeout: 15_000 }).toMatchObject({ asset: furnace, occurred_on: TODAY, summary: 'Fixed: Pilot will not light' });
