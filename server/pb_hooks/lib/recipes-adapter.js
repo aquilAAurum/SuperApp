@@ -6,6 +6,24 @@ function core() {
   return require(`${__hooks}/lib/recipes-import-core.js`);
 }
 
+/** publicExport() with json fields decoded (the JSVM exports them as raw bytes, see pb-store.js plain()). */
+function exportPlain(rec) {
+  const out = JSON.parse(JSON.stringify(rec.publicExport()));
+  const fields = rec.collection().fields;
+  for (let i = 0; i < fields.length; i++) {
+    const f = fields[i];
+    if (f.type() !== "json") continue;
+    const name = f.getName();
+    const text = rec.getString(name);
+    try {
+      out[name] = text === "" ? null : JSON.parse(text);
+    } catch (_) {
+      out[name] = null;
+    }
+  }
+  return out;
+}
+
 /** Rewrites the core_recipes row for one recipe (create, update or tombstone). Server-written, so clients never can (T-102). */
 function syncCoreRecipe(app, id) {
   let rec;
@@ -14,7 +32,7 @@ function syncCoreRecipe(app, id) {
   } catch (_) {
     return;
   }
-  const plain = JSON.parse(JSON.stringify(rec.publicExport()));
+  const plain = exportPlain(rec);
   plain.id = id;
   plain.deleted = rec.getBool("deleted");
   const want = core().projectRecipe(plain);
@@ -26,7 +44,7 @@ function syncCoreRecipe(app, id) {
     row = null;
   }
   if (!row && want.deleted) return;
-  const current = row ? JSON.parse(JSON.stringify(row.publicExport())) : null;
+  const current = row ? exportPlain(row) : null;
   if (current) {
     const have = core().projectRecipe(Object.assign({}, current, { id: current.recipe_id }));
     if (core().sameProjection(have, want)) return;
