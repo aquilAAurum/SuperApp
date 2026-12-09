@@ -4,7 +4,7 @@
 import { connect, type SuperApp } from '@superapp/sdk';
 import { assetHealth } from './engine.ts';
 import { localYmd } from './fmt.ts';
-import { sanitizeText, type AssetCategory, type HomeAsset, type HomeTask, type ServiceLog, type Ymd } from './model.ts';
+import { sanitizeText, type AssetCategory, type HomeAsset, type HomeTask, type ServiceLog, type WeatherStateRow, type Ymd } from './model.ts';
 
 export const sa: SuperApp = connect({ appId: 'tasks' });
 
@@ -19,7 +19,7 @@ export const TABS: readonly { id: Tab; label: string; path: string }[] = [
 
 export const COLLECTIONS = ['tasks_assets', 'tasks_pm_rules', 'tasks_items', 'tasks_service_logs', 'tasks_weather_state'] as const;
 /** Read-only core collections: optional scopes, an empty fallback when absent. */
-export const CORE_READ = ['core_agenda', 'core_people'] as const;
+export const CORE_READ = ['core_agenda', 'core_people', 'core_forecast'] as const;
 
 export const str = (v: unknown, d = ''): string => (typeof v === 'string' ? v : d);
 export const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
@@ -60,6 +60,8 @@ export const S = {
   weather: [] as Rec[],
   agenda: [] as Rec[],
   people: [] as Rec[],
+  forecast: [] as Rec[],
+  forecastOk: false,
   /** false when the optional read scope is absent or the read failed: the UI degrades, it never errors. */
   agendaOk: false,
   peopleOk: false,
@@ -163,7 +165,7 @@ async function list(collection: string): Promise<{ items: Rec[]; ok: boolean }> 
   }
 }
 
-const KEY_OF: Record<string, 'assets' | 'rules' | 'items' | 'logs' | 'weather' | 'agenda' | 'people'> = {
+const KEY_OF: Record<string, 'assets' | 'rules' | 'items' | 'logs' | 'weather' | 'agenda' | 'people' | 'forecast'> = {
   tasks_assets: 'assets',
   tasks_pm_rules: 'rules',
   tasks_items: 'items',
@@ -171,6 +173,7 @@ const KEY_OF: Record<string, 'assets' | 'rules' | 'items' | 'logs' | 'weather' |
   tasks_weather_state: 'weather',
   core_agenda: 'agenda',
   core_people: 'people',
+  core_forecast: 'forecast',
 };
 export const LIVE = Object.keys(KEY_OF);
 
@@ -185,6 +188,7 @@ export async function loadCollections(which: readonly string[]): Promise<void> {
     S[KEY_OF[c]!] = l.items;
     if (c === 'core_agenda') S.agendaOk = l.ok;
     if (c === 'core_people') S.peopleOk = l.ok;
+    if (c === 'core_forecast') S.forecastOk = l.ok;
   });
 }
 
@@ -342,6 +346,35 @@ export async function syncAssetStatus(assetId: string): Promise<void> {
   } catch {
     /* the badge is derived from tasks; the stored copy catches up on the next change */
   }
+}
+
+// ---------------------------------------------------------------- weather state (tasks_weather_state)
+
+export function weatherStateRows(): WeatherStateRow[] {
+  return S.weather.filter(live).map((r) => {
+    const o: WeatherStateRow = { key: str(r.key) };
+    if (typeof r.season_year === 'number' && r.season_year > 0) o.season_year = r.season_year;
+    if (r.status === 'suppressed' || r.status === 'dismissed' || r.status === 'enabled') o.status = r.status;
+    if (typeof r.cap_id === 'string' && r.cap_id) o.cap_id = r.cap_id;
+    return o;
+  });
+}
+
+const weatherMatch = (r: Rec, key: string, year?: number): boolean => live(r) && r.key === key && (year === undefined || r.season_year === year);
+
+/** Upserts one state row by `key` (+ `season_year` when given). */
+export async function setWeatherState(key: string, status: 'suppressed' | 'dismissed' | 'enabled', extra: { season_year?: number; cap_id?: string } = {}): Promise<void> {
+  const data: Record<string, unknown> = { key: key.slice(0, 120), status, updated_on: S.today };
+  if (extra.season_year !== undefined) data.season_year = extra.season_year;
+  if (extra.cap_id) data.cap_id = extra.cap_id.slice(0, 200);
+  const cur = S.weather.find((r) => weatherMatch(r, key, extra.season_year));
+  if (cur) await updateRec('tasks_weather_state', cur.id, data);
+  else await createRec('tasks_weather_state', data);
+}
+
+/** Removes the state row(s) for `key`, e.g. re-enabling a rule. */
+export async function clearWeatherState(key: string, year?: number): Promise<void> {
+  for (const r of S.weather.filter((x) => weatherMatch(x, key, year))) await deleteRec('tasks_weather_state', r.id);
 }
 
 // ---------------------------------------------------------------- calendar (core_agenda)

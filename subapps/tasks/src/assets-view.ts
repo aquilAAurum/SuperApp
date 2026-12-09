@@ -47,6 +47,48 @@ const healthBadge = (s: AssetStatus | undefined): HTMLElement => {
   return h('span', { class: `health ${k}` }, glyph(HEALTH[k][0]), HEALTH[k][1]);
 };
 
+// ---------------------------------------------------------------- health horizon
+
+/** A compact, calm summary: plain counts and icon + word chips, no alarm colors. */
+function healthHorizon(all: readonly HomeAsset[]): HTMLElement {
+  const tk = tasks();
+  let running = 0;
+  let issue = 0;
+  let oos = 0;
+  const repeat: HomeAsset[] = [];
+  const warranty: HomeAsset[] = [];
+  const aging: HomeAsset[] = [];
+  for (const a of all) {
+    const s = healthOf(a.id);
+    if (s === 'out_of_service') oos++;
+    else if (s === 'issue_open') issue++;
+    else running++;
+    if (tk.some((t) => t.kind === 'issue' && t.asset === a.id && t.issue_pattern === 'repetitive' && (t.status === 'open' || t.status === 'scheduled'))) repeat.push(a);
+    if (a.warranty_until && parseYmd(a.warranty_until) && a.warranty_until >= S.today && diffDays(S.today, a.warranty_until) <= 60) warranty.push(a);
+    if (a.installed_on && parseYmd(a.installed_on) && a.expected_life_years && diffDays(a.installed_on, S.today) / 365.25 >= a.expected_life_years * 0.8) aging.push(a);
+  }
+  const quick = (list: readonly HomeAsset[]): HTMLElement =>
+    h('div', { class: 'row' }, ...list.map((a) => h('button', { type: 'button', class: 'link', 'data-k': `hz:${a.id}`, 'aria-label': `Open ${a.name}`, onclick: () => openAssetDetail(a.id) }, a.name)));
+  const group = (label: string, icon: string, list: readonly HomeAsset[]): HTMLElement | null =>
+    list.length === 0 ? null : h('div', { class: 'stack' }, h('p', {}, glyph(icon), ` ${label}: ${list.length}`), quick(list));
+  return h(
+    'section',
+    { class: 'card', 'aria-label': 'Health horizon' },
+    h('h2', {}, 'Health horizon'),
+    h(
+      'div',
+      { class: 'row' },
+      h('span', { class: 'chip ok' }, glyph('✔'), `${running} running`),
+      issue > 0 ? h('span', { class: 'chip' }, glyph('⚠'), `${issue} issue open`) : null,
+      oos > 0 ? h('span', { class: 'chip' }, glyph('⛔'), `${oos} out of service`) : null,
+    ),
+    h('p', {}, glyph('↻'), ` Repetitive issues: ${repeat.length}`),
+    repeat.length > 0 ? quick(repeat) : null,
+    group('Warranty ending soon', '🛡', warranty),
+    group('Nearing typical lifespan', '⏳', aging),
+  );
+}
+
 // ---------------------------------------------------------------- list
 
 export function assetsView(): HTMLElement[] {
@@ -59,6 +101,7 @@ export function assetsView(): HTMLElement[] {
     out.push(empty('No equipment yet. Add your furnace, water heater or any appliance.', button('Add equipment', () => openEquipmentForm(), { class: 'primary' }), button('Browse Starter Kit', () => openStarterKit(), { class: 'secondary' })));
     return out;
   }
+  out.push(healthHorizon(all));
   const opts: Opt<'all' | AssetCategory>[] = [{ value: 'all', label: 'All' }, ...CAT_ORDER.map((c) => ({ value: c, label: CAT_LABEL[c] }))];
   out.push(radios('Category', opts, S.catFilter, (v) => { S.catFilter = v; ui.render(`cat:${v}`); }, { key: 'cat' }));
   const tk = tasks();
