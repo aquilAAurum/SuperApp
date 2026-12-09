@@ -203,6 +203,26 @@ export interface WeatherSwap {
   impactText: string;
 }
 
+/**
+ * `core_forecast` records (`{ date, issued_at, slots: [{ t, temp, pop, type }] }`) -> one Forecast.
+ * Malformed slots are dropped; the newest `issued_at` is the fetch time. Null when nothing usable remains.
+ */
+export function forecastFromRecords(records: readonly unknown[]): Forecast | null {
+  const slots: ForecastSlot[] = [];
+  let fetched = '';
+  for (const r of records) {
+    if (!r || typeof r !== 'object') continue;
+    const rec = r as { issued_at?: unknown; slots?: unknown };
+    if (typeof rec.issued_at === 'string' && Date.parse(rec.issued_at) > Date.parse(fetched || '1970-01-01')) fetched = rec.issued_at;
+    if (!Array.isArray(rec.slots)) continue;
+    for (const s of rec.slots as { t?: unknown; temp?: unknown; pop?: unknown; type?: unknown }[]) {
+      if (typeof s?.t !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(s.t) || typeof s.temp !== 'number' || typeof s.pop !== 'number') continue;
+      slots.push({ at: s.t.slice(0, 16), precip_pct: s.pop, temp_f: s.temp, condition: typeof s.type === 'string' ? s.type.slice(0, 40) : undefined });
+    }
+  }
+  return slots.length ? { ...(fetched ? { fetched_at: fetched } : {}), slots } : null;
+}
+
 export const WEATHER_MAX_AGE_H = 3;
 export const RAIN_PCT = 50;
 const STORM = /storm|thunder|lightning|hail/i;

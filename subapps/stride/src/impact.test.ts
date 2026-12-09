@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { defaultWeekPlan, flipBlockedReason, goalImpact, moveSession, restDaysInWeek, setStatus, weatherSwapProposal, type Forecast, type ImpactContext, type PlannedSession } from './impact.ts';
+import { defaultWeekPlan, flipBlockedReason, forecastFromRecords, goalImpact, moveSession, restDaysInWeek, setStatus, weatherSwapProposal, type Forecast, type ImpactContext, type PlannedSession } from './impact.ts';
 
 // Week of Mon 2026-12-07: Mon strength, Tue easy, Wed strength, Thu tempo, Fri rest, Sat long run, Sun strength.
 const plan = defaultWeekPlan('2026-12-07');
@@ -112,6 +112,18 @@ describe('day flipping', () => {
     const p = setStatus(plan, longRun.id, 'skipped');
     expect(p.find((s) => s.id === longRun.id)!.status).toBe('skipped');
     expect(p).toHaveLength(plan.length);
+  });
+});
+
+describe('forecastFromRecords', () => {
+  it('maps core_forecast records and drops malformed slots', () => {
+    const f = forecastFromRecords([
+      { issued_at: '2026-12-09T09:00:00-05:00', slots: [{ t: '2026-12-09T17:00-05:00', temp: 34, pop: 70, type: 'rain' }, { t: 'bad', temp: 1, pop: 1 }, null] },
+      null,
+      { slots: 'nope' },
+    ]);
+    expect(f).toEqual({ fetched_at: '2026-12-09T09:00:00-05:00', slots: [{ at: '2026-12-09T17:00', precip_pct: 70, temp_f: 34, condition: 'rain' }] });
+    expect(forecastFromRecords([])).toBeNull();
   });
 });
 

@@ -1,14 +1,127 @@
-import { connect } from '@superapp/sdk';
+// Stride shell integration: bottom nav, routing (deep links only navigate), theme, toasts and Android Back.
+// Screens live in today.ts, checkin.ts, log.ts, plan.ts and trends.ts; text only reaches the DOM via dom.ts.
 
-// S1 scaffold: the engines (strength.ts, endurance.ts, importer.ts) are pure and tested; the screens
-// arrive in S2. Text is set with textContent only.
-const sa = connect({ appId: 'stride' });
+import { checkinView, initCheckin } from './checkin.ts';
+import { h } from './dom.ts';
+import { logView } from './log.ts';
+import { closeOnsetSheet } from './onset-sheet.ts';
+import { planView } from './plan.ts';
+import { TABS, S, loadAll, sa, ui, type LogTab, type Tab, type ToastOpts } from './store.ts';
+import { todayView } from './today.ts';
+import { trendsView } from './trends.ts';
+import { skeleton } from './widgets.ts';
 
-async function main(): Promise<void> {
-  const ctx = await sa.ready;
-  document.documentElement.dataset.theme = ctx.theme;
-  const status = document.getElementById('status');
-  if (status) status.textContent = 'Stride is getting ready.';
+const $ = (id: string): HTMLElement => document.getElementById(id)!;
+let toastTimer = 0;
+
+function view(): HTMLElement[] {
+  switch (S.tab) {
+    case 'checkin': return checkinView();
+    case 'log': return logView();
+    case 'plan': return planView();
+    case 'trends': return trendsView();
+    default: return todayView();
+  }
 }
 
-void main();
+function renderNav(): void {
+  $('tabs').replaceChildren(...TABS.map((t) => h('button', { type: 'button', 'aria-current': S.tab === t.id ? 'page' : null, onclick: () => go(t.id) }, t.label)));
+}
+
+function render(focusKey?: string): void {
+  const main = $('main');
+  const keep = focusKey ?? (document.activeElement instanceof HTMLElement ? document.activeElement.dataset.k : undefined);
+  const scroll = window.scrollY;
+  main.setAttribute('aria-busy', S.ready ? 'false' : 'true');
+  main.replaceChildren(...(S.ready ? view() : [h('h1', {}, 'Boston Marathon 2028'), ...skeleton()]));
+  renderNav();
+  if (keep) {
+    const el = main.querySelector<HTMLElement>(`[data-k="${CSS.escape(keep)}"]`);
+    if (el) el.focus({ preventScroll: true });
+  }
+  window.scrollTo(0, scroll);
+  syncBack();
+}
+
+function go(tab: Tab, log?: LogTab): void {
+  if (tab === 'checkin' && S.tab !== 'checkin') initCheckin();
+  S.tab = tab;
+  if (log) S.logTab = log;
+  S.swapOpenFor = null;
+  render();
+  window.scrollTo(0, 0);
+  main_focus();
+}
+
+function main_focus(): void {
+  const t = $('main').querySelector<HTMLElement>('h1');
+  if (t) {
+    t.tabIndex = -1;
+    t.focus({ preventScroll: true });
+  }
+}
+
+function toast(message: string, opts: ToastOpts = {}): void {
+  const box = $('toast');
+  clearTimeout(toastTimer);
+  const close = (): void => box.replaceChildren();
+  box.replaceChildren(
+    h('div', {}, h('span', {}, message), opts.undo ? h('button', { type: 'button', onclick: () => { const u = opts.undo; close(); u?.(); } }, 'Undo') : null),
+  );
+  toastTimer = window.setTimeout(close, opts.ms ?? 6000);
+}
+
+const overlayOpen = (): boolean => S.settingsOpen || S.importing !== null || document.getElementById('overlay-root')!.childElementCount > 0;
+let backOn = false;
+function syncBack(): void {
+  const want = S.tab !== 'today' || overlayOpen();
+  if (want === backOn) return;
+  backOn = want;
+  void sa.app.handleBack(want).catch(() => undefined);
+}
+
+function onBack(): void {
+  if (closeOnsetSheet()) return;
+  if (S.settingsOpen) S.settingsOpen = false;
+  else if (S.importing) S.importing = null;
+  else if (S.tab !== 'today') return go('today');
+  render();
+}
+
+/** Deep links only navigate: the route is untrusted text, matched against a fixed list, and nothing is written (T-66). */
+function openRoute(route: string): void {
+  const path = route.split(/[?#]/)[0]!.replace(/\/+$/, '').toLowerCase();
+  const query = new URLSearchParams(route.split('?')[1] ?? '');
+  const hit = TABS.find((t) => t.path === path);
+  if (!hit) return;
+  const log = query.get('tab');
+  go(hit.id, hit.id === 'log' && (log === 'strength' || log === 'endurance' || log === 'weighin') ? log : undefined);
+}
+
+async function main(): Promise<void> {
+  ui.render = render;
+  ui.toast = toast;
+  ui.syncBack = syncBack;
+  ui.go = go;
+  render();
+  const ctx = await sa.ready;
+  document.documentElement.dataset.theme = ctx.theme;
+  await sa.app.setTitle('Stride');
+  sa.app.onBack(onBack);
+  sa.app.onNavigate((e) => openRoute(e.route));
+  sa.data.onSyncFailed(() => toast('A change needs attention. Open the Sync centre.'));
+  await loadAll();
+  const start = await sa.app.getContext().catch(() => null);
+  if (start && start.route !== '/') openRoute(start.route);
+  else render();
+  await sa.app.ready();
+  window.setInterval(() => {
+    const now = new Date();
+    const ymd = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    if (ymd !== S.today) void loadAll().then(() => render());
+  }, 60_000);
+}
+
+main().catch(() => {
+  $('main').replaceChildren(h('p', { role: 'alert' }, 'Stride could not start. Close it and open it again.'));
+});
