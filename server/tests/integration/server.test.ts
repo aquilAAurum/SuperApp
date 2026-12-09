@@ -944,3 +944,89 @@ describe('The Aerie server archive (SA-2026-014 §8, ADR-023, AE-05, AE-06, AE-1
     expect((await api(`/api/collections/aerie_items/records/${fresh}`, { token: owner })).body.deleted).toBe(false);
   });
 });
+
+describe('Recipe Book platform enablers (SA-2026-016, ADR-024: RB-1, RB-6, RB-8, T-98, T-101, T-102)', () => {
+  const post = (token: string, collection: string, recordId: string, op: string, payload: Record<string, unknown>, baseVersion?: number) =>
+    api('/api/sa/ops', { token, body: { opId: opId(), collection, recordId, op, payload, ...(baseVersion ? { baseVersion } : {}) } });
+  let owner = '';
+  let ownerId = '';
+  let other = '';
+  const newUser = async (tag: string) => {
+    const email = `recipes-${tag}-${Date.now()}@example.test`;
+    expect((await api('/api/collections/users/records', { token: su, body: { email, password: 'recipes-password-123', passwordConfirm: 'recipes-password-123', name: tag } })).status).toBe(200);
+    const a = await api('/api/collections/users/auth-with-password', { body: { identity: email, password: 'recipes-password-123' } });
+    return { token: a.body.token as string, id: a.body.record.id as string };
+  };
+  const mine = async (token: string, collection: string) => ((await api(`/api/collections/${collection}/records?perPage=100`, { token })).body?.items ?? []) as Record<string, unknown>[];
+
+  beforeAll(async () => {
+    const a = await newUser('owner');
+    owner = a.token;
+    ownerId = a.id;
+    other = (await newUser('other')).token;
+  });
+
+  it('RB-8: saving a recipe projects it into core_recipes, and an edit and a delete follow', async () => {
+    const id = rid();
+    expect((await post(owner, 'recipes_recipes', id, 'create', { title: 'Pancakes', yield_servings: 4, fodmap: 'high', allergen_ids: ['egg'], notes: 'private note' })).status).toBe(200);
+    const row = (await mine(owner, 'core_recipes')).find((r) => r.recipe_id === id);
+    expect(row).toMatchObject({ title: 'Pancakes', fodmap: 'high', allergen_ids: ['egg'], deleted: false });
+    expect(JSON.stringify(row)).not.toContain('private note');
+    expect((await post(owner, 'recipes_recipes', id, 'update', { title: 'Better Pancakes' }, 1)).status).toBe(200);
+    expect((await mine(owner, 'core_recipes')).find((r) => r.recipe_id === id)?.title).toBe('Better Pancakes');
+    expect((await post(owner, 'recipes_recipes', id, 'delete', {}, 2)).status).toBe(200);
+    expect((await mine(owner, 'core_recipes')).find((r) => r.recipe_id === id)?.deleted).toBe(true);
+  });
+
+  it('T-102: core_recipes refuses client writes directly and through ops, and is owner-isolated', async () => {
+    const id = rid();
+    await post(owner, 'recipes_recipes', id, 'create', { title: 'Mine' });
+    const row = (await mine(owner, 'core_recipes')).find((r) => r.recipe_id === id) as { id: string } | undefined;
+    expect(row).toBeTruthy();
+    const rowId = row!.id;
+    expect((await api('/api/collections/core_recipes/records', { token: owner, body: { owner: ownerId, version: 1, recipe_id: rid(), title: 'Forged' } })).status).toBe(403);
+    expect((await api(`/api/collections/core_recipes/records/${rowId}`, { method: 'PATCH', token: owner, body: { title: 'Forged' } })).status).toBe(403);
+    expect((await api(`/api/collections/core_recipes/records/${rowId}`, { method: 'DELETE', token: owner })).status).toBe(403);
+    expect((await post(owner, 'core_recipes', rid(), 'create', { recipe_id: rid(), title: 'Forged' })).status).toBe(403);
+    expect((await post(owner, 'core_recipes', rowId, 'update', { title: 'Forged' }, 1)).status).toBe(403);
+    expect((await api(`/api/collections/core_recipes/records/${rowId}`, { token: owner })).body.title).toBe('Mine');
+    expect((await api(`/api/collections/core_recipes/records/${rowId}`, { token: other })).status).toBe(404);
+    expect(await mine(other, 'core_recipes')).toEqual([]);
+    expect((await api('/api/collections/core_recipes/records')).body?.items ?? []).toHaveLength(0);
+  });
+
+  it('RB-6, T-101: core_events are owner-only, topic-scoped to the source app, size-capped and unique per transfer', async () => {
+    const ev = (o: Record<string, unknown>) => ({ topic: 'recipes.groceries.send', source_app: 'recipes', transfer_id: rid(), payload_json: { transferId: 'x', items: [{ name: 'milk' }] }, ...o });
+    const id = rid();
+    const made = await post(owner, 'core_events', id, 'create', ev({}));
+    expect(made.status).toBe(200);
+    expect((await mine(owner, 'core_events')).some((e) => e.id === id)).toBe(true);
+    expect(await mine(other, 'core_events')).toEqual([]);
+    expect((await api(`/api/collections/core_events/records/${id}`, { token: other })).status).toBe(404);
+    // a spoofed topic (another app's prefix) and an oversized payload are refused and nothing is written
+    const spoof = await post(owner, 'core_events', rid(), 'create', ev({ topic: 'eatwell.plan.add' }));
+    expect(spoof.status).toBeGreaterThanOrEqual(400);
+    const big = await post(owner, 'core_events', rid(), 'create', ev({ payload_json: { s: 'x'.repeat(17000) } }));
+    expect(big.status).toBeGreaterThanOrEqual(400);
+    // a repeated transferId from the same app and topic is refused by the unique index
+    const tid = rid();
+    expect((await post(owner, 'core_events', rid(), 'create', ev({ transfer_id: tid }))).status).toBe(200);
+    expect((await post(owner, 'core_events', rid(), 'create', ev({ transfer_id: tid }))).status).toBeGreaterThanOrEqual(400);
+  });
+
+  it('RB-Q6: core_dietary_profile is a normal owner-only synced collection', async () => {
+    const id = rid();
+    expect((await post(owner, 'core_dietary_profile', id, 'create', { avoid_ids: ['fructans'], updated_by: 'recipes' })).status).toBe(200);
+    expect((await mine(owner, 'core_dietary_profile')).find((r) => r.id === id)?.avoid_ids).toEqual(['fructans']);
+    expect(await mine(other, 'core_dietary_profile')).toEqual([]);
+  });
+
+  it('RB-1, T-98: the import route needs a signed-in owner and refuses non-https and private targets without fetching', async () => {
+    expect((await api('/api/sa/recipes/import', { body: { url: 'https://example.com/r' } })).status).toBe(401);
+    for (const url of ['http://example.com/r', 'file:///etc/passwd', 'https://127.0.0.1/r', 'https://100.64.0.1/r', 'https://192.168.1.10/r', 'https://[::1]/r', '', 42]) {
+      const r = await api('/api/sa/recipes/import', { token: owner, body: { url } });
+      expect(r.status, String(url)).toBe(400);
+      expect(r.body.code).toBe('INVALID_PARAMS');
+    }
+  });
+});

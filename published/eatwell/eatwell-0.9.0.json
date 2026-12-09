@@ -1,8 +1,8 @@
 {
   "id": "eatwell",
   "name": "EatWell",
-  "version": "0.6.1",
-  "sdk": ">=1.1 <2.0",
+  "version": "0.9.0",
+  "sdk": ">=1.8 <2.0",
   "entry": "index.html",
   "formFactors": [
     "phone",
@@ -18,7 +18,12 @@
       "device.haptics",
       "notify.post",
       "files.read",
-      "food.lookup"
+      "food.lookup",
+      "apps.launch",
+      "nav.open",
+      "core.recipes.read",
+      "core.dietary_profile.read",
+      "core.dietary_profile.write"
     ]
   },
   "collections": [
@@ -33,10 +38,17 @@
     "eatwell_symptoms"
   ],
   "events": {
-    "emits": [],
-    "listens": []
+    "emits": [
+      "eatwell.recipes.export"
+    ],
+    "listens": [
+      "recipes.menu.send",
+      "recipes.groceries.send"
+    ]
   },
-  "deepLinks": [],
+  "deepLinks": [
+    "/add?name&kcal&meal"
+  ],
   "intents": [],
   "car": null,
   "background": {

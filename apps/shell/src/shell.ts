@@ -15,6 +15,9 @@ import { GrantsMirror } from './bridge/grants-mirror.ts';
 import { notifyHandlers } from './notify/handlers.ts';
 import { filesHandlers, type FileRecord } from './files/handlers.ts';
 import { foodHandlers } from './food/handlers.ts';
+import { recipesHandlers } from './recipes/handlers.ts';
+import { BusService, EVENTS_COLLECTION } from './bridge/bus.ts';
+import { READ_REFRESH_MAX_AGE_MS } from './sync/handlers.ts';
 import { fileToBase64, pickWithInput } from './files/picker.ts';
 import { cleanShare, MAX_FILE_BYTES, shareTargets, type SharedItem } from './files/rules.ts';
 import { isLauncherApp } from './host/deprecated.ts';
@@ -52,7 +55,7 @@ import { IndexedDbKv } from './sync/idb-kv.ts';
 import { SqliteKv } from './sync/sqlite-kv.ts';
 import { showToast } from './ui/store.ts';
 import { TodayService } from './today/service.ts';
-import { SECRET_SNAPSHOT, readSnapshot } from './today/snapshot.ts';
+import { SECRET_SNAPSHOT, buildGlanceable, readSnapshot } from './today/snapshot.ts';
 import { CalendarService } from './calendar/service.ts';
 import { LabelsService } from './today/labels.ts';
 import { LeaveDriveStore, totalMinutes, type LeaveTimes } from './today/leave.ts';
@@ -87,6 +90,8 @@ const QUIET_PREF = 'notify.quiet.v1';
 /** Event keys that have a departure alarm set (so a changed or removed one can be cancelled after a restart). Keys only. */
 const PREF_LEAVE_KEYS = 'leave.keys.v1';
 const PREF_EXACT_DECLINED = 'leave.exact.declined.v1';
+/** Opt-in status-bar chip (ADR-021 #6); absent or "0" means off. */
+const PREF_STATUS_CHIP = 'glance.chip.v1';
 
 export interface ShellState {
   user: SignedInUser | null;
@@ -163,6 +168,8 @@ export class Shell {
 
   private readonly handlers: Partial<Record<MethodName, Handler>>;
   readonly sync: SyncEngine;
+  /** Durable inter-app bus over core_events (API 1.8, ADR-024). */
+  private readonly bus: BusService;
   /** Today home (SA-2026-009): agenda, glances, focus. */
   readonly today: TodayService;
   readonly calendars: CalendarService;
@@ -223,6 +230,14 @@ export class Shell {
       deviceId: () => this.state.get().deviceId,
       onAuthError: () => void this.recoverAuth(),
     });
+    this.bus = new BusService({
+      data: this.sync.data,
+      logger: log,
+      deliver: (appId, topic, payload) => this.router.emit(appId, topic, payload),
+      refresh: (c) => void this.sync.refresh(c, { maxAgeMs: READ_REFRESH_MAX_AGE_MS }),
+    });
+    // Events that arrive from the server (or another device) reach mounted receivers live.
+    this.sync.watch(EVENTS_COLLECTION, () => void this.bus.pump().catch(() => undefined));
     this.inbox = new NotificationInbox({
       data: {
         create: (a, c, d, id) => this.sync.data.create(a, c, d, id),
@@ -273,6 +288,8 @@ export class Shell {
       deviceHandlers(this.broker.devicePort(), log),
       notifyHandlers({ port: this.broker.notify, inbox: this.inbox, appName: (id) => this.bundles.get(id)?.manifest.name ?? id, quietHours: () => this.quietHours.get(), logger: log }),
       foodHandlers({ barcode: (c) => this.server.foodBarcode(c), search: (q) => this.server.foodSearch(q) }, log),
+      recipesHandlers({ importUrl: (url) => this.server.importRecipeUrl(url) }, log),
+      this.bus.handlers(),
       filesHandlers(
         {
           // A file over the limit is not read at all (it is reported by size and held back by the handler).
@@ -314,6 +331,7 @@ export class Shell {
       handlers: this.handlers,
       onDetach: (appId) => {
         this.sync.dropApp(appId);
+        this.bus.dropApp(appId);
         this.grants.endSession(appId);
         this.dismissConsent(appId);
       },
@@ -682,6 +700,7 @@ export class Shell {
     for (const k of this.leaveKeys ?? parseKeys(await this.broker.getPref(PREF_LEAVE_KEYS).catch(() => null))) await this.broker.departure.cancelDeparture(k).catch(() => undefined);
     this.leaveKeys = [];
     await this.broker.setPref(PREF_LEAVE_KEYS, '[]').catch(() => undefined);
+    await this.broker.clearGlanceable().catch(() => undefined); // ADR-021 #2: the plaintext snapshot goes with the session
     await this.server.signOut();
     this.live.set(false);
     this.linksSignedOut();
@@ -989,6 +1008,7 @@ export class Shell {
       this.leaveKeys = r.keys;
       await this.broker.setPref(PREF_LEAVE_KEYS, JSON.stringify(r.keys)).catch(() => undefined);
       log.info('leave.synced', { scheduled: r.scheduled, cancelled: r.cancelled, inexact: r.inexact, failed: r.failed });
+      await this.refreshGlanceable(times, now);
     } catch (err) {
       log.warn('leave.sync_failed', { error: (err as Error).message.slice(0, 120) });
     } finally {
@@ -997,6 +1017,40 @@ export class Shell {
         this.leaveAgain = false;
         this.scheduleLeaveSync(0);
       }
+    }
+  }
+
+  /**
+   * Widget and chip snapshot (ADR-021): rewritten on agenda change and app resume (both reach syncLeave),
+   * cleared when nothing is due. Counts only are logged, never the snapshot (T-96).
+   */
+  private async refreshGlanceable(times: Record<string, LeaveTimes>, nowMs: number): Promise<void> {
+    try {
+      const g = buildGlanceable(this.today.items.get(), new Date(nowMs), (i) => {
+        const t = times[leaveStoreKey(i)];
+        return t ? totalMinutes(t) : null;
+      });
+      if (g) await this.broker.updateGlanceable(g);
+      else await this.broker.clearGlanceable();
+      log.info('glanceable.synced', { shown: g ? 1 : 0 });
+    } catch (err) {
+      log.warn('glanceable.sync_failed', { error: (err as Error).message.slice(0, 120) });
+    }
+  }
+
+  /** The opt-in "Status-bar next-up chip" (off by default, T-97). */
+  async statusChipEnabled(): Promise<boolean> {
+    return (await this.broker.getPref(PREF_STATUS_CHIP).catch(() => null)) === '1';
+  }
+
+  async setStatusChip(on: boolean): Promise<boolean> {
+    try {
+      if (on && !(await this.broker.notify.ensurePermission())) return false;
+      await this.broker.setPref(PREF_STATUS_CHIP, on ? '1' : '0');
+      await this.broker.setStatusChipEnabled(on);
+      return true;
+    } catch {
+      return false;
     }
   }
 

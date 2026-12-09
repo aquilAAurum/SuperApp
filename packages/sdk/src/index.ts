@@ -2,6 +2,8 @@ import type { Capabilities } from '@superapp/contracts/capabilities';
 import type { WelcomeMessage } from '@superapp/contracts/envelope';
 import type { AppContext, NavigateEvent } from '@superapp/contracts/links';
 import type { FoodLookupResult, FoodSearchResult } from '@superapp/contracts/food';
+import type { RecipeImportResult } from '@superapp/contracts/recipes';
+import type { BusEvent } from '@superapp/contracts/bus';
 import type { HealthReadMetric, HealthReadResult, HealthStatus, HealthWriteRecord, HealthWriteResult, HealthWriteType } from '@superapp/contracts/health';
 import { FILE_MAX_BASE64, FILE_TOO_LARGE } from '@superapp/contracts/files';
 import { BridgeClient, BridgeError, PortTransport, type CallOptions, type HostWindow, type Transport } from './client.ts';
@@ -11,6 +13,8 @@ export { BridgeClient, BridgeError, PortTransport, SDK_VERSION, type CallOptions
 export { StandaloneTransport } from './standalone.ts';
 export type { AppContext, Capabilities, NavigateEvent, WelcomeMessage };
 export type { FoodLookupResult, FoodProduct, FoodSearchResult } from '@superapp/contracts/food';
+export type { RecipeDraft, RecipeDraftIngredient, RecipeDraftStep, RecipeImportResult } from '@superapp/contracts/recipes';
+export type { BusEvent } from '@superapp/contracts/bus';
 export type { HealthBucket, HealthReadMetric, HealthReadResult, HealthStatus, HealthWriteRecord, HealthWriteResult, HealthWriteType, HealthMealType } from '@superapp/contracts/health';
 
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
@@ -140,6 +144,29 @@ export interface SuperApp {
     lookup(barcode: string): Promise<FoodLookupResult>;
     search(query: string): Promise<FoodSearchResult>;
   };
+  /**
+   * API 1.8 (ADR-024): import a recipe from a web page or YouTube link through your server. Declare the
+   * `recipes.import` scope. Returns a DRAFT (plain text only; render it with text nodes); nothing is saved.
+   * Rejects with INVALID_PARAMS (not https), RATE_LIMITED, NOT_FOUND (no recipe on the page) or UNAVAILABLE (offline).
+   */
+  recipes: {
+    importUrl(url: string): Promise<RecipeImportResult>;
+  };
+  /**
+   * API 1.8 (ADR-024, T-101): a durable bus over your server's `core_events`. Declare the topics in
+   * app.json `events.emits` (they must start with `<yourapp>.`) and `events.listens`. Delivery is
+   * at-least-once, so dedupe by `transferId`; a closed receiver catches up with `poll()` on open.
+   */
+  bus: {
+    /** `transferId` makes a retry idempotent (default: a fresh random id). `duplicate` is true when it was already sent. */
+    emit(topic: string, payload: Record<string, unknown>, opts?: { transferId?: string; targetApp?: string }): Promise<{ id: string; transferId: string; duplicate: boolean }>;
+    /** Un-acked events for `topic` (or every topic in `events.listens`), oldest first. */
+    poll(topic?: string, limit?: number): Promise<{ events: BusEvent[] }>;
+    /** Marks an event handled so it is not returned again. */
+    ack(id: string): Promise<{ acked: boolean }>;
+    /** Live events while the app runs (pending ones are sent as soon as you subscribe). Returns an unsubscribe function. */
+    on(topic: string, handler: (e: BusEvent) => void): Promise<() => void>;
+  };
   notify: {
     post(n: NotifyInput): Promise<NotifyResult>;
     cancel(id: string): Promise<void>;
@@ -256,6 +283,27 @@ export function connect(opts: ConnectOptions): SuperApp {
     food: {
       lookup: (barcode) => call('food.lookup', { barcode }, { timeoutMs: 20_000 }),
       search: (query) => call('food.search', { query }, { timeoutMs: 20_000 }),
+    },
+    recipes: {
+      importUrl: (url) => call('recipes.importUrl', { url }, { timeoutMs: 30_000 }),
+    },
+    bus: {
+      emit: (topic, payload, o = {}) => call('bus.emit', { topic, payload, transferId: o.transferId ?? crypto.randomUUID(), ...(o.targetApp ? { targetApp: o.targetApp } : {}) }),
+      poll: (topic, limit) => call('bus.poll', { ...(topic ? { topic } : {}), ...(limit ? { limit } : {}) }),
+      ack: (id) => call('bus.ack', { id }),
+      on: async (topic, handler) => {
+        const off = client.onEvent(topic, (p) => handler(p as BusEvent));
+        try {
+          await call('bus.on', { topic });
+        } catch (e) {
+          off();
+          throw e;
+        }
+        return () => {
+          off();
+          void call('bus.off', { topic }).catch(() => undefined);
+        };
+      },
     },
     notify: {
       post: (n) => call('notify.post', { ...n }),
