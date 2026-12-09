@@ -83,7 +83,7 @@ test.describe('Recipe Book + EatWell bridge', () => {
     await expect(f.getByTestId('banner')).toContainText('Pasted text');
     await expect(f.getByLabel('Title (required)')).toHaveValue('Creamy Garlic Pasta');
     await expect(f.getByTestId('ingredient-row')).toHaveCount(3);
-    await expect(f.getByTestId('flags-summary')).toContainText('Milk');
+    await expect(f.getByTestId('flags-summary')).toContainText('Dairy');
     await f.getByTestId('save').click();
     await expect.poll(() => server.ops.liveRecords('recipes_recipes').length, { timeout: 15_000 }).toBe(1);
     expect(server.ops.liveRecords('recipes_recipes')[0]).toMatchObject({ title: 'Creamy Garlic Pasta', yield_servings: 4, source_kind: 'paste' });
@@ -190,6 +190,7 @@ test.describe('Recipe Book + EatWell bridge', () => {
     // Idempotent by transferId: reopening EatWell polls the same events again and adds nothing.
     await page.getByRole('button', { name: 'Back to launcher' }).click();
     await page.getByTestId('tile-eatwell').click();
+    await eatwell(page).getByTestId('tab-today').click();
     await expect(eatwell(page).getByTestId('kcal-left')).toBeVisible({ timeout: 10_000 });
     await page.waitForTimeout(1_500);
     expect(server.ops.liveRecords('eatwell_groceries').length).toBe(groceries);

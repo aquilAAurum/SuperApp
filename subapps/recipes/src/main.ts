@@ -1563,9 +1563,15 @@ function openGuests(ev: GatheringEvent): void {
   let people: string[] | null = null;
   sheet('manage-guests', (kids, close, redraw) => {
     const gs = guestsOf(ev.id);
-    const setAvoid = (g: Guest, ids: string[]) => {
-      guests = guests.map((x) => (x.id === g.id ? { ...x, avoid_ids: ids } : x));
-      void write(sa.data.update(GUESTS_COLLECTION, g.id, { avoid_ids: ids }));
+    const setAvoid = (guestId: string, update: (cur: string[]) => string[]) => {
+      const cur = guests.find((x) => x.id === guestId)?.avoid_ids ?? [];
+      const ids = update(cur);
+      guests = guests.map((x) => (x.id === guestId ? { ...x, avoid_ids: ids } : x));
+      void write(sa.data.update(GUESTS_COLLECTION, guestId, { avoid_ids: ids }));
+    };
+    const finish = () => {
+      render();
+      close();
     };
     const addGuest = async (n: string, personId = '') => {
       const clean = n.trim().slice(0, EVENT_LIMITS.guestName);
@@ -1582,7 +1588,7 @@ function openGuests(ev: GatheringEvent): void {
       redraw('name');
     };
     kids.push(
-      dlgTitle('Guest dietary cautions', close),
+      dlgTitle('Guest dietary cautions', finish),
       h('p', { class: 'muted small' }, NUTRITION_DISCLAIMER),
       h('div', { class: 'field' }, h('label', { for: 'g-name' }, 'Add guest (name)'), h('input', { id: 'g-name', type: 'text', maxLength: EVENT_LIMITS.guestName, value: name, 'data-dlg': 'name', 'data-testid': 'guest-name', autocomplete: 'off', oninput: (e: Event) => (name = (e.target as HTMLInputElement).value) })),
       h('p', { class: 'error', role: 'alert' }, error),
@@ -1595,12 +1601,12 @@ function openGuests(ev: GatheringEvent): void {
           h('legend', null, g.name),
           h('label', { class: 'check', style: 'min-height:48px' }, h('input', { type: 'checkbox', checked: isLowFodmap(g.avoid_ids), 'data-testid': 'g-lowfodmap', onchange: (e: Event) => {
             const on = (e.target as HTMLInputElement).checked;
-            setAvoid(g, on ? [...new Set([...g.avoid_ids, ...LOW_FODMAP_IDS])] : g.avoid_ids.filter((x) => !LOW_FODMAP_IDS.includes(x)));
+            setAvoid(g.id, (cur) => (on ? [...new Set([...cur, ...LOW_FODMAP_IDS])] : cur.filter((x) => !LOW_FODMAP_IDS.includes(x))));
             redraw();
           } }), 'Low FODMAP (all five families)'),
           h('div', { class: 'pills' }, ...GUEST_RESTRICTIONS.filter((r) => !LOW_FODMAP_IDS.includes(r.id)).map((r) => h('label', { class: 'check', style: 'min-height:48px;font-weight:500' }, h('input', { type: 'checkbox', checked: g.avoid_ids.includes(r.id), 'data-testid': `g-${r.id}`, onchange: (e: Event) => {
             const on = (e.target as HTMLInputElement).checked;
-            setAvoid(g, on ? [...new Set([...g.avoid_ids, r.id])] : g.avoid_ids.filter((x) => x !== r.id));
+            setAvoid(g.id, (cur) => (on ? [...new Set([...cur, r.id])] : cur.filter((x) => x !== r.id)));
           } }), r.label))),
           btn('Remove', () => {
             guests = guests.filter((x) => x.id !== g.id);
@@ -1609,7 +1615,7 @@ function openGuests(ev: GatheringEvent): void {
           }, 'danger', { 'aria-label': `Remove ${g.name}` }),
         ),
       ),
-      btn('Done', close, 'primary', { 'data-testid': 'guests-done' }),
+      btn('Done', finish, 'primary', { 'data-testid': 'guests-done' }),
     );
     async function loadPeople(): Promise<void> {
       try {
