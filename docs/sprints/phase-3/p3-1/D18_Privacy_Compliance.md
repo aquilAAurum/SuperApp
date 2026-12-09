@@ -1,7 +1,7 @@
 # Sprint P3-1 Privacy, Safety & Compliance Review: Supra Home Director (D18)
 
 - **Doc ID:** D18 (Privacy & Compliance) · **Producer:** Priya (`gemini-antigravity`) · **Date:** 2026-12-08 (EST)
-- **Scope:** [`SA-2026-018`](../../../features/SA-2026-018_Home_Director.md) (`subapps/tasks`, `home_*` collections, optional `files.upload` manuals/nameplate photos, consumables retail links, weather-triggered maintenance proposals).
+- **Scope:** [`SA-2026-018`](../../../features/SA-2026-018_Home_Director.md) (`subapps/tasks`, `tasks_*` collections, optional `files.upload` manuals/nameplate photos, consumables retail links, weather-triggered maintenance proposals).
 
 ---
 
@@ -9,11 +9,11 @@
 
 | Collection / Store | Data Held | Owner / Access | Retention | Leaves Mini PC? |
 | :--- | :--- | :--- | :--- | :--- |
-| `home_assets` | Home equipment make, model, serial #, install/warranty dates, consumables, preferred contractor link, status | Owner-only (`/api/sa/ops`, SQLCipher mirror) | Until owner deletes (14-day soft-delete restore) | **No** (100% self-hosted) |
-| `home_pm_rules` | Preventive maintenance cadence, criticality tier, `needs_dry` flag, default owner | Owner-only | Until deleted | **No** |
-| `home_tasks` | Household tasks, kids' chores, PM work orders, specific/repetitive issues, outsource schedule links | Owner-only | Until deleted | **No** |
-| `home_service_logs` | Lightweight service/fix dates, short notes, DIY vs contractor, `specific` vs `repetitive` tag (no cost/receipt data) | Owner-only | Retained for equipment reliability history | **No** |
-| `home_weather_state` | Per-season winterization flag & dismissed NWS `cap_id` list | Owner-only | Rolling 12 months | **No** |
+| `tasks_assets` | Home equipment make, model, serial #, install/warranty dates, consumables, preferred contractor link, status | Owner-only (`/api/sa/ops`, SQLCipher mirror) | Until owner deletes (14-day soft-delete restore) | **No** (100% self-hosted) |
+| `tasks_pm_rules` | Preventive maintenance cadence, criticality tier, `needs_dry` flag, default owner | Owner-only | Until deleted | **No** |
+| `tasks_items` | Household tasks, kids' chores, PM work orders, specific/repetitive issues, outsource schedule links | Owner-only | Until deleted | **No** |
+| `tasks_service_logs` | Lightweight service/fix dates, short notes, DIY vs contractor, `specific` vs `repetitive` tag (no cost/receipt data) | Owner-only | Retained for equipment reliability history | **No** |
+| `tasks_weather_state` | Per-season winterization flag & dismissed NWS `cap_id` list | Owner-only | Rolling 12 months | **No** |
 
 ---
 
