@@ -3,10 +3,11 @@
 
 import { checkinView, initCheckin } from './checkin.ts';
 import { h } from './dom.ts';
+import { publish } from './glance.ts';
 import { logView } from './log.ts';
 import { closeOnsetSheet } from './onset-sheet.ts';
 import { planView } from './plan.ts';
-import { TABS, S, loadAll, sa, ui, type LogTab, type Tab, type ToastOpts } from './store.ts';
+import { TABS, S, horizonNow, loadAll, openProposals, sa, todaySessions, ui, type LogTab, type Tab, type ToastOpts } from './store.ts';
 import { todayView } from './today.ts';
 import { trendsView } from './trends.ts';
 import { skeleton } from './widgets.ts';
@@ -41,6 +42,22 @@ function render(focusKey?: string): void {
   }
   window.scrollTo(0, scroll);
   syncBack();
+  if (S.ready) queuePublish();
+}
+
+// Glance + soft agenda: published after state changes, de-duplicated by content and serialised.
+let lastSig = '';
+let publishing: Promise<void> = Promise.resolve();
+function queuePublish(): void {
+  const hz = horizonNow();
+  const input = { today: S.today, eventName: hz.eventName, weekN: hz.weekN, totalWeeks: hz.totalWeeks, plannedToday: todaySessions().filter((s) => s.status === 'planned' || s.status === undefined).length, openProposals: openProposals().length };
+  const sessions = todaySessions();
+  const sig = JSON.stringify([input, sessions.map((s) => [s.id, s.name, s.minutes, s.hour, s.status])]);
+  if (sig === lastSig) return;
+  lastSig = sig;
+  publishing = publishing.then(() => publish(sa.data, input, sessions)).catch(() => {
+    lastSig = '';
+  });
 }
 
 function go(tab: Tab, log?: LogTab): void {
