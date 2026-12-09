@@ -17,8 +17,8 @@ function seed(server: MockServer, collection: string, payload: Record<string, un
 const ymd = (d: Date): string => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const daysAgo = (from: Date, k: number): string => ymd(new Date(from.getFullYear(), from.getMonth(), from.getDate() - k));
 
-async function openStride(page: Page, at: Date): Promise<void> {
-  await page.clock.setFixedTime(at);
+async function openStride(page: Page, at?: Date): Promise<void> {
+  if (at) await page.clock.setFixedTime(at);
   await signIn(page);
   await page.getByTestId('tile-stride').click();
   await expect(stride(page).getByRole('heading', { level: 1, name: 'Boston Marathon 2028' })).toBeVisible({ timeout: 15_000 });
@@ -154,7 +154,7 @@ test.describe('Stride subapp', () => {
   });
 
   test('secondary Garmin and Peloton CSV import reviews, saves once and dedupes (ST-2)', async ({ page, server }) => {
-    await openStride(page, MON);
+    await openStride(page);
     const f = stride(page);
     await tab(page, 'Log').click();
     await f.getByRole('tab', { name: 'Endurance' }).click();
