@@ -36,6 +36,50 @@ describe('1766600000_contacts_org_news.js', () => {
   });
 });
 
+// SA-2026-012 §4.2 (P2-7 S1, T-105, T-106b): Stride collections are owner-only synced; core_nutrition_day is server-derived.
+describe('1766800000_stride.js', () => {
+  const src = readFileSync(join(dir, '1766800000_stride.js'), 'utf8');
+  // Fields are written as `{ name: "x", type: ... }` literals or through the num("x", ..) / json("x", ..) / date() helpers.
+  const fieldNames = (b: string) => [...b.matchAll(/\{\s*name:\s*"([^"]+)",\s*type:|\b(?:num|json)\("([^"]+)"/g)].map((m) => m[1] ?? m[2]).concat(b.includes('date()') ? ['date'] : []);
+  const block = (name: string) => {
+    const start = src.indexOf(`"${name}",`);
+    expect(start, name).toBeGreaterThan(-1);
+    return src.slice(start, src.indexOf('app.save(', start));
+  };
+
+  it('creates the eight stride_ collections and core_nutrition_day with the synced conventions, and deletes them on down', () => {
+    const down = src.slice(src.indexOf('(app) => {\n    for'));
+    for (const name of ['stride_activities', 'stride_workouts', 'stride_readiness', 'stride_recovery', 'stride_body_comp', 'stride_physiology', 'stride_goals', 'stride_settings', 'core_nutrition_day']) {
+      expect(src, name).toContain(`"${name}"`);
+      expect(down, name).toContain(`"${name}"`);
+    }
+    for (const marker of ['version', 'deleted', 'owner', 'origin_device', 'updated']) expect(src).toContain(`name: "${marker}"`);
+  });
+
+  it('is owner-only to read and null for create/update/delete (writes only through ops, T-105)', () => {
+    expect(src).toMatch(/createRule: null,\s*updateRule: null,\s*deleteRule: null/);
+    expect(src).toContain('listRule: OWNER');
+    expect(src).toContain('viewRule: OWNER');
+    expect(src).not.toMatch(/(?:list|view|create|update|delete)Rule: ""/);
+  });
+
+  it('carries the ST-10 activity fields and the onset, zone and shoe JSON', () => {
+    const f = fieldNames(block('stride_activities'));
+    expect(f).toEqual(
+      expect.arrayContaining(['sport', 'category', 'start', 'duration_s', 'distance_m', 'hr_avg', 'hr_max', 'cadence_avg', 'vo2max_est', 'vdot_est', 'decoupling_pct', 'shoe_id', 'external_id']),
+    );
+    for (const j of ['hr_zones', 'dynamics', 'onsets', 'sources', 'merged_from']) expect(block('stride_activities')).toContain(`json("${j}"`);
+    expect(block('stride_activities')).toContain('values: ["cardio", "strength", "mobility"]');
+  });
+
+  it('keeps core_nutrition_day to numeric totals: no meal name, note or symptom field (T-105)', () => {
+    const f = fieldNames(block('core_nutrition_day'));
+    expect(f).toEqual(expect.arrayContaining(['date', 'intake_kcal', 'budget_kcal', 'protein_g', 'carbs_g', 'logged_meals', 'weight_kg', 'goal_weight_kg']));
+    expect(f.filter((n) => /name|note|meal$|symptom|text/i.test(n!))).toEqual([]);
+    expect(src).toContain('UNIQUE INDEX idx_core_nutrition_day_owner_date');
+  });
+});
+
 // SA-2026-007 §15 (P2-5c, C21-2 / C21-4): additive prior_orgs and interests on contacts_people.
 describe('1766650000_contacts_v2_1.js', () => {
   const src = readFileSync(join(dir, '1766650000_contacts_v2_1.js'), 'utf8');

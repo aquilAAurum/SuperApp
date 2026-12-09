@@ -1,0 +1,54 @@
+{
+  "id": "stride",
+  "name": "Stride",
+  "version": "0.1.0",
+  "sdk": ">=1.6 <2.0",
+  "entry": "index.html",
+  "formFactors": [
+    "phone"
+  ],
+  "scopes": {
+    "required": [
+      "data.own",
+      "core.agenda.write",
+      "core.glances.write"
+    ],
+    "optional": [
+      "core.agenda.read",
+      "core.glances.read",
+      "core.nutrition_day.read",
+      "core.forecast.read",
+      "device.health.read",
+      "files.read",
+      "files.write",
+      "device.haptics",
+      "nav.open"
+    ]
+  },
+  "collections": [
+    "stride_activities",
+    "stride_workouts",
+    "stride_readiness",
+    "stride_recovery",
+    "stride_body_comp",
+    "stride_physiology",
+    "stride_goals",
+    "stride_settings"
+  ],
+  "events": {
+    "emits": [],
+    "listens": []
+  },
+  "deepLinks": [
+    "/today",
+    "/checkin",
+    "/log",
+    "/plan",
+    "/trends"
+  ],
+  "intents": [],
+  "car": null,
+  "background": {
+    "tasks": []
+  }
+}

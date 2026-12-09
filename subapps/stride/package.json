@@ -1,0 +1,20 @@
+{
+  "name": "@superapp/subapp-stride",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Stride: Boston Marathon 2028 training, strength progression and endurance companion (SA-2026-012).",
+  "license": "UNLICENSED",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build && node ../../tools/pack.mjs . --builtin ../../apps/shell/public",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@superapp/sdk": "workspace:*"
+  },
+  "devDependencies": {
+    "vite": "^8.4.1",
+    "vite-plugin-singlefile": "^2.3.4"
+  }
+}

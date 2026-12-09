@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Stride</title>
+    <style>
+      /* Stride tokens: a named subset copied from the shell token set (D03 §0.1); no new colour. */
+      :root {
+        color-scheme: light dark;
+        --st-bg: #f3f5f7;
+        --st-surface: #ffffff;
+        --st-surface-2: #eef1f4;
+        --st-text: #12161c;
+        --st-muted: #586170;
+        --st-border: #dfe3e8;
+        --st-accent: #00747a;
+        --st-accent-text: #ffffff;
+        --st-focus: #1d4ed8;
+        --st-radius: 16px;
+        --st-tap: 48px;
+        font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+      }
+      :root[data-theme='dark'] {
+        --st-bg: #0e1114;
+        --st-surface: #171b20;
+        --st-surface-2: #20262c;
+        --st-text: #e8ecf0;
+        --st-muted: #a4adb8;
+        --st-border: #2b3239;
+        --st-accent: #5cd6cb;
+        --st-accent-text: #05302c;
+        --st-focus: #9cc2ff;
+      }
+      * { box-sizing: border-box; }
+      body { margin: 0; background: var(--st-bg); color: var(--st-text); font-size: 1rem; line-height: 1.4; }
+      main { max-width: 560px; margin: 0 auto; padding: 16px; }
+      h1 { font-size: 1.25rem; margin: 0 0 8px; }
+      .muted { color: var(--st-muted); }
+      :focus-visible { outline: 3px solid var(--st-focus); outline-offset: 2px; }
+    </style>
+  </head>
+  <body>
+    <main id="main">
+      <h1>Boston Marathon 2028</h1>
+      <p class="muted" role="status" id="status">Loading…</p>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
