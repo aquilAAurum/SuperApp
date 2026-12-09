@@ -157,7 +157,7 @@ test.describe('Home Director subapp', () => {
     expect(pm.some((t) => t.asset === furnace.id)).toBe(true); // an HVAC rule links to the single HVAC asset
     // Added items show as Added when the kit is reopened.
     await f.getByRole('button', { name: 'Starter Kit' }).click();
-    await expect(dialog(page, /Starter maintenance kit/).getByText('Added', { exact: true }).first()).toBeVisible();
+    await expect(dialog(page, /Starter maintenance kit/).locator('.chip', { hasText: 'Added' }).first()).toBeVisible();
   });
 
   test('Complete PM, flag an issue from the toast, pre-use badge, Out of service with safety note, resolve logs lightly (HD-6)', async ({ page, server }) => {
