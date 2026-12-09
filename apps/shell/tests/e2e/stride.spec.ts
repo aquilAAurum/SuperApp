@@ -66,7 +66,7 @@ test.describe('Stride subapp', () => {
 
   test('endurance: 2-tap quick-log, cadence, VDOT, 80/20 split and shoe mileage (ST-10)', async ({ page, server }) => {
     seed(server, 'stride_settings', { units: 'imperial', weather_swap: true, shoes: [{ id: 'shoe1', name: 'Pegasus 40', miles: 0, maxMiles: 400 }] });
-    seed(server, 'stride_activities', { sport: 'run', category: 'cardio', start: `${daysAgo(MON, 1)}T07:00:00`, duration_s: 3000, distance_m: 8047, shoe_id: 'shoe1', hr_zones: [2400, 400, 120, 60, 20], class_meta: { title: 'Easy Run', template: 'easy' }, sources: ['manual'] });
+    seed(server, 'stride_activities', { sport: 'run', category: 'cardio', start: `${ymd(MON)}T07:00:00`, duration_s: 3000, distance_m: 8047, shoe_id: 'shoe1', hr_zones: [2400, 400, 120, 60, 20], class_meta: { title: 'Easy Run', template: 'easy' }, sources: ['manual'] });
     await openStride(page, MON);
     const f = stride(page);
     await tab(page, 'Log').click();
@@ -164,20 +164,20 @@ test.describe('Stride subapp', () => {
       { name: 'Activities.csv', mimeType: 'text/csv', buffer: Buffer.from(garmin) },
       { name: 'workouts.csv', mimeType: 'text/csv', buffer: Buffer.from(peloton) },
     ];
-    const pick = async (): Promise<void> => {
+    const pick = async (expectConsent: boolean): Promise<void> => {
       const chooser = page.waitForEvent('filechooser');
       await f.getByRole('button', { name: 'Import a file' }).click();
-      const allow = page.getByRole('dialog').getByRole('button', { name: 'Allow', exact: true });
-      if (await allow.isVisible({ timeout: 3000 }).catch(() => false)) await allow.click();
+      if (expectConsent) await page.getByRole('dialog').getByRole('button', { name: 'Allow', exact: true }).click();
       await (await chooser).setFiles(files);
     };
-    await pick();
+    await pick(true);
     await expect(f.getByRole('heading', { name: /Found 2 sessions, 0 already in Stride, 0 merged/ })).toBeVisible({ timeout: 10_000 });
     await expect(f.locator('#import-title')).toHaveText('Found 2 · 0 already in Stride · 0 merged');
     await axe(page);
     await f.getByRole('button', { name: 'Import 2 new' }).click();
     await expect.poll(() => server.ops.liveRecords('stride_activities').length, { timeout: 15_000 }).toBe(2);
-    await pick();
+    await expect(f.locator('#toast')).toContainText('Imported 2 new.');
+    await pick(false);
     await expect(f.getByRole('heading', { name: /2 already in Stride/ })).toBeVisible({ timeout: 10_000 });
     await expect(f.getByText('Nothing new to import.')).toBeVisible();
     expect(server.ops.liveRecords('stride_activities')).toHaveLength(2);

@@ -217,27 +217,54 @@ export async function loadCollections(which: readonly string[]): Promise<void> {
   if (names.includes('stride_goals')) loadPlan();
 }
 
+// Self-write echo suppression: S.<collection> is already updated from our own write, so the one subscribe
+// event each local write raises must not trigger a reload + re-render. Remote pulls are never counted.
+const pendingOwn = new Map<string, number>();
+
+/** Count one expected local echo for the collection. */
+export function markOwnWrite(collection: string): void {
+  pendingOwn.set(collection, (pendingOwn.get(collection) ?? 0) + 1);
+}
+
+/** True (and consumed) when a subscribe event is the echo of our own write. */
+export function consumeOwnEcho(collection: string): boolean {
+  const n = pendingOwn.get(collection) ?? 0;
+  if (n <= 0) return false;
+  pendingOwn.set(collection, n - 1);
+  return true;
+}
+
+async function ownWrite<T>(collection: string, run: () => Promise<T>): Promise<T> {
+  markOwnWrite(collection);
+  try {
+    return await run();
+  } catch (e) {
+    consumeOwnEcho(collection);
+    throw e;
+  }
+}
+
 /** Create or update the single record of a collection and keep the local copy in step. */
 export async function upsertFirst(collection: string, list_: Rec[], data: Record<string, unknown>): Promise<Rec> {
   const existing = list_[0];
   if (existing) {
-    const r = await sa.data.update<Rec>(collection, existing.id, data);
+    const r = await ownWrite(collection, () => sa.data.update<Rec>(collection, existing.id, data));
     Object.assign(existing, r.record);
     return existing;
   }
-  const r = await sa.data.create<Rec>(collection, data);
+  const r = await ownWrite(collection, () => sa.data.create<Rec>(collection, data));
   list_.unshift(r.record);
   return r.record;
 }
 
 export async function createRec(collection: string, list_: Rec[], data: Record<string, unknown>): Promise<Rec> {
-  const r = await sa.data.create<Rec>(collection, data);
+  const r = await ownWrite(collection, () => sa.data.create<Rec>(collection, data));
   list_.unshift(r.record);
   return r.record;
 }
 
 export async function updateRec(collection: string, list_: Rec[], id: string, data: Record<string, unknown>): Promise<Rec> {
-  const r = await sa.data.update<Rec>(collection, id, data);
+  const r = await ownWrite(collection, () => sa.data.update<Rec>(collection, id, data));
   const at = list_.findIndex((x) => x.id === id);
   if (at >= 0) list_[at] = { ...list_[at]!, ...r.record };
   return r.record;
@@ -247,8 +274,20 @@ export async function saveSettings(patch: Record<string, unknown>): Promise<void
   await upsertFirst('stride_settings', S.settings, { units: 'imperial', weather_swap: true, shoes: [], ...settings(), ...patch });
 }
 
-export async function saveGoal(patch: Record<string, unknown>): Promise<void> {
+/** All stride_goals writes go through one queue so a later write never races an earlier one. */
+let goalChain: Promise<void> = Promise.resolve();
+function queueGoal(run: () => Promise<void>): Promise<void> {
+  const next = goalChain.then(run);
+  goalChain = next.catch(() => undefined);
+  return next;
+}
+
+async function writeGoal(patch: Record<string, unknown>): Promise<void> {
   await upsertFirst('stride_goals', S.goals, { event_name: BOSTON_2028.event_name, event_type: BOSTON_2028.event_type, event_date: BOSTON_2028.event_date, target: {}, phases: {}, ...goal(), ...patch });
+}
+
+export function saveGoal(patch: Record<string, unknown>): Promise<void> {
+  return queueGoal(() => writeGoal(patch));
 }
 
 // ---------------------------------------------------------------- plan (stored in stride_goals.phases)
@@ -275,10 +314,12 @@ function loadPlan(): void {
 }
 
 export async function savePlan(seeded?: string[]): Promise<void> {
-  const phases = obj(goal().phases);
-  const seededWeeks = seeded ?? arr(phases.seeded_weeks);
   try {
-    await saveGoal({ phases: { ...phases, plan: S.plan, seeded_weeks: seededWeeks } });
+    await queueGoal(async () => {
+      const phases = obj(goal().phases);
+      const seededWeeks = seeded ?? arr(phases.seeded_weeks);
+      await writeGoal({ phases: { ...phases, plan: S.plan, seeded_weeks: seededWeeks } });
+    });
   } catch {
     ui.toast('The plan change was kept on this screen but could not be saved. Try again.');
   }

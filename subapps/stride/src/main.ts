@@ -8,7 +8,7 @@ import { logView } from './log.ts';
 import { closeOnsetSheet } from './onset-sheet.ts';
 import { planView } from './plan.ts';
 import { startWorkout } from './strength-view.ts';
-import { TABS, S, horizonNow, loadAll, loadCollections, openProposals, sa, todaySessions, ui, type LogTab, type Tab, type ToastOpts } from './store.ts';
+import { TABS, S, consumeOwnEcho, horizonNow, loadAll, loadCollections, openProposals, sa, todaySessions, ui, type LogTab, type Tab, type ToastOpts } from './store.ts';
 import { todayView } from './today.ts';
 import { trendsView } from './trends.ts';
 import { skeleton } from './widgets.ts';
@@ -144,6 +144,7 @@ function subscribeLive(): void {
   };
   for (const c of LIVE) {
     void sa.data.subscribe(c, () => {
+      if (consumeOwnEcho(c)) return;
       dirty.add(c);
       if (timer) clearTimeout(timer);
       timer = setTimeout(flush, 80);
