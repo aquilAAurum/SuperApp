@@ -999,4 +999,41 @@ test.describe('Contacts subapp', () => {
       await scanAxe(page);
     }
   });
+
+  test('0.9.1: the card uses an opaque combobox (no datalist), commits a company only on pick, keeps full-width rows, and gives the keyboard room', async ({ page, server }) => {
+    await page.setViewportSize({ width: 390, height: 800 });
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    seedV21(server);
+    await openWith(page, 7);
+    const f = contacts(page);
+    await openAva(page);
+
+    await expect(f.locator('datalist')).toHaveCount(0);
+    const org = f.getByLabel('Organization', { exact: true });
+    await org.fill('');
+    await org.pressSequentially('Acm', { delay: 30 });
+    const opt = f.getByRole('option', { name: 'Acme Corp' });
+    await expect(opt).toBeVisible();
+    await expect(f.locator('#tabs')).toBeHidden(); // c-editing: the tab bar steps aside for the keyboard
+    // Half-typed text is not auto-saved (no garbage org, no "Saved." toast).
+    await page.waitForTimeout(1300);
+    expect(server.ops.liveRecords('contacts_people').find((p) => p.id === id('pava'))?.current_org).toBe(id('northwind'));
+    await expect(f.locator('#toast')).toBeHidden();
+    await opt.click();
+    await expect(org).toHaveValue('Acme Corp');
+    await expect.poll(() => server.ops.liveRecords('contacts_people').find((p) => p.id === id('pava'))?.current_org, { timeout: 15_000 }).toBe(id('acme'));
+    await expect(f.locator('#toast')).toBeVisible();
+    expect((await f.locator('#toast').boundingBox())!.height).toBeLessThanOrEqual(56);
+
+    const strip = await f.getByTestId('doc-strip').boundingBox();
+    const prior = await f.getByTestId('prior-org').boundingBox();
+    expect(prior!.width).toBeGreaterThan(strip!.width * 0.9);
+
+    for (const t of ['light', 'dark'] as const) {
+      await theme(page, t);
+      await org.fill('Nor');
+      await expect(f.getByRole('option', { name: 'Northwind Foods' })).toBeVisible();
+      await scanAxe(page);
+    }
+  });
 });
