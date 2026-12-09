@@ -26,11 +26,11 @@
     ]
   },
   "collections": [
-    "home_assets",
-    "home_pm_rules",
-    "home_tasks",
-    "home_service_logs",
-    "home_weather_state"
+    "tasks_assets",
+    "tasks_pm_rules",
+    "tasks_items",
+    "tasks_service_logs",
+    "tasks_weather_state"
   ],
   "events": {
     "emits": [],

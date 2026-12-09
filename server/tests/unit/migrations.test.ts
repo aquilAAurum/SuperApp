@@ -83,7 +83,7 @@ describe('1766800000_stride.js', () => {
 // SA-2026-018 (P3-1 S1, T-109): Home Director collections are owner-only synced, ops-only writes, no cost/root-cause fields (HD-Q6).
 describe('1766900000_home_director.js', () => {
   const src = readFileSync(join(dir, '1766900000_home_director.js'), 'utf8');
-  const names = ['home_assets', 'home_pm_rules', 'home_tasks', 'home_service_logs', 'home_weather_state'];
+  const names = ['tasks_assets', 'tasks_pm_rules', 'tasks_items', 'tasks_service_logs', 'tasks_weather_state'];
   const block = (name: string) => {
     const start = src.indexOf(`"${name}",`);
     expect(start, name).toBeGreaterThan(-1);
@@ -111,14 +111,14 @@ describe('1766900000_home_director.js', () => {
     expect(src).toContain('const CATEGORY = ["hvac", "plumbing", "appliances", "electrical", "exterior", "lawn", "vehicles", "safety"]');
     expect(src).toContain('const CRIT = ["protect", "keep_running", "nice"]');
     expect(src).toContain('const WHO = ["nick", "partner", "either", "kid1", "kid2", "outsource"]');
-    expect(block('home_assets')).toContain('"running", "issue_open", "out_of_service"');
-    expect(block('home_tasks')).toContain('"task", "chore", "pm", "issue", "outsource_call"');
-    expect(block('home_tasks')).toContain('"none", "after_completion", "fixed"');
-    expect(block('home_tasks')).toContain('"usable", "check_before_next_use", "out_of_service"');
+    expect(block('tasks_assets')).toContain('"running", "issue_open", "out_of_service"');
+    expect(block('tasks_items')).toContain('"task", "chore", "pm", "issue", "outsource_call"');
+    expect(block('tasks_items')).toContain('"none", "after_completion", "fixed"');
+    expect(block('tasks_items')).toContain('"usable", "check_before_next_use", "out_of_service"');
   });
 
-  it('keeps home_service_logs free of root-cause, receipt and cost fields (HD-Q6)', () => {
-    const b = block('home_service_logs');
+  it('keeps tasks_service_logs free of root-cause, receipt and cost fields (HD-Q6)', () => {
+    const b = block('tasks_service_logs');
     for (const f of ['asset', 'task', 'occurred_on', 'summary', 'actor', 'contractor_name', 'issue_pattern']) expect(b, f).toContain(`"${f}"`);
     expect(b).not.toMatch(/root|cause|cost|receipt|price|amount/i);
   });

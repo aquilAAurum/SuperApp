@@ -3,7 +3,7 @@
 // App collections are prefixed `home_`, carry the synced-collection conventions (version / deleted /
 // owner / origin_device) and are written ONLY through POST /api/sa/ops (null create/update/delete rules,
 // owner-only reads). Dates are the owner's local calendar day as `YYYY-MM-DD`.
-// HD-Q6: home_service_logs deliberately has NO root-cause, receipt or cost fields.
+// HD-Q6: tasks_service_logs deliberately has NO root-cause, receipt or cost fields.
 migrate(
   (app) => {
     const OWNER = "@request.auth.id != '' && owner = @request.auth.id";
@@ -45,7 +45,7 @@ migrate(
     const PATTERN = ["specific", "repetitive"];
 
     app.save(
-      synced("home_assets", [
+      synced("tasks_assets", [
         text("name", 120),
         select("category", CATEGORY, true),
         text("location", 120),
@@ -65,7 +65,7 @@ migrate(
     );
 
     app.save(
-      synced("home_pm_rules", [
+      synced("tasks_pm_rules", [
         text("asset", 40),
         text("title", 160),
         select("category", CATEGORY),
@@ -83,7 +83,7 @@ migrate(
 
     app.save(
       synced(
-        "home_tasks",
+        "tasks_items",
         [
           select("kind", ["task", "chore", "pm", "issue", "outsource_call"], true),
           text("title", 200),
@@ -109,13 +109,13 @@ migrate(
           text("agenda_event_id", 40),
           day("completed_on"),
         ],
-        ["CREATE INDEX idx_home_tasks_owner_status ON home_tasks (owner, status)"],
+        ["CREATE INDEX idx_tasks_items_owner_status ON tasks_items (owner, status)"],
       ),
     );
 
     app.save(
       synced(
-        "home_service_logs",
+        "tasks_service_logs",
         [
           text("asset", 40),
           text("task", 40),
@@ -125,20 +125,20 @@ migrate(
           text("contractor_name", 120),
           select("issue_pattern", PATTERN),
         ],
-        ["CREATE INDEX idx_home_service_logs_owner_asset ON home_service_logs (owner, asset)"],
+        ["CREATE INDEX idx_tasks_service_logs_owner_asset ON tasks_service_logs (owner, asset)"],
       ),
     );
 
     app.save(
       synced(
-        "home_weather_state",
+        "tasks_weather_state",
         [text("key", 120), num("season_year", 2000, 2200), select("status", ["suppressed", "dismissed"]), text("cap_id", 200), day("updated_on")],
-        ["CREATE INDEX idx_home_weather_state_owner_key ON home_weather_state (owner, key)"],
+        ["CREATE INDEX idx_tasks_weather_state_owner_key ON tasks_weather_state (owner, key)"],
       ),
     );
   },
   (app) => {
-    for (const name of ["home_weather_state", "home_service_logs", "home_tasks", "home_pm_rules", "home_assets"]) {
+    for (const name of ["tasks_weather_state", "tasks_service_logs", "tasks_items", "tasks_pm_rules", "tasks_assets"]) {
       app.delete(app.findCollectionByNameOrId(name));
     }
   },

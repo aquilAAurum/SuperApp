@@ -76,7 +76,7 @@ export function rulesByTier(): Record<Criticality, StarterRule[]> {
   return out;
 }
 
-/** A `home_pm_rules` row (without asset/owner markers) for a chosen starter rule. */
+/** A `tasks_pm_rules` row (without asset/owner markers) for a chosen starter rule. */
 export function pmRuleRow(rule: StarterRule, asset = ''): Record<string, unknown> {
   return {
     asset,

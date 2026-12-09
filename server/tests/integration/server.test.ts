@@ -846,17 +846,17 @@ describe('The Aerie server archive (SA-2026-014 §8, ADR-023, AE-05, AE-06, AE-1
 
   it('P3-1 T-109: home_* collections take writes through ops only and are owner-isolated', async () => {
     const id = rid();
-    const made = await post(owner, 'home_tasks', id, 'create', { kind: 'task', title: 'Change HVAC filter', status: 'open', soft_window: 'this_week', recurrence_mode: 'after_completion', interval_days: 90 });
+    const made = await post(owner, 'tasks_items', id, 'create', { kind: 'task', title: 'Change HVAC filter', status: 'open', soft_window: 'this_week', recurrence_mode: 'after_completion', interval_days: 90 });
     expect(made.status).toBe(200);
     expect(made.body.record).toMatchObject({ id, version: 1, kind: 'task', soft_window: 'this_week', interval_days: 90 });
-    expect((await post(owner, 'home_tasks', rid(), 'create', { kind: 'bogus', title: 'x' })).status).toBe(400);
-    for (const c of ['home_assets', 'home_pm_rules', 'home_tasks', 'home_service_logs', 'home_weather_state']) {
+    expect((await post(owner, 'tasks_items', rid(), 'create', { kind: 'bogus', title: 'x' })).status).toBe(400);
+    for (const c of ['tasks_assets', 'tasks_pm_rules', 'tasks_items', 'tasks_service_logs', 'tasks_weather_state']) {
       expect((await api(`/api/collections/${c}/records`, { token: owner, body: { owner: ownerId, version: 1 } })).status, c).toBe(403);
     }
-    expect((await api(`/api/collections/home_tasks/records/${id}`, { token: owner })).status).toBe(200);
-    expect((await api(`/api/collections/home_tasks/records/${id}`, { token: other })).status).toBe(404);
-    expect((await api('/api/collections/home_tasks/records', { token: other })).body.items).toEqual([]);
-    expect((await post(other, 'home_tasks', id, 'update', { title: 'hijack' }, 1)).status).toBe(404);
+    expect((await api(`/api/collections/tasks_items/records/${id}`, { token: owner })).status).toBe(200);
+    expect((await api(`/api/collections/tasks_items/records/${id}`, { token: other })).status).toBe(404);
+    expect((await api('/api/collections/tasks_items/records', { token: other })).body.items).toEqual([]);
+    expect((await post(other, 'tasks_items', id, 'update', { title: 'hijack' }, 1)).status).toBe(404);
   });
 
   it('P2-7 T-106b: core_nutrition_day is owner-readable, refuses client writes directly and through ops, and projects numbers only', async () => {
