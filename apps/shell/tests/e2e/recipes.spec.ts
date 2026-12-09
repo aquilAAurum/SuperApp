@@ -148,7 +148,7 @@ test.describe('Recipe Book + EatWell bridge', () => {
     await f.getByRole('button', { name: 'Close', exact: true }).last().click();
     // Demoting the conflicting dish clears the coverage failure (Maybe dishes are not counted).
     await f.getByTestId('section-confirmed').getByTestId('move').click();
-    await expect(f.getByTestId('coverage')).not.toContainText('0 safe');
+    await expect(f.getByTestId('coverage')).not.toContainText('of 1 confirmed');
   });
 
   // RB-7, RB-8, T-101: explicit review modal → bus.emit → EatWell's durable consumer, once.
