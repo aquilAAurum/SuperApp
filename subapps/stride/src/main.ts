@@ -7,6 +7,7 @@ import { publish } from './glance.ts';
 import { logView } from './log.ts';
 import { closeOnsetSheet } from './onset-sheet.ts';
 import { planView } from './plan.ts';
+import { startWorkout } from './strength-view.ts';
 import { TABS, S, horizonNow, loadAll, openProposals, sa, todaySessions, ui, type LogTab, type Tab, type ToastOpts } from './store.ts';
 import { todayView } from './today.ts';
 import { trendsView } from './trends.ts';
@@ -115,6 +116,37 @@ function openRoute(route: string): void {
   go(hit.id, hit.id === 'log' && (log === 'strength' || log === 'endurance' || log === 'weighin') ? log : undefined);
 }
 
+const LIVE = ['stride_activities', 'stride_workouts', 'stride_readiness', 'stride_body_comp', 'stride_goals', 'stride_settings', 'core_nutrition_day', 'core_forecast'];
+
+/** A workout opened before the first pull finished has no history and no user input: rebuild its rows from synced data. */
+function refreshPristineWorkout(): void {
+  const w = S.workout;
+  if (!w || w.summary || w.sessionId !== null) return;
+  if (!w.rows.every((r) => r.from === null && r.sets.every((s) => !s.done))) return;
+  if (w.rows.some((r) => r.sets.length > 0 || r.onsets.length > 0)) return;
+  startWorkout(w.template.id);
+}
+
+/** Live sync: the local mirror fills asynchronously after the first list(), so reload (debounced) when records arrive. Drafts (cardio, check-in, import) live outside loadAll's state and are untouched. */
+function subscribeLive(): void {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let loading: Promise<void> = Promise.resolve();
+  const flush = (): void => {
+    timer = null;
+    loading = loading.then(async () => {
+      await loadAll();
+      refreshPristineWorkout();
+      render();
+    }).catch(() => undefined);
+  };
+  for (const c of LIVE) {
+    void sa.data.subscribe(c, () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(flush, 80);
+    }, {}).catch(() => undefined);
+  }
+}
+
 async function main(): Promise<void> {
   ui.render = render;
   ui.toast = toast;
@@ -128,6 +160,7 @@ async function main(): Promise<void> {
   sa.app.onNavigate((e) => openRoute(e.route));
   sa.data.onSyncFailed(() => toast('A change needs attention. Open the Sync centre.'));
   await loadAll();
+  subscribeLive();
   const start = await sa.app.getContext().catch(() => null);
   if (start && start.route !== '/') openRoute(start.route);
   else render();

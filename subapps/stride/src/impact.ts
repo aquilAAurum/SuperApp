@@ -123,7 +123,7 @@ function skipDeltas(session: PlannedSession, ctx: ImpactContext): { paceDays: nu
   const fraction = Math.min(1, Math.max(0, session.minutes) / weekly);
   const paceDays = Math.max(1, Math.round(fraction * PACE_DAYS_PER_WEEK_OF_VOLUME));
   const rate = ctx.weightRateKgPerWeek;
-  const losing = typeof rate === 'number' && rate < -0.05 && (ctx.goalWeightKg == null || ctx.currentWeightKg == null || ctx.currentWeightKg > ctx.goalWeightKg);
+  const losing = typeof rate === 'number' && rate < -0.05 && (ctx.goalWeightKg === null || ctx.goalWeightKg === undefined || ctx.currentWeightKg === null || ctx.currentWeightKg === undefined || ctx.currentWeightKg > ctx.goalWeightKg);
   if (!losing) return { paceDays, weightWeeks: null };
   const kg = (session.minutes * KCAL_PER_MIN[session.world]) / KCAL_PER_KG;
   const weeks = Math.max(0.5, roundHalf(kg / Math.abs(rate as number)));

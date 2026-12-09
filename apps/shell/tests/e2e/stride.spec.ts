@@ -103,7 +103,7 @@ test.describe('Stride subapp', () => {
     await sheet.getByRole('radio', { name: 'Severity 6 of 10' }).click();
     await expect(sheet.getByText('If pain is sharp or lasts more than a few days, check with a clinician.')).toHaveCount(0);
     await sheet.getByRole('radio', { name: 'Severity 8 of 10' }).click();
-    await expect(sheet.getByText('If pain is sharp or lasts more than a few days, check with a clinician.')).toBeVisible();
+    await expect(sheet.getByRole('note').getByText('If pain is sharp or lasts more than a few days, check with a clinician.')).toBeVisible();
     await axe(page);
     await sheet.getByRole('button', { name: 'Save onset' }).click();
     await expect(f.getByText(/Pain · .*Hamstring/)).toBeVisible();
@@ -172,7 +172,8 @@ test.describe('Stride subapp', () => {
       await (await chooser).setFiles(files);
     };
     await pick();
-    await expect(f.getByRole('heading', { name: /Found 2 · 0 already in Stride · 0 merged/ })).toBeVisible({ timeout: 10_000 });
+    await expect(f.getByRole('heading', { name: /Found 2 sessions, 0 already in Stride, 0 merged/ })).toBeVisible({ timeout: 10_000 });
+    await expect(f.locator('#import-title')).toHaveText('Found 2 · 0 already in Stride · 0 merged');
     await axe(page);
     await f.getByRole('button', { name: 'Import 2 new' }).click();
     await expect.poll(() => server.ops.liveRecords('stride_activities').length, { timeout: 15_000 }).toBe(2);

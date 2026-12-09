@@ -165,7 +165,7 @@ export type EventEdit = { ok: true; event_name: string; event_date: string } | {
 
 /** The 1-tap target event editor: a short name and a future calendar date. */
 export function validateTargetEvent(name: string, date: string, today: string): EventEdit {
-  const clean = name.replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, 60);
+  const clean = [...name].filter((c) => c.charCodeAt(0) > 0x1f && c !== '<' && c !== '>').join('').trim().slice(0, 60);
   if (!clean) return { ok: false, error: 'Give the event a name.' };
   if (!isYmd(date)) return { ok: false, error: 'Use a date like 2028-04-17.' };
   if (daysBetween(today, date) <= 0) return { ok: false, error: 'Pick a date in the future.' };
