@@ -778,7 +778,6 @@ async function changePriorOrgs(id: string, next: string[], change: { add?: strin
     if (change.add) trailFor = id;
     toast(change.add ? 'Prior organization added.' : 'Prior organization removed.', 'ok', { label: 'Undo', run: () => void runWrites(undo).then(() => render(false)).catch(() => toast("Couldn't undo.", 'error')) });
     render(false);
-    document.querySelector<HTMLElement>('[data-testid="prior-org-input"]')?.focus();
   } catch (err) {
     toast(`Couldn't save (${err instanceof BridgeError ? err.code : 'UNKNOWN'}). Try again.`, 'error');
   }
@@ -794,7 +793,6 @@ async function changeInterests(id: string, next: string[], added: boolean): Prom
     if (added) trailFor = id;
     toast(added ? 'Interest added.' : 'Interest removed.', 'ok', { label: 'Undo', run: () => void runWrites([{ op: 'update', collection: COLLECTIONS.people, id: p.id, data: { interests: was } }]).then(() => render(false)).catch(() => toast("Couldn't undo.", 'error')) });
     render(false);
-    document.querySelector<HTMLElement>('[data-testid="interest-input"]')?.focus();
   } catch (err) {
     toast(`Couldn't save (${err instanceof BridgeError ? err.code : 'UNKNOWN'}). Try again.`, 'error');
   }
