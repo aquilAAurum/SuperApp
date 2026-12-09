@@ -10,7 +10,22 @@ import { sanitizeText } from './model.ts';
 const TIERS: readonly Criticality[] = ['protect', 'keep_running', 'nice'];
 const CAT_LABEL: Record<string, string> = { hvac: 'HVAC', plumbing: 'Plumbing & Water', appliances: 'Appliances', electrical: 'Electrical & Power', exterior: 'Exterior & Roof', lawn: 'Lawn & Yard', vehicles: 'Vehicles', safety: 'Safety' };
 
-const isAdded = (r: StarterRule): boolean => S.rules.some((x) => x.deleted !== true && str(x.title) === r.title);
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+/** Bridge writes are capped (~50 req/s): retry a RATE_LIMITED write once after a short pause. */
+async function paced<T>(write: () => Promise<T>): Promise<T> {
+  try {
+    return await write();
+  } catch (e) {
+    const msg = e instanceof Error ? `${e.name} ${e.message}` : String(e);
+    const code = (e as { code?: unknown } | null)?.code;
+    if (code !== 'RATE_LIMITED' && !msg.includes('RATE_LIMITED')) throw e;
+    await sleep(300);
+    return write();
+  }
+}
+
+const isAdded =(r: StarterRule): boolean => S.rules.some((x) => x.deleted !== true && str(x.title) === r.title);
 
 export function openStarterKit(): void {
   const byTier = rulesByTier();
@@ -99,7 +114,8 @@ export function openStarterKit(): void {
           const matches = assets().filter((a) => a.category === r.category);
           const assetId = matches.length === 1 ? matches[0]!.id : '';
           const ruleId = newId();
-          await createRec('tasks_pm_rules', pmRuleRow(r, assetId), ruleId);
+          if (ruleIds.length > 0 && ruleIds.length % 4 === 0) await sleep(40);
+          await paced(() => createRec('tasks_pm_rules', pmRuleRow(r, assetId), ruleId));
           ruleIds.push(ruleId);
           const t: HomeTask = {
             id: newId(),
@@ -117,7 +133,7 @@ export function openStarterKit(): void {
             ...(r.notes ? { notes: r.notes } : {}),
             ...(assetId ? { asset: assetId } : {}),
           };
-          await putTask(t);
+          await paced(() => putTask(t));
           taskIds.push(t.id);
         }
       } catch {

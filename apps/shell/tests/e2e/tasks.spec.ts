@@ -6,7 +6,7 @@ import { expect, signIn, test, type MockServer } from './fixtures.ts';
 // Home Director P3-1 (SA-2026-018) inside the real shell, against the mocked server (HD-1..HD-6, HD-8, HD-10).
 // The clock is pinned: Wed 2026-12-09 10:00 America/New_York (clock is never frozen around file choosers: none are used).
 const hd = (page: Page) => page.frameLocator('iframe[data-app-id="tasks"]');
-const NOW = new Date(2026, 11, 9, 10, 0);
+const NOW = new Date('2026-12-09T10:00:00-05:00');
 const TODAY = '2026-12-09';
 const SAFETY = 'Follow manufacturer safety instructions; contact a licensed technician for gas, electrical, or structural issues.';
 
@@ -23,7 +23,7 @@ const items = (server: MockServer) => server.ops.liveRecords('tasks_items');
 const byTitle = (server: MockServer, title: string) => items(server).filter((t) => t.title === title);
 
 async function openTasks(page: Page): Promise<void> {
-  await page.clock.setFixedTime(NOW);
+  await page.clock.install({ time: NOW });
   await signIn(page);
   await page.getByTestId('tile-tasks').click();
   await expect(hd(page).getByRole('heading', { level: 1, name: /^Today · / })).toBeVisible({ timeout: 15_000 });
@@ -83,7 +83,7 @@ test.describe('Home Director subapp', () => {
     expect(byTitle(server, 'Book dentist')[0]?.hard_due_on).toBe('2026-12-31'); // the flip never touches the hard deadline
 
     // Floating every! 7: the next due date is counted from the real completion day; exactly one open copy.
-    await f.getByRole('button', { name: 'Done: Wipe down grill' }).click();
+    await f.getByRole('checkbox', { name: 'Done: Wipe down grill' }).click();
     await expect(toast(page)).toContainText('Done · Wipe down grill.');
     await expect(toast(page)).toContainText('Next: Dec 16.');
     await expect.poll(() => byTitle(server, 'Wipe down grill').length, { timeout: 15_000 }).toBe(2);
@@ -166,7 +166,7 @@ test.describe('Home Director subapp', () => {
     await openTasks(page);
     const f = hd(page);
 
-    await f.getByRole('button', { name: 'Done: Replace furnace filter' }).click();
+    await f.getByRole('checkbox', { name: 'Done: Replace furnace filter' }).click();
     await expect(toast(page)).toContainText('Done · Replace furnace filter.');
     await toast(page).getByRole('button', { name: '+ Flag issue' }).click();
     const flag = dialog(page, /Flag an issue with Furnace/);
@@ -182,7 +182,7 @@ test.describe('Home Director subapp', () => {
 
     // The next recurrence carries the pre-use heads-up.
     await tab(page, 'Upcoming').click();
-    await expect(f.locator('.task', { hasText: 'Replace furnace filter' }).getByRole('button', { name: /Open issue on Furnace/ })).toBeVisible();
+    await expect(f.locator('.task', { hasText: 'Replace furnace filter' }).getByRole('button', { name: /Open issue:.*Furnace/ })).toBeVisible();
 
     // Assets: repetitive chip, then Out of service from the equipment detail.
     await tab(page, 'Home Assets').click();

@@ -131,7 +131,7 @@ export function taskRow(t: HomeTask, mode: 'today' | 'upcoming'): HTMLElement {
         note ? h('p', { class: 'muted small' }, note) : null,
         ...warns.map((w) => {
           const note = w.text.replace('⚠ Open issue: ', '');
-          return h('button', { type: 'button', class: 'badge', 'aria-label': `Open issue on ${a?.name ?? 'equipment'}: ${note}. View.`, onclick: () => (a ? openAssetDetail(a.id) : undefined) }, glyph('⚠'), ` Open issue: ${note}`);
+          return h('button', { type: 'button', class: 'badge', 'aria-label': `Open issue: ${note} (${a?.name ?? 'equipment'}). View.`, onclick: () => (a ? openAssetDetail(a.id) : undefined) }, glyph('⚠'), ` Open issue: ${note}`);
         }),
       ),
     ),

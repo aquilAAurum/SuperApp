@@ -26,7 +26,7 @@ describe('buildGlance (T-109, D18: neutral glance)', () => {
   it('sanitises the title (control and bidi characters) and bounds the length', () => {
     const dirty = `Fix${String.fromCharCode(0)}${String.fromCharCode(0x202e)} gate\n${'x'.repeat(300)}`;
     const g = buildGlance({ today: TODAY, count: 1, firstTitle: dirty });
-    expect(g.detail).not.toMatch(/[\u0000-\u001f‮]/);
+    expect([...g.detail].every((ch) => ch.charCodeAt(0) >= 0x20 && ch.charCodeAt(0) !== 0x202e)).toBe(true);
     expect(g.detail.length).toBeLessThanOrEqual(120);
     expect(g.detail.startsWith('Next: Fix gate ')).toBe(true);
   });
