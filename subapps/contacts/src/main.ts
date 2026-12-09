@@ -217,17 +217,19 @@ let comboSeq = 0;
 const orgTitles = (m: Model): string[] => [...m.entities.values()].filter((x) => x.kind === 'organization' && !x.is_ghost).map((x) => x.title).sort((a, b) => a.localeCompare(b));
 
 /** Mobile keyboard breathing room: while an editable field in #main has focus, the tab bar steps aside (CSS: body.c-editing). */
+const isEditableInMain = (el: EventTarget | null): el is HTMLElement => el instanceof HTMLElement && !!el.closest('#main') && (el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement || (el instanceof HTMLInputElement && !['checkbox', 'radio', 'button', 'submit'].includes(el.type)));
+/** Re-derive body.c-editing from the real focus: a re-render detaches the focused input without firing focusout. */
+function syncEditing(): void {
+  document.body.classList.toggle('c-editing', isEditableInMain(document.activeElement));
+}
 {
-  const editable = (el: EventTarget | null): el is HTMLElement => el instanceof HTMLElement && !!el.closest('#main') && (el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement || (el instanceof HTMLInputElement && !['checkbox', 'radio', 'button', 'submit'].includes(el.type)));
   document.addEventListener('focusin', (ev) => {
-    if (!editable(ev.target)) return;
+    if (!isEditableInMain(ev.target)) return;
     document.body.classList.add('c-editing');
     if (ev.target instanceof HTMLInputElement) ev.target.scrollIntoView?.({ block: 'nearest' });
   });
   document.addEventListener('focusout', () => {
-    window.setTimeout(() => {
-      if (!editable(document.activeElement)) document.body.classList.remove('c-editing');
-    }, 150);
+    window.setTimeout(syncEditing, 150);
   });
 }
 
@@ -3508,6 +3510,7 @@ function render(moveFocus: boolean): void {
   lastScreen = screenKey;
   const nodes = view.name === 'today' ? renderToday(model) : view.name === 'people' ? renderPeople(model, moveFocus) : view.name === 'settings' ? renderSettings(model) : view.name === 'share' ? renderShare(model, view.parsed, view.match) : view.name === 'new' ? renderNew(view.prefill) : view.name === 'link' ? renderLink(model, view.from, view.back) : renderCard(model, view.id, view.mode);
   main.replaceChildren(...nodes);
+  syncEditing();
   main.dataset.view = view.name;
   syncRailPadding();
   if (keepY !== null) window.scrollTo(0, keepY);
