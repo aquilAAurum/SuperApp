@@ -85,20 +85,32 @@ export interface GlanceData {
 
 const same = (a: Rec, want: Record<string, unknown>): boolean => Object.entries(want).every(([k, v]) => (a[k] ?? undefined) === v);
 
-async function upsert(data: GlanceData, collection: string, existing: Rec | undefined, want: Record<string, unknown>): Promise<void> {
-  if (!existing) await data.create(collection, want);
-  else if (!same(existing, want)) await data.update(collection, existing.id, want);
+/** Upserts and keeps the cached list in step with the returned record, so later publishes skip re-listing. */
+async function upsert(data: GlanceData, collection: string, cache: Rec[], existing: Rec | undefined, want: Record<string, unknown>): Promise<void> {
+  if (!existing) cache.push((await data.create(collection, want)).record);
+  else if (!same(existing, want)) {
+    const r = await data.update(collection, existing.id, want);
+    const at = cache.indexOf(existing);
+    if (at >= 0) cache[at] = { ...existing, ...r.record };
+  }
 }
+
+// Per data-API instance: the first publish lists both collections, later ones reuse the cached rows.
+const cache = new WeakMap<GlanceData, { glances: Rec[]; agenda: Rec[] }>();
 
 /** Writes today's glance and today's planned sessions. Idempotent; best effort (callers ignore failures). */
 export async function publish(data: GlanceData, input: GlanceInput, sessions: readonly SessionLike[]): Promise<void> {
-  const glances = (await data.list('core_glances', { perPage: 200 })).items;
+  let c = cache.get(data);
+  if (!c) {
+    const glances = (await data.list('core_glances', { perPage: 200 })).items;
+    const agenda = (await data.list('core_agenda', { perPage: 500 })).items.filter((r) => r.source_app === 'stride');
+    c = { glances: [...glances], agenda: [...agenda] };
+    cache.set(data, c);
+  }
   const g = buildGlance(input);
-  await upsert(data, 'core_glances', glances.find((r) => r.app_id === 'stride' && r.key === g.key && r.date === g.date), { ...g });
-
-  const agenda = (await data.list('core_agenda', { perPage: 500 })).items.filter((r) => r.source_app === 'stride');
+  await upsert(data, 'core_glances', c.glances, c.glances.find((r) => r.app_id === 'stride' && r.key === g.key && r.date === g.date), { ...g });
   for (const s of sessions) {
     const want = buildAgenda(s);
-    await upsert(data, 'core_agenda', agenda.find((r) => r.source_key === want.source_key), { ...want });
+    await upsert(data, 'core_agenda', c.agenda, c.agenda.find((r) => r.source_key === want.source_key), { ...want });
   }
 }

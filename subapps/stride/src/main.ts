@@ -8,7 +8,7 @@ import { logView } from './log.ts';
 import { closeOnsetSheet } from './onset-sheet.ts';
 import { planView } from './plan.ts';
 import { startWorkout } from './strength-view.ts';
-import { TABS, S, horizonNow, loadAll, openProposals, sa, todaySessions, ui, type LogTab, type Tab, type ToastOpts } from './store.ts';
+import { TABS, S, horizonNow, loadAll, loadCollections, openProposals, sa, todaySessions, ui, type LogTab, type Tab, type ToastOpts } from './store.ts';
 import { todayView } from './today.ts';
 import { trendsView } from './trends.ts';
 import { skeleton } from './widgets.ts';
@@ -131,16 +131,20 @@ function refreshPristineWorkout(): void {
 function subscribeLive(): void {
   let timer: ReturnType<typeof setTimeout> | null = null;
   let loading: Promise<void> = Promise.resolve();
+  const dirty = new Set<string>();
   const flush = (): void => {
     timer = null;
+    const which = [...dirty];
+    dirty.clear();
     loading = loading.then(async () => {
-      await loadAll();
+      await loadCollections(which);
       refreshPristineWorkout();
       render();
     }).catch(() => undefined);
   };
   for (const c of LIVE) {
     void sa.data.subscribe(c, () => {
+      dirty.add(c);
       if (timer) clearTimeout(timer);
       timer = setTimeout(flush, 80);
     }, {}).catch(() => undefined);

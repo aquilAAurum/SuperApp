@@ -190,6 +190,33 @@ export async function loadAll(): Promise<void> {
   S.ready = true;
 }
 
+const KEY_OF: Record<string, 'activities' | 'workouts' | 'readiness' | 'bodyComp' | 'goals' | 'settings' | 'nutrition' | 'forecast'> = {
+  stride_activities: 'activities',
+  stride_workouts: 'workouts',
+  stride_readiness: 'readiness',
+  stride_body_comp: 'bodyComp',
+  stride_goals: 'goals',
+  stride_settings: 'settings',
+  core_nutrition_day: 'nutrition',
+  core_forecast: 'forecast',
+};
+
+/** Reloads only the named collections (one bridge call each), keeping derived state in step. */
+export async function loadCollections(which: readonly string[]): Promise<void> {
+  const names = which.filter((c) => c in KEY_OF);
+  if (names.length === 0) return;
+  S.today = localYmd();
+  const lists = await Promise.all(names.map(list));
+  names.forEach((c, i) => {
+    S[KEY_OF[c]!] = lists[i]!;
+  });
+  if (names.includes('stride_readiness')) {
+    const today = S.readiness.find((r) => r.date === S.today);
+    S.decisions = new Map(Object.entries(obj(obj(today?.adjustment).decisions)).filter(([, v]) => v === 'accepted' || v === 'kept') as [string, 'accepted' | 'kept'][]);
+  }
+  if (names.includes('stride_goals')) loadPlan();
+}
+
 /** Create or update the single record of a collection and keep the local copy in step. */
 export async function upsertFirst(collection: string, list_: Rec[], data: Record<string, unknown>): Promise<Rec> {
   const existing = list_[0];
