@@ -828,6 +828,44 @@ describe('The Aerie server archive (SA-2026-014 §8, ADR-023, AE-05, AE-06, AE-1
     }
   });
 
+  it('P2-7 ST-6: stride_* collections take writes through ops only and are owner-isolated (T-105)', async () => {
+    const id = rid();
+    const made = await post(owner, 'stride_activities', id, 'create', { sport: 'run', category: 'cardio', start: '2026-12-09T07:00:00Z', duration_s: 3000, distance_m: 8000, cadence_avg: 172, hr_zones: [10, 40, 30, 15, 5], onsets: [{ kind: 'discomfort', timing: 'mid', region: 'achilles', side: 'right', severity: 3, sharp: false, joint: false }] });
+    expect(made.status).toBe(200);
+    expect(made.body.record).toMatchObject({ id, version: 1, sport: 'run', cadence_avg: 172, hr_zones: [10, 40, 30, 15, 5] });
+    expect(made.body.record.onsets[0]).toMatchObject({ kind: 'discomfort', severity: 3 });
+    expect((await post(owner, 'stride_activities', rid(), 'create', { sport: 'run', category: 'swim', start: 'x' })).status).toBe(400);
+    for (const c of ['stride_activities', 'stride_workouts', 'stride_readiness', 'stride_recovery', 'stride_body_comp', 'stride_physiology', 'stride_goals', 'stride_settings']) {
+      expect((await api(`/api/collections/${c}/records`, { token: owner, body: { owner: ownerId, version: 1 } })).status, c).toBe(403);
+    }
+    expect((await api(`/api/collections/stride_activities/records/${id}`, { token: owner })).status).toBe(200);
+    expect((await api(`/api/collections/stride_activities/records/${id}`, { token: other })).status).toBe(404);
+    expect((await api('/api/collections/stride_activities/records', { token: other })).body.items).toEqual([]);
+    expect((await post(other, 'stride_activities', id, 'update', { sport: 'bike' }, 1)).status).toBe(404);
+  });
+
+  it('P2-7 T-106b: core_nutrition_day is owner-readable, refuses client writes directly and through ops, and projects numbers only', async () => {
+    const col = await api('/api/collections/core_nutrition_day', { token: su });
+    expect(col.status).toBe(200);
+    expect([col.body.createRule, col.body.updateRule, col.body.deleteRule]).toEqual([null, null, null]);
+    expect((await api('/api/collections/core_nutrition_day/records', { token: owner, body: { owner: ownerId, version: 1, date: '2026-12-01' } })).status).toBe(403);
+    for (const op of ['create', 'update', 'delete'] as const) {
+      const r = await post(owner, 'core_nutrition_day', 'abcdefghij12345', op, { date: '2026-12-01', intake_kcal: 1 }, op === 'create' ? undefined : 1);
+      expect(r.status, op).toBe(403);
+      expect(r.body.code).toBe('SCOPE_DENIED');
+    }
+    // The hook projects an EatWell entry and weight into the owner's day, with totals only.
+    const date = '2026-12-02';
+    expect((await post(owner, 'eatwell_entries', rid(), 'create', { date, meal: 'lunch', name: 'Private note meal', kcal: 640, protein_g: 40, carbs_g: 70 })).status).toBe(200);
+    expect((await post(owner, 'eatwell_weights', rid(), 'create', { date, kg: 77.5 })).status).toBe(200);
+    const mine = await api(`/api/collections/core_nutrition_day/records?filter=${encodeURIComponent(`date="${date}"`)}`, { token: owner });
+    expect(mine.body.items).toHaveLength(1);
+    expect(mine.body.items[0]).toMatchObject({ date, intake_kcal: 640, protein_g: 40, carbs_g: 70, logged_meals: 1, weight_kg: 77.5 });
+    expect(JSON.stringify(mine.body.items[0])).not.toContain('Private note meal');
+    expect((await api('/api/collections/core_nutrition_day/records', { token: other })).body.items).toEqual([]);
+    expect((await api(`/api/collections/core_nutrition_day/records/${mine.body.items[0].id}`, { token: other })).status).toBe(404);
+  });
+
   it('AE-06: reads are owner-only', async () => {
     const made = await api('/api/collections/aerie_items/records', { token: su, body: item({ title: 'Mine' }) });
     expect(made.status).toBe(200);

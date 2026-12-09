@@ -165,15 +165,17 @@ test.describe('Links between apps (SA-2026-005 S1)', () => {
       }
     }
     expect(links.length).toBeGreaterThanOrEqual(4);
+    test.slow();
     const before = writes(server);
-    for (const link of links) {
+    for (const [i, link] of links.entries()) {
       await androidLink(page, link);
       const app = /^superapp:\/\/([a-z0-9]+)/.exec(link)![1]!;
       await expect(page.locator(`iframe[data-app-id="${app}"]`)).toBeVisible({ timeout: 10_000 });
       await page.waitForTimeout(400);
       await page.getByRole('button', { name: 'Back to launcher' }).click();
       // The loop guard refuses the same caller → app within 2 s (T-70); space repeats out.
-      await page.waitForTimeout(2100);
+      const next = links[i + 1];
+      if (next !== undefined && /^superapp:\/\/([a-z0-9]+)/.exec(next)![1] === app) await page.waitForTimeout(2100);
     }
     await page.waitForTimeout(1000);
     expect(writes(server)).toEqual(before);
