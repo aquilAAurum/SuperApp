@@ -133,6 +133,104 @@ function h<K extends keyof HTMLElementTagNameMap>(tag: K, props: Record<string, 
 }
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
+/**
+ * An opaque in-app combobox (0.9.1). The native <datalist> renders as a broken transparent popup inside the Android
+ * WebView srcdoc frame, so every suggestion list is this one. The input must already sit in a parent; it is wrapped in place.
+ * Prefix matches first, then substring matches, top 8; nothing is shown for an empty query.
+ */
+function attachCombobox(input: HTMLInputElement, getOptions: () => string[], opts: { onPick?: (value: string) => void } = {}): HTMLElement {
+  const wrap = h('div', { class: 'c-cb' });
+  const listId = `cb-${++comboSeq}`;
+  const ul = h('ul', { id: listId, class: 'c-cb-list', role: 'listbox', 'aria-label': `${input.getAttribute('aria-label') ?? 'Suggestions'} suggestions`, hidden: true });
+  input.replaceWith(wrap);
+  wrap.append(input, ul);
+  input.setAttribute('role', 'combobox');
+  input.setAttribute('aria-autocomplete', 'list');
+  input.setAttribute('aria-controls', listId);
+  input.setAttribute('aria-expanded', 'false');
+  let shown: string[] = [];
+  let active = -1;
+  const close = () => {
+    ul.hidden = true;
+    shown = [];
+    active = -1;
+    input.setAttribute('aria-expanded', 'false');
+    input.removeAttribute('aria-activedescendant');
+  };
+  const paintActive = () => {
+    [...ul.querySelectorAll('[role="option"]')].forEach((o, i) => o.setAttribute('aria-selected', String(i === active)));
+    if (active >= 0) {
+      input.setAttribute('aria-activedescendant', `${listId}-${active}`);
+      ul.children[active]?.scrollIntoView?.({ block: 'nearest' });
+    } else input.removeAttribute('aria-activedescendant');
+  };
+  const pick = (value: string) => {
+    input.value = value;
+    close();
+    opts.onPick?.(value);
+  };
+  const refresh = () => {
+    const q = input.value.trim().toLowerCase();
+    if (!q) return close();
+    const all = [...new Set(getOptions())];
+    const starts = all.filter((o) => o.toLowerCase().startsWith(q));
+    const has = all.filter((o) => !o.toLowerCase().startsWith(q) && o.toLowerCase().includes(q));
+    const found = [...starts, ...has].slice(0, 8);
+    if (!found.length || (found.length === 1 && found[0]!.toLowerCase() === q)) return close();
+    shown = found;
+    active = -1;
+    ul.replaceChildren(
+      ...found.map((o, i) =>
+        h('li', { role: 'presentation' },
+          h('button', {
+            type: 'button', id: `${listId}-${i}`, role: 'option', class: 'c-cb-opt', tabindex: '-1', 'aria-selected': 'false', text: o,
+            onpointerdown: (ev: Event) => ev.preventDefault(),
+            onmousedown: (ev: Event) => ev.preventDefault(),
+            onclick: () => pick(o),
+          }))),
+    );
+    ul.hidden = false;
+    input.setAttribute('aria-expanded', 'true');
+  };
+  input.addEventListener('input', refresh);
+  input.addEventListener('focus', refresh);
+  input.addEventListener('blur', () => window.setTimeout(close, 0));
+  input.addEventListener('keydown', (ev) => {
+    if (ul.hidden || !shown.length) return;
+    if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+      ev.preventDefault();
+      active = (active + (ev.key === 'ArrowDown' ? 1 : -1) + shown.length) % shown.length;
+      paintActive();
+    } else if (ev.key === 'Enter' && active >= 0) {
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
+      pick(shown[active]!);
+    } else if (ev.key === 'Escape') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      close();
+    }
+  });
+  return wrap;
+}
+let comboSeq = 0;
+const orgTitles = (m: Model): string[] => [...m.entities.values()].filter((x) => x.kind === 'organization' && !x.is_ghost).map((x) => x.title).sort((a, b) => a.localeCompare(b));
+
+/** Mobile keyboard breathing room: while an editable field in #main has focus, the tab bar steps aside (CSS: body.c-editing). */
+{
+  const editable = (el: EventTarget | null): el is HTMLElement => el instanceof HTMLElement && !!el.closest('#main') && (el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement || (el instanceof HTMLInputElement && !['checkbox', 'radio', 'button', 'submit'].includes(el.type)));
+  document.addEventListener('focusin', (ev) => {
+    if (!editable(ev.target)) return;
+    document.body.classList.add('c-editing');
+    if (ev.target instanceof HTMLInputElement) ev.target.scrollIntoView?.({ block: 'nearest' });
+  });
+  document.addEventListener('focusout', () => {
+    window.setTimeout(() => {
+      if (!editable(document.activeElement)) document.body.classList.remove('c-editing');
+    }, 150);
+  });
+}
+
 // ------------------------------------------------------------------ state
 type CardMode = 'edit' | 'log' | 'departments' | 'contexts' | 'phone';
 type SharedProfile = Extract<ReturnType<typeof parseLinkedInShare>, { ok: true }>;
@@ -701,25 +799,27 @@ async function changeInterests(id: string, next: string[], added: boolean): Prom
 }
 
 /** A chip row (each chip removable) plus an input with autocomplete and an Add button. */
-function chipEditor(opts: { label: string; testid: string; items: { key: string; text: string }[]; listId: string; placeholder: string; removeLabel: (t: string) => string; onAdd: (typed: string) => boolean | Promise<boolean>; onRemove: (key: string) => void }): HTMLElement {
+function chipEditor(opts: { label: string; testid: string; items: { key: string; text: string }[]; options: () => string[]; placeholder: string; removeLabel: (t: string) => string; onAdd: (typed: string) => boolean | Promise<boolean>; onRemove: (key: string) => void }): HTMLElement {
   const chips = h('div', { class: 'c-ichips', role: 'group', 'aria-label': opts.label, 'data-testid': `${opts.testid}-chips` },
     ...opts.items.map((it) => h('span', { class: 'c-ichip', 'data-key': it.key }, it.text, h('button', { type: 'button', 'aria-label': opts.removeLabel(it.text), onclick: () => opts.onRemove(it.key) }, '×'))));
-  const input = h('input', { class: 'c-dc', 'aria-label': `Add: ${opts.label}`, maxLength: 200, autocomplete: 'off', placeholder: opts.placeholder, list: opts.listId, 'data-testid': `${opts.testid}-input` });
+  const input = h('input', { class: 'c-dc', 'aria-label': `Add: ${opts.label}`, maxLength: 200, autocomplete: 'off', placeholder: opts.placeholder, 'data-testid': `${opts.testid}-input` });
   const add = async () => {
     const t = input.value.trim();
     if (!t) return;
     if (await opts.onAdd(t)) input.value = '';
   };
   input.addEventListener('keydown', (ev) => {
-    if (ev.key === 'Enter') {
+    if (ev.key === 'Enter' && !input.hasAttribute('aria-activedescendant')) {
       ev.preventDefault();
       void add();
     }
   });
-  return h('div', { class: 'c-sf c-sf-wide', 'data-testid': opts.testid },
+  const out = h('div', { class: 'c-sf c-sf-wide', 'data-testid': opts.testid },
     h('span', { class: 'c-sf-pre', text: opts.label }),
     chips,
     h('div', { class: 'c-phone-search' }, input, h('button', { type: 'button', 'data-testid': `${opts.testid}-add`, 'aria-label': `Add to ${opts.label}`, onclick: () => void add() }, 'Add')));
+  attachCombobox(input, opts.options);
+  return out;
 }
 
 /** Editable prior organizations: right under Current organization on a Person card (C21-2). */
@@ -730,7 +830,7 @@ function priorOrgsPicker(m: Model, id: string): HTMLElement {
     label: 'Prior organizations',
     testid: 'prior-org',
     items: cur.map((o) => ({ key: o, text: m.entities.get(o)!.title })),
-    listId: 'doc-org-list',
+    options: () => orgTitles(model ?? m),
     placeholder: 'Add a former organization',
     removeLabel: (t) => `Remove ${t} from prior organizations`,
     onAdd: async (typed) => {
@@ -759,12 +859,11 @@ function interestsEditor(m: Model, id: string): HTMLElement {
   const cur = [...new Set(idList(p.interests).map(normalizeInterest).filter(Boolean))];
   const known = interestsRoster(m).map((r) => r.interest);
   return h('div', { class: 'c-sf c-sf-wide' },
-    h('datalist', { id: 'interest-list' }, ...known.slice(0, 500).map((t) => h('option', { value: t }))),
     chipEditor({
       label: 'Interests',
       testid: 'interest',
       items: cur.map((t) => ({ key: t, text: t })),
-      listId: 'interest-list',
+      options: () => known,
       placeholder: 'e.g. trail running',
       removeLabel: (t) => `Remove interest ${t}`,
       onAdd: async (typed) => {
@@ -863,17 +962,16 @@ function renderShare(m: Model, parsed: SharedProfile, matchId: string | null): N
   }
   // Unmatched: a pre-filled creation card; org / prior org / interest are optional extras.
   const name = h('input', { name: 'name', maxLength: 200, autocomplete: 'off', value: parsed.inferredName });
-  const org = isPerson ? h('input', { name: 'org', maxLength: 200, autocomplete: 'off', list: 'share-org-list', placeholder: 'Optional' }) : null;
-  const prior = isPerson ? h('input', { name: 'prior', maxLength: 200, autocomplete: 'off', list: 'share-org-list', placeholder: 'Optional' }) : null;
+  const org = isPerson ? h('input', { name: 'org', maxLength: 200, autocomplete: 'off', placeholder: 'Optional' }) : null;
+  const prior = isPerson ? h('input', { name: 'prior', maxLength: 200, autocomplete: 'off', placeholder: 'Optional' }) : null;
   const interest = isPerson ? h('input', { name: 'interest', maxLength: 60, autocomplete: 'off', placeholder: 'Optional' }) : null;
-  const orgList = h('datalist', { id: 'share-org-list' }, ...[...m.entities.values()].filter((x) => x.kind === 'organization' && !x.is_ghost).map((x) => x.title).sort((a, b) => a.localeCompare(b)).slice(0, 3000).map((t) => h('option', { value: t })));
   const form = h('form', { class: 'c-form', 'data-testid': 'share-new-form', 'aria-label': isPerson ? 'New contact from LinkedIn' : 'New organization from LinkedIn' },
     field('s-name', 'Name', name), urlLine,
     org ? field('s-org', 'Current organization (optional)', org) : null,
     prior ? field('s-prior', 'Prior organization (optional)', prior) : null,
     interest ? field('s-interest', 'Interest (optional)', interest) : null,
-    orgList,
     h('div', { class: 'c-actions' }, h('button', { type: 'submit', class: 'c-primary' }, 'Save'), cancel));
+  for (const inp of [org, prior]) if (inp) attachCombobox(inp, () => orgTitles(model ?? m));
   form.addEventListener('submit', (ev) => {
     ev.preventDefault();
     const title = name.value.trim().replace(/\s+/g, ' ').slice(0, 200);
@@ -1042,7 +1140,7 @@ function dl(rows: [string, string | null | undefined][], testid?: string): HTMLE
 
 function renderCard(m: Model, id: string, mode?: CardMode): Node[] {
   const e = m.entities.get(id);
-  const backBtn = h('button', { type: 'button', class: 'c-back', onclick: back }, '← Back');
+  const backBtn = h('button', { type: 'button', class: 'c-back', 'aria-label': '← Back', onclick: back }, '←');
   if (!e) return [backBtn, heading('Not found'), h('p', { class: 'c-empty', text: 'This record is no longer in Contacts.' })];
   const p = m.personByEntity.get(id);
   const o = m.orgByEntity.get(id);
@@ -1051,7 +1149,7 @@ function renderCard(m: Model, id: string, mode?: CardMode): Node[] {
   // P2-5 S2: people and organizations open as one editable document; the modes (log, edit…) keep their forms.
   const doc = !mode && (e.kind === 'person' || e.kind === 'organization') ? docCard(m, id) : null;
   const crm: Node[] = [];
-  const out: Node[] = doc ? [backBtn, doc.title, doc.strip] : [backBtn, heading(e.title)];
+  const out: Node[] = [h('div', { class: 'c-cardhead' }, backBtn, doc ? doc.title : heading(e.title)), ...(doc ? [doc.strip] : [])];
   if (doc && !mode) {
     const trail = trailNotice(m, id);
     if (trail) out.push(trail);
@@ -1327,8 +1425,7 @@ function docCard(m: Model, id: string): { title: HTMLElement; strip: HTMLElement
   const nameIn = ctl(h('input', { class: 'c-title', 'aria-label': 'Name', value: e.title, maxLength: 200, autocomplete: 'off' }));
   const title = h('h2', { id: 'view-heading', tabindex: '-1', class: 'c-title-h' }, nameIn);
   const roleIn = p ? ctl(h('input', { 'aria-label': 'Role', value: p.job_title ?? '', maxLength: 200, autocomplete: 'off', placeholder: 'Role' })) : null;
-  const orgIn = p ? ctl(h('input', { 'aria-label': 'Organization', value: p.current_org ? m.entities.get(p.current_org)?.title ?? '' : '', maxLength: 200, autocomplete: 'off', placeholder: 'Organization', list: 'doc-org-list' })) : null;
-  const orgs = p ? h('datalist', { id: 'doc-org-list' }, ...[...m.entities.values()].filter((x) => x.kind === 'organization' && !x.is_ghost).map((x) => x.title).sort((a, b) => a.localeCompare(b)).slice(0, 3000).map((t) => h('option', { value: t }))) : null;
+  const orgIn = p ? ctl(h('input', { 'aria-label': 'Organization', value: p.current_org ? m.entities.get(p.current_org)?.title ?? '' : '', maxLength: 200, autocomplete: 'off', placeholder: 'Organization' })) : null;
   const circleSel = isPerson ? select('Circle', circle0, [['', '—'], ...CIRCLES.map((c): [string, string] => [c, CIRCLE_LABEL[c]])]) : null;
   const levelSel = isPerson ? select('Level', sen0, SENIORITY_OPTIONS.map(([v, l]): [string, string] => [v, l])) : null;
   const everySel = p ? select('Every', every0, [['', 'Not set'], ...CADENCE_PRESETS.map(([d, l]): [string, string] => [String(d), d ? l : 'Off'])]) : null;
@@ -1339,11 +1436,13 @@ function docCard(m: Model, id: string): { title: HTMLElement; strip: HTMLElement
     { class: 'c-strip', role: 'group', 'aria-label': 'Properties', 'data-testid': 'doc-strip' },
     roleIn ? field2('Role', roleIn) : null,
     orgIn ? field2('Org', orgIn) : null,
-    orgs,
     p ? priorOrgsPicker(m, id) : null,
-    circleSel ? field2('Circle', circleSel) : null,
-    levelSel ? field2('Level', levelSel) : null,
-    everySel ? field2('Every', everySel) : null,
+    circleSel || levelSel || everySel
+      ? h('div', { class: 'c-sf-row3' },
+          circleSel ? field2('Circle', circleSel) : null,
+          levelSel ? field2('Level', levelSel) : null,
+          everySel ? field2('Every', everySel) : null)
+      : null,
     industryIn ? field2('Kind', industryIn) : null,
     websiteIn ? field2('Site', websiteIn) : null,
     p ? interestsEditor(m, id) : null,
@@ -1431,7 +1530,22 @@ function docCard(m: Model, id: string): { title: HTMLElement; strip: HTMLElement
   };
   activeFlush = flush;
   saveBtn.addEventListener('click', () => void flush());
-  for (const c of [nameIn, roleIn, orgIn, industryIn, websiteIn]) c?.addEventListener('input', touched);
+  for (const c of [nameIn, roleIn, industryIn, websiteIn]) c?.addEventListener('input', touched);
+  if (orgIn) {
+    // The company is committed on pick, Enter or leaving the field, never mid-typing (a half-typed "Co" must not become an org).
+    orgIn.addEventListener('input', () => {
+      status.textContent = '';
+      paint();
+    });
+    orgIn.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' && !orgIn.hasAttribute('aria-activedescendant')) {
+        ev.preventDefault();
+        void flush();
+      }
+    });
+    orgIn.addEventListener('blur', () => window.setTimeout(() => void flush(), 0));
+    attachCombobox(orgIn, () => orgTitles(model ?? m), { onPick: () => (paint(), void flush()) });
+  }
   for (const c of [circleSel, levelSel, everySel]) c?.addEventListener('change', touched);
 
   // ---- [[Wikilink]] autocomplete (D03 B.2): focus stays in the note; options are reached with aria-activedescendant.
@@ -1596,7 +1710,6 @@ function editForm(m: Model, id: string, errors: EditErrors = {}, values?: EditVa
     how_met: p.how_met ?? '',
   };
   const inp = (k: keyof EditValues, extra: Record<string, unknown> = {}) => h('input', { name: k, value: v[k] as string, autocomplete: 'off', ...extra });
-  const orgs = h('datalist', { id: 'f-org-list' }, ...[...m.entities.values()].filter((x) => x.kind === 'organization' && !x.is_ghost).map((x) => x.title).sort((a, b) => a.localeCompare(b)).slice(0, 3000).map((t) => h('option', { value: t })));
   const known = SENIORITY_OPTIONS.some(([val]) => val === v.seniority);
   const sen = h('select', { name: 'seniority', id: 'f-sen', class: 'c-inline-select' }, ...SENIORITY_OPTIONS.map(([val, label]) => h('option', { value: val, text: label, selected: val === v.seniority })), known ? null : h('option', { value: v.seniority, text: seniorityOf(e) ?? v.seniority, selected: true }));
   const yamlInputs = yamlFields.map((f, i) => field(`f-y${i}`, f.list ? `${f.label} (comma-separated)` : f.label, h('input', { name: `yaml:${f.key}`, value: v.yaml[f.key] ?? f.value, maxLength: 1000, autocomplete: 'off' })));
@@ -1605,8 +1718,7 @@ function editForm(m: Model, id: string, errors: EditErrors = {}, values?: EditVa
     { class: 'c-form', 'data-testid': 'edit-form', 'aria-label': 'Edit contact' },
     field('f-name', 'Name', inp('name', { maxLength: 200 }), errors.name),
     field('f-job', 'Job title', inp('job_title', { maxLength: 200 }), errors.job_title),
-    field('f-org', 'Organization', inp('organization', { maxLength: 200, list: 'f-org-list' }), errors.organization),
-    orgs,
+    field('f-org', 'Organization', inp('organization', { maxLength: 200 }), errors.organization),
     h('div', { class: 'c-field' }, h('label', { for: 'f-sen', class: 'c-label', text: 'Level' }), sen, errors.seniority ? h('p', { class: 'c-error', text: errors.seniority }) : null),
     field('f-email', 'Email', inp('email', { type: 'email', maxLength: 254 }), errors.email),
     field('f-phone', 'Phone', inp('phone', { type: 'tel', maxLength: 25 }), errors.phone),
@@ -1620,6 +1732,7 @@ function editForm(m: Model, id: string, errors: EditErrors = {}, values?: EditVa
     field('f-met', 'How we met', h('textarea', { name: 'how_met', value: v.how_met, maxLength: 1000, rows: 3 }), errors.how_met),
     h('div', { class: 'c-actions' }, h('button', { type: 'submit', class: 'c-primary' }, 'Save'), h('button', { type: 'button', onclick: () => go({ name: 'card', id }, false) }, 'Cancel')),
   );
+  attachCombobox(form.querySelector<HTMLInputElement>('#f-org')!, () => orgTitles(model ?? m));
   if ((errors.newKey || errors.newValue) && form.querySelector('details')) form.querySelector('details')!.open = true;
   form.addEventListener('submit', (ev) => {
     ev.preventDefault();
@@ -2581,15 +2694,15 @@ function leaveLink(focus: string | null): void {
 function renderLink(m: Model, fromId: string | null, backTo: 'graph' | 'app'): Node[] {
   const from = fromId ? m.entities.get(fromId) : undefined;
   let kind: AddKind = from?.kind === 'person' ? 'organization' : 'person';
-  const name = h('input', { name: 'name', maxLength: 200, autocomplete: 'off', list: 'link-names' });
-  const names = h('datalist', { id: 'link-names' });
+  const name = h('input', { name: 'name', maxLength: 200, autocomplete: 'off' });
+  let nameOptions: string[] = [];
   const kindSel = h('select', { name: 'kind', id: 'l-kind', class: 'c-inline-select' }, ...ADD_KINDS.map(([k, l]) => h('option', { value: k, text: l, selected: k === kind })));
   const relSel = h('select', { name: 'relation', id: 'l-rel', class: 'c-inline-select' });
   const hint = h('p', { class: 'c-sub', 'data-testid': 'link-hint', 'aria-live': 'polite' });
   const fillNames = () => {
     const kinds = kind === 'organization' ? ['organization', 'group'] : [kind];
     const list = [...m.entities.values()].filter((e) => kinds.includes(e.kind) && !e.is_ghost).map((e) => e.title).sort((a, b) => a.localeCompare(b));
-    names.replaceChildren(...list.slice(0, 3000).map((t) => h('option', { value: t })));
+    nameOptions = list;
   };
   const fillRel = () => {
     const rels = from ? linkRelations(from.kind, kind) : [];
@@ -2613,12 +2726,12 @@ function renderLink(m: Model, fromId: string | null, backTo: 'graph' | 'app'): N
     'form',
     { class: 'c-form', 'data-testid': 'link-form', 'aria-label': from ? `Add linked to ${from.title}` : 'Add to Contacts' },
     field('l-name', 'Name', name),
-    names,
     h('div', { class: 'c-field' }, h('label', { for: 'l-kind', class: 'c-label', text: 'Type' }), kindSel),
     from ? h('div', { class: 'c-field' }, h('label', { for: 'l-rel', class: 'c-label', text: `How they connect to ${from.title}` }), relSel) : null,
     hint,
     h('div', { class: 'c-actions' }, h('button', { type: 'submit', class: 'c-primary' }, 'Save'), h('button', { type: 'button', onclick: () => leaveLink(fromId) }, 'Cancel')),
   );
+  attachCombobox(name, () => nameOptions, { onPick: updateHint });
   form.addEventListener('submit', (ev) => {
     ev.preventDefault();
     const plan = planLinkedAdd(m, fromId, name.value, kind, relSel.value);
