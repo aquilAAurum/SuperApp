@@ -489,6 +489,66 @@ function parseAlerts(geo) {
   return out;
 }
 
+var CORE_ALERT_MAX = 20;
+
+/** A capped plain string: no control characters and no angle brackets, so it can never carry markup (T-112). */
+function plainStr(v, max) {
+  var s = String(v === null || v === undefined ? "" : v);
+  var out = "";
+  for (var i = 0; i < s.length; i++) {
+    var c = s.charCodeAt(i);
+    out += c < 32 || (c >= 127 && c <= 159) || c === 60 || c === 62 ? " " : s.charAt(i);
+  }
+  return out.trim().slice(0, max);
+}
+
+/**
+ * The minimal alert projection synced to the phone in core_forecast.alerts (T-112): identity, kind and
+ * timing only. Raw NWS headline / description / instruction are never copied. `active` defaults to true.
+ */
+function projectCoreAlerts(alerts) {
+  var out = [];
+  var list = Array.isArray(alerts) ? alerts : [];
+  for (var i = 0; i < list.length && out.length < CORE_ALERT_MAX; i++) {
+    var a = list[i] || {};
+    var capId = plainStr(a.cap_id, 200);
+    if (!capId || capId.indexOf("aurora:") === 0) continue;
+    out.push({
+      cap_id: capId,
+      event: plainStr(a.event, 120),
+      kind: plainStr(a.kind, 20),
+      severity: plainStr(a.severity, 20),
+      onset: plainStr(a.onset, 40),
+      ends: plainStr(a.ends, 40),
+      active: a.active !== false,
+    });
+  }
+  return out;
+}
+
+/** Active alerts plus those that ended within the last 24 h (so post-storm checks can fire), sanitized. */
+function coreAlertsFor(app, owner, activeAlerts, nowMs) {
+  var out = (activeAlerts || []).map(function (a) {
+    return { cap_id: a.cap_id, event: a.event, kind: a.kind, severity: a.severity, onset: a.onset, ends: a.ends, active: true };
+  });
+  var have = {};
+  for (var i = 0; i < out.length; i++) have[out[i].cap_id] = true;
+  try {
+    var ended = app.findRecordsByFilter("weather_alerts", "owner = {:o} && deleted = false && active = false", "-updated", 50, 0, { o: owner });
+    for (var j = 0; j < ended.length; j++) {
+      var r = ended[j];
+      var capId = r.getString("cap_id");
+      var end = Date.parse(r.getString("ends"));
+      if (have[capId] || !isFinite(end) || end > nowMs || nowMs - end > DAY) continue;
+      have[capId] = true;
+      out.push({ cap_id: capId, event: r.getString("event"), kind: r.getString("kind"), severity: r.getString("severity"), onset: r.getString("onset"), ends: r.getString("ends"), active: false });
+    }
+  } catch (_) {
+    // best effort: active alerts alone are still projected
+  }
+  return projectCoreAlerts(out);
+}
+
 /** True when the alert is in force at `ms` (onset ≤ ms < ends; open-ended when either is missing). */
 function alertCovers(a, ms) {
   var on = Date.parse(a.onset);
@@ -994,7 +1054,7 @@ function one(app, collection, owner, filter, sort) {
   return r.length ? r[0] : null;
 }
 
-var JSON_FIELDS = ["grid", "now", "changes", "hourly", "daily", "baseline", "refs", "content", "slots"];
+var JSON_FIELDS = ["grid", "now", "changes", "hourly", "daily", "baseline", "refs", "content", "slots", "alerts"];
 
 /** A record as a plain object. JSON fields export as raw bytes in the JSVM, so they are re-read as text. */
 function plain(rec) {
@@ -1113,13 +1173,19 @@ function refreshOwner(app, hash, owner, nowMs) {
   lib.upsertGlance(app, hash, owner, "weather:now:" + today, nowGlance(today, obs, hourly7[0], changes, active, nowMs, off, place.fallback));
   var days = buildSlots(hourly7, alerts, [today, tomorrow]);
   for (var d = 0; d < days.length; d++) {
-    save(app, "core_forecast", lib.projectedId(hash, owner, "forecast:" + days[d].date), owner, {
+    var forecastFields = {
       app_id: "weather",
       date: days[d].date,
       place_name: place.name,
       issued_at: String(gridProps.updateTime || ""),
       slots: days[d].slots,
-    });
+    };
+    // Today's row also carries the 7-day numeric outlook and the sanitized alerts (HD-9, T-112).
+    if (days[d].date === today) {
+      forecastFields.daily = daily;
+      forecastFields.alerts = coreAlertsFor(app, owner, alerts, nowMs);
+    }
+    save(app, "core_forecast", lib.projectedId(hash, owner, "forecast:" + days[d].date), owner, forecastFields);
   }
   // CA-19: aurora is an enhancement, never a dependency: a SWPC failure changes nothing else.
   guarded("aurora", function () {
@@ -1171,6 +1237,18 @@ function refreshAlerts(app, hash, owner, place, nowMs, off) {
       app.save(stale[s]);
     }
   }
+  // Keep today's core_forecast.alerts fresh between 15-min refreshes (best effort; the row may not exist yet).
+  guarded("core_alerts", function () {
+    var today = local(nowMs, off).date;
+    var row;
+    try {
+      row = app.findRecordById("core_forecast", lib.projectedId(hash, owner, "forecast:" + today));
+    } catch (_) {
+      return;
+    }
+    row.set("alerts", coreAlertsFor(app, owner, alerts, nowMs));
+    app.save(row);
+  });
   return alerts;
 }
 
@@ -1253,6 +1331,7 @@ module.exports = {
   alertKind: alertKind,
   parseAlerts: parseAlerts,
   alertCovers: alertCovers,
+  projectCoreAlerts: projectCoreAlerts,
   alertPush: alertPush,
   outdoorVerdict: outdoorVerdict,
   driveVerdict: driveVerdict,

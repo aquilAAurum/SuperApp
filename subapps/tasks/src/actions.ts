@@ -1,7 +1,7 @@
 // Task mutations shared by Today, Upcoming and Chores: one-tap complete, Day-Flip, Carry-over moves, Add task,
 // Pick Day. Every change is immediate, toasts calmly and offers Undo (no confirm dialogs).
 import { completeTask, dayCapacity, flipTask, type FlipTarget } from './engine.ts';
-import { button } from './dom.ts';
+import { button, h } from './dom.ts';
 import { fmtDay, weekdayName, fmtDur, fmtWeekdayDay } from './fmt.ts';
 import { openFlagIssue } from './flag.ts';
 import { DAY_RE, parseYmd, sanitizeText, type Assignee, type HomeTask, type SoftWindow, type Ymd } from './model.ts';
@@ -142,7 +142,7 @@ const REPEATS: readonly Opt[] = [
 
 export function openAddTask(init: { kind?: 'task' | 'chore'; assignee?: Assignee; assetId?: string } = {}): void {
   const kind = init.kind ?? 'task';
-  const f = { title: '', window: (kind === 'chore' ? 'this_week' : 'today') as SoftWindow, hard: '', owner: (init.assignee ?? 'either') as Assignee, est: '', asset: init.assetId ?? '', repeat: '0', error: '' };
+  const f = { title: '', window: (kind === 'chore' ? 'this_week' : 'today') as SoftWindow, hard: '', owner: (init.assignee ?? 'either') as Assignee, est: '', asset: init.assetId ?? '', repeat: '0', dry: false, error: '' };
   openSheet(kind === 'chore' ? 'Add chore' : 'Add task', (api) => {
     const assetOpts: Opt[] = [{ value: '', label: 'No equipment' }, ...assets().map((a) => ({ value: a.id, label: a.name }))];
     api.body.replaceChildren(
@@ -153,6 +153,9 @@ export function openAddTask(init: { kind?: 'task' | 'chore'; assignee?: Assignee
       labelled('Estimate in minutes (optional)', textInput(f.est, (v) => (f.est = v), { inputmode: 'numeric', maxlength: '4' })),
       labelled('Equipment (optional)', selectOf(assetOpts, f.asset, (v) => (f.asset = v))),
       labelled('Repeat', selectOf(REPEATS, f.repeat, (v) => (f.repeat = v))),
+      ...(kind === 'task'
+        ? [h('button', { type: 'button', role: 'checkbox', 'aria-checked': f.dry ? 'true' : 'false', class: 'opt', 'data-k': 'needs-dry', onclick: () => { f.dry = !f.dry; api.redraw(); } }, 'Needs dry weather')]
+        : []),
       ...(f.error ? [errorLine(f.error)] : []),
     );
     api.footer.replaceChildren(
@@ -168,6 +171,7 @@ export function openAddTask(init: { kind?: 'task' | 'chore'; assignee?: Assignee
         if (f.hard.trim()) t.hard_due_on = f.hard.trim();
         if (est !== null && est > 0) t.estimated_min = est;
         if (f.asset) t.asset = f.asset;
+        if (f.dry) t.needs_dry = true;
         if (Number(f.repeat) > 0) {
           t.recurrence_mode = 'after_completion';
           t.interval_days = Number(f.repeat);

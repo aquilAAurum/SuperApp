@@ -22,6 +22,26 @@ const asset = (server: MockServer, o: Record<string, unknown>): string => seed(s
 const items = (server: MockServer) => server.ops.liveRecords('tasks_items');
 const byTitle = (server: MockServer, title: string) => items(server).filter((t) => t.title === title);
 
+const wxState = (server: MockServer) => server.ops.liveRecords('tasks_weather_state');
+
+/** Wed 2026-12-09 .. Tue 12-15: Thu wet, Fri dry + freezing, Sat/Sun wet; one active High Wind Warning (hostile event text). */
+function seedForecast(server: MockServer): void {
+  const day = (date: string, pop: number, qpf: number, hi: number, lo: number) => ({ date, pop, qpf, hi, lo });
+  seed(
+    server,
+    'core_forecast',
+    {
+      app_id: 'weather',
+      date: TODAY,
+      place_name: 'Milford',
+      issued_at: `${TODAY}T07:00:00`,
+      daily: [day('2026-12-09', 10, 0, 45, 38), day('2026-12-10', 60, 0.3, 42, 36), day('2026-12-11', 10, 0, 36, 28), day('2026-12-12', 80, 0.6, 40, 34), day('2026-12-13', 70, 0.4, 41, 35), day('2026-12-14', 20, 0, 43, 36), day('2026-12-15', 20, 0, 44, 37)],
+      alerts: [{ cap_id: 'urn:oid:test-wind-1', event: 'High Wind Warning<script>window.__pwned=1</script>', kind: 'warning', severity: 'Severe', active: true }],
+    },
+    'fcs',
+  );
+}
+
 async function openTasks(page: Page): Promise<void> {
   await page.clock.install({ time: NOW });
   await signIn(page);
@@ -273,10 +293,107 @@ test.describe('Home Director subapp', () => {
     }
   });
 
+  test('Weather proposals: dry-window flip, first-freeze suppression, cap_id-deduped pre-storm tip and per-rule Eye-Icon toggle (HD-9, T-112)', async ({ page, server }) => {
+    seedForecast(server);
+    const mow = task(server, 'Mow lawn', { needs_dry: true, planned_day: '2026-12-12', soft_window: 'planned' });
+    await openTasks(page);
+    const f = hd(page);
+    const tips = f.getByRole('region', { name: 'Weather tips' });
+    await expect(tips).toBeVisible({ timeout: 15_000 });
+    const flipCard = tips.locator('li', { hasText: 'Mow lawn' });
+    const freezeCard = tips.locator('li', { hasText: 'Winterize exterior spigots' });
+    const stormCard = tips.locator('li', { hasText: 'Pre-storm check' });
+    await expect(flipCard).toHaveCount(1);
+    await expect(freezeCard).toHaveCount(1);
+    await expect(stormCard).toHaveCount(1);
+    // The hostile alert text is never rendered or executed; only the fixed allowlist label shows.
+    await expect(f.locator('body')).not.toContainText(/<script|__pwned/);
+    expect(await f.locator('body').evaluate(() => (window as unknown as { __pwned?: number }).__pwned)).toBeUndefined();
+    // Nothing is auto-added.
+    expect(byTitle(server, 'Pre-storm check: secure patio items & charge backups')).toHaveLength(0);
+    expect(byTitle(server, 'Winterize exterior spigots & hoses')).toHaveLength(0);
+
+    // Eye-Icon: switch one rule off and on again.
+    await f.getByRole('button', { name: 'Weather rules' }).click();
+    const sheet = dialog(page, 'Weather insights');
+    await expect(sheet).toBeVisible();
+    const stormSwitch = sheet.getByRole('switch', { name: /Pre-storm prep/ });
+    await expect(stormSwitch).toHaveAttribute('aria-checked', 'true');
+    await stormSwitch.click();
+    await expect(stormSwitch).toHaveAttribute('aria-checked', 'false');
+    await expect.poll(() => wxState(server).find((r) => r.key === 'rule:pre_storm')?.status, { timeout: 15_000 }).toBe('suppressed');
+    await expect(stormCard).toHaveCount(0);
+    await stormSwitch.click();
+    await expect(stormSwitch).toHaveAttribute('aria-checked', 'true');
+    await expect.poll(() => wxState(server).filter((r) => r.key === 'rule:pre_storm').length, { timeout: 15_000 }).toBe(0);
+    await sheet.getByRole('button', { name: 'Done', exact: true }).click();
+    await expect(stormCard).toHaveCount(1);
+
+    // Dry-Window Flip: Saturday is wet, Friday is dry.
+    await flipCard.getByRole('button', { name: /^Flip to Fri/ }).click();
+    await expect(toast(page)).toContainText('Moved to Friday.');
+    await expect.poll(() => items(server).find((t) => t.id === mow)?.planned_day, { timeout: 15_000 }).toBe('2026-12-11');
+    await expect(flipCard).toHaveCount(0);
+
+    // First freeze: "Already winterized" silences it for the whole 2026 season.
+    await freezeCard.getByRole('button', { name: 'Already winterized' }).click();
+    await expect.poll(() => wxState(server).find((r) => r.key === 'winterized'), { timeout: 15_000 }).toMatchObject({ season_year: 2026, status: 'suppressed' });
+    await expect(freezeCard).toHaveCount(0);
+    expect(byTitle(server, 'Winterize exterior spigots & hoses')).toHaveLength(0);
+
+    // Pre-storm: 1-tap add, deduplicated by cap_id.
+    await stormCard.getByRole('button', { name: /^Add task/ }).click();
+    await expect.poll(() => byTitle(server, 'Pre-storm check: secure patio items & charge backups').length, { timeout: 15_000 }).toBe(1);
+    await expect.poll(() => wxState(server).find((r) => r.key === 'storm:urn:oid:test-wind-1'), { timeout: 15_000 }).toMatchObject({ status: 'dismissed', cap_id: 'urn:oid:test-wind-1' });
+    await expect(stormCard).toHaveCount(0);
+    await tab(page, 'Upcoming').click();
+    await tab(page, 'Today').click();
+    await expect(f.getByRole('heading', { level: 1, name: /^Today · / })).toBeVisible();
+    await expect(stormCard).toHaveCount(0);
+    expect(byTitle(server, 'Pre-storm check: secure patio items & charge backups')).toHaveLength(1);
+
+    // Re-enabling winterization from the Eye-Icon sheet brings the freeze tip back.
+    await f.getByRole('button', { name: 'Weather rules' }).click();
+    await dialog(page, 'Weather insights').getByRole('button', { name: 'Reset seasonal winterization' }).click();
+    await expect.poll(() => wxState(server).filter((r) => r.key === 'winterized').length, { timeout: 15_000 }).toBe(0);
+  });
+
+  test("Kids' chores: 48 px checklist, optional Parent checks off verify step, positive weekly streak (HD-7)", async ({ page, server }) => {
+    task(server, 'Make the bed', { kind: 'chore', assignee: 'kid1', soft_window: 'this_week' });
+    await openTasks(page);
+    const f = hd(page);
+    await tab(page, 'Chores').click();
+    await expect(f.getByRole('heading', { level: 1, name: 'Chores' })).toBeVisible();
+    const box = await f.getByRole('checkbox', { name: 'Make the bed' }).boundingBox();
+    expect(box?.height ?? 0).toBeGreaterThanOrEqual(48);
+    expect(box?.width ?? 0).toBeGreaterThanOrEqual(48);
+
+    const parent = f.getByRole('switch', { name: 'Parent checks off' });
+    await expect(parent).toHaveAttribute('aria-checked', 'false');
+    expect((await parent.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(48);
+    await parent.click();
+    await expect(parent).toHaveAttribute('aria-checked', 'true');
+    await expect.poll(() => wxState(server).find((r) => r.key === 'chores:parent_check')?.status, { timeout: 15_000 }).toBe('enabled');
+
+    await f.getByRole('checkbox', { name: 'Make the bed' }).click();
+    await expect(f.locator('.chip', { hasText: 'Waiting for parent check' })).toBeVisible();
+    await expect.poll(() => byTitle(server, 'Make the bed')[0]?.status, { timeout: 15_000 }).toBe('pending_check');
+    await expect(f.locator('.streak')).toHaveCount(0);
+
+    await f.getByRole('button', { name: 'Verify Make the bed' }).click();
+    await expect.poll(() => byTitle(server, 'Make the bed')[0]?.status, { timeout: 15_000 }).toBe('done');
+    await expect(f.locator('.chore')).toContainText('Done');
+    await expect(f.locator('.streak')).toContainText('1 day this week');
+    await expect(f.locator('body')).not.toContainText(/overdue|missed|late\b|failed|broken/i);
+    await expect(f.locator('.chip.danger, .hard-past')).toHaveCount(0);
+  });
+
   for (const theme of ['light', 'dark'] as const) {
     test(`Today, Upcoming, Chores, Assets, sheets and the starter kit meet WCAG 2.1 AA in the ${theme} theme with reduced motion (HD-10)`, async ({ page, server }) => {
       await page.emulateMedia({ reducedMotion: 'reduce', colorScheme: theme });
-      const furnace = asset(server, { name: 'Furnace', category: 'hvac', location: 'Basement', make: 'Carrier', model_number: 'F96', serial_number: 'SN-1' });
+      const furnace = asset(server, { name: 'Furnace', category: 'hvac', location: 'Basement', make: 'Carrier', model_number: 'F96', serial_number: 'SN-1', warranty_until: '2027-01-15', installed_on: '2005-01-01', expected_life_years: 15 });
+      seedForecast(server);
+      task(server, 'Mow lawn', { needs_dry: true, planned_day: '2026-12-12', soft_window: 'planned' });
       task(server, 'Take out recycling', { planned_day: '2026-12-08', soft_window: 'planned' });
       task(server, 'Book dentist', { hard_due_on: '2026-12-31', estimated_min: 20 });
       task(server, 'Replace furnace filter', { kind: 'pm', asset: furnace, criticality: 'keep_running', recurrence_mode: 'after_completion', interval_days: 90 });
@@ -286,14 +403,25 @@ test.describe('Home Director subapp', () => {
       await openTasks(page);
       const f = hd(page);
       await expect(f.locator('.cap')).toBeVisible();
+      await expect(f.getByRole('region', { name: 'Weather tips' })).toBeVisible({ timeout: 15_000 });
       await axe(page);
+      await f.getByRole('button', { name: 'Weather rules' }).click();
+      await expect(dialog(page, 'Weather insights')).toBeVisible();
+      await axe(page);
+      await dialog(page, 'Weather insights').getByRole('button', { name: 'Done', exact: true }).click();
       await tab(page, 'Upcoming').click();
       await expect(f.getByRole('heading', { level: 1, name: 'Upcoming' })).toBeVisible();
       await axe(page);
       await tab(page, 'Chores').click();
       await axe(page);
+      await f.getByRole('switch', { name: 'Parent checks off' }).click();
+      await expect(f.getByRole('switch', { name: 'Parent checks off' })).toHaveAttribute('aria-checked', 'true');
+      await f.getByRole('checkbox', { name: 'Make the bed' }).click();
+      await expect(f.locator('.chip', { hasText: 'Waiting for parent check' })).toBeVisible();
+      await axe(page);
       await tab(page, 'Home Assets').click();
       await expect(f.getByRole('heading', { level: 1, name: 'Home Assets' })).toBeVisible();
+      await expect(f.getByRole('region', { name: 'Health horizon' })).toContainText('Warranty ending soon');
       await axe(page);
       await f.getByRole('button', { name: /^Furnace/ }).click();
       await expect(dialog(page, 'Furnace', true)).toBeVisible();

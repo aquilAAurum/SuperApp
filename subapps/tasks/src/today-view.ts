@@ -8,6 +8,7 @@ import { sanitizeText, type HomeTask } from './model.ts';
 import { sortToday } from './plan.ts';
 import { WINDOW_LABEL, hardPast, isHousehold, taskRow } from './rows.ts';
 import { S, agendaOn, busySpans, tasks, ui } from './store.ts';
+import { weatherRulesButton, weatherStrip } from './weather-view.ts';
 import { empty } from './widgets.ts';
 
 export interface TodayModel {
@@ -112,10 +113,12 @@ export function todayView(): HTMLElement[] {
       'div',
       { class: 'between' },
       h('h1', {}, `Today · ${fmtWeekdayDay(S.today)}`),
-      h('div', { class: 'row' }, button('+ Add task', () => openAddTask(), { class: 'secondary', 'data-k': 'add' }), button('+ Flag issue', () => openFlagIssue(), { class: 'secondary', 'data-k': 'flag' })),
+      h('div', { class: 'row' }, button('+ Add task', () => openAddTask(), { class: 'secondary', 'data-k': 'add' }), button('+ Flag issue', () => openFlagIssue(), { class: 'secondary', 'data-k': 'flag' }), weatherRulesButton()),
     ),
     capacityBar(m.main),
   ];
+  const wx = weatherStrip();
+  if (wx) out.push(wx);
   const t = tray(m.tray);
   if (t) out.push(t);
   if (m.visits.length > 0) {

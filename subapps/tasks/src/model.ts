@@ -1,7 +1,7 @@
 // Home Director data model and pure helpers (SA-2026-018). No DOM, no SDK, no clock: every function takes `today`.
 
 export type TaskKind = 'task' | 'chore' | 'pm' | 'issue' | 'outsource_call';
-export type TaskStatus = 'open' | 'scheduled' | 'done' | 'skipped';
+export type TaskStatus = 'open' | 'scheduled' | 'pending_check' | 'done' | 'skipped';
 export type SoftWindow = 'today' | 'tomorrow' | 'this_week' | 'this_weekend' | 'this_month' | 'planned';
 export type Assignee = 'nick' | 'partner' | 'either' | 'kid1' | 'kid2' | 'outsource';
 export type Criticality = 'protect' | 'keep_running' | 'nice';
@@ -71,7 +71,64 @@ export interface ServiceLog {
   issue_pattern?: IssuePattern;
 }
 
-export const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+// ---- weather maintenance (HD-9, T-112) -------------------------------------------------------------
+
+export type WeatherRuleId = 'dry_flip' | 'freeze' | 'pre_storm' | 'post_storm';
+
+/** One forecast day, numeric only: temperatures in °F, `pop` in percent, `qpf` in inches of liquid. */
+export interface ForecastDay {
+  date: Ymd;
+  hi?: number | null;
+  lo?: number | null;
+  pop?: number;
+  qpf?: number;
+}
+
+/** The sanitized alert projection synced in `core_forecast.alerts`: never raw NWS text. */
+export interface WeatherAlertSummary {
+  cap_id: string;
+  event: string;
+  kind: string;
+  severity?: string;
+  onset?: string;
+  ends?: string;
+  active: boolean;
+}
+
+/** A `tasks_weather_state` row: rule toggles (`rule:<id>`), dismissals and seasonal suppression. */
+export interface WeatherStateRow {
+  key: string;
+  season_year?: number;
+  status?: 'suppressed' | 'dismissed' | 'enabled';
+  cap_id?: string;
+}
+
+/** A calm 1-tap proposal. Never inserted into `tasks_items` without the owner's tap. */
+export interface WeatherProposal {
+  rule: WeatherRuleId;
+  /** Stable id for list rendering and dedupe (same as `dismissKey`). */
+  id: string;
+  /** `tasks_weather_state.key` written when the owner dismisses this proposal. */
+  dismissKey: string;
+  /** `flip` re-plans an existing task; `add` creates a new one. */
+  action: 'flip' | 'add';
+  /** Locally formatted plain text. Render with textContent only. */
+  title: string;
+  detail?: string;
+  taskId?: string;
+  fromDay?: Ymd;
+  toDay?: Ymd;
+  kind?: TaskKind;
+  criticality?: Criticality;
+  hard_due_on?: Ymd;
+  /** When present the proposal also offers "Already winterized": write `{ key: suppressKey, season_year, status: 'suppressed' }`. */
+  suppressKey?: string;
+  seasonYear?: number;
+  assetId?: string;
+  capId?: string;
+}
+
+export const DAY_RE =/^\d{4}-\d{2}-\d{2}$/;
 
 // ---- plain-text sanitizer (T-110) ----------------------------------------------------------------
 
