@@ -6,10 +6,16 @@
 import { connect, BridgeError, type BusEvent, type FoodProduct } from '@superapp/sdk';
 import { bars, line, ring } from './charts.ts';
 import { watchAll } from './data.ts';
+import { btn, h } from './dom.ts';
+import { airOn, emptyEco, forecastOn, meetingHoursOn, trainingOn, watchEcosystem, type Ecosystem } from './eco.ts';
 import { BUILTIN_BY_REF } from './foods.ts';
 import { FOODDB_ATTRIBUTION } from './fooddb.ts';
 import { Health, type DayActivity } from './health.ts';
-import { BRISTOL, estimateGutFlags, findSuspects, SYMPTOM_KINDS, SYMPTOM_LABEL, type Symptom, type SymptomKind } from './gut.ts';
+import { buildEnvSnapshot, estimateGutFlags, type Symptom } from './gut.ts';
+import { electrolyteToRecords, type ElectrolyteDrink } from './electrolytes.ts';
+import { blankElectrolyteDraft, dinnerBanner, electrolyteSheet, hydrationCard, intraRunToggle, restock, restockButton, spotlightCard, strideCard, usualMeal, signature, v2GoalsFields, type ElectrolyteSheetState, type TodayCtx } from './v2-today.ts';
+import { buildGutRecord, caffeineSleepCard, exportSheet, gutSheet, gutTimelineCard, newGutState, triggersSection, type ExportSheetState, type GutSheetState } from './v2-gut.ts';
+import { tieredResults } from './v2-search.ts';
 import { avoidHits, TRIGGERS, type TriggerCategory } from './triggers.ts';
 import {
   coreRecipeFoods,
@@ -57,13 +63,13 @@ import {
   dayLabel,
   dayTotals,
   emptyRaw,
+  estimateCaffeineMg,
   favoriteRefs,
   favorites,
   fmtNum,
   isByWeight,
   PER_100G,
   loggableFromRecipe,
-  fmtWater,
   fmtWeight,
   goalEta,
   heightParts,
@@ -79,7 +85,6 @@ import {
   recentFoods,
   round,
   scale,
-  searchFoods,
   settingsOf,
   validateFood,
   waterStep,
@@ -103,32 +108,29 @@ const health = new Health(sa);
 
 // ------------------------------------------------------------------ tiny DOM helper
 
-type Child = Node | string | null | undefined | false;
-function h<K extends keyof HTMLElementTagNameMap>(tag: K, props: Record<string, unknown> | null = null, ...kids: Child[]): HTMLElementTagNameMap[K] {
-  const el = document.createElement(tag);
-  if (props) {
-    for (const [k, v] of Object.entries(props)) {
-      if (v === undefined || v === null || v === false) continue;
-      if (k === 'class') el.className = String(v);
-      else if (k === 'text') el.textContent = String(v);
-      else if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2), v as EventListener);
-      else if (k in el && !k.startsWith('aria-') && !k.startsWith('data-')) (el as unknown as Record<string, unknown>)[k] = v;
-      else el.setAttribute(k, String(v));
-    }
-  }
-  for (const c of kids) if (c !== null && c !== undefined && c !== false) el.append(c);
-  return el;
-}
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
-const btn = (text: string, onclick: () => void, cls = '', extra: Record<string, unknown> = {}) => h('button', { type: 'button', class: cls, onclick, ...extra }, text);
 
-function toast(text: string, kind: 'ok' | 'error' = 'ok'): void {
+/** Non-blocking status toast; `undo` adds an Undo button and keeps the toast up for 6.5 s (D03 §1). */
+function toast(text: string, kind: 'ok' | 'error' = 'ok', undo?: () => Promise<void>): void {
   const t = $('toast');
-  t.textContent = text;
   t.dataset.kind = kind;
   t.hidden = false;
+  if (undo) {
+    t.replaceChildren(
+      h('span', null, text),
+      btn(
+        'Undo',
+        () => {
+          t.hidden = true;
+          run(undo());
+        },
+        'toast-undo',
+        { 'data-testid': 'toast-undo' },
+      ),
+    );
+  } else t.textContent = text;
   window.clearTimeout(toastTimer);
-  toastTimer = window.setTimeout(() => (t.hidden = true), 3500);
+  toastTimer = window.setTimeout(() => (t.hidden = true), undo ? 6500 : 3500);
 }
 let toastTimer = 0;
 
@@ -146,16 +148,20 @@ type Sheet =
   | { kind: 'add'; meal: Meal; list: 'recent' | 'favorites' | 'mine'; query: string; plan?: string; online?: { query: string; items?: Loggable[]; error?: string } }
   | { kind: 'barcode'; meal: Meal; plan?: string; code: string; note: string; busy: boolean }
   /** `servings` is a serving count, or for by-weight foods (per 100 g) an amount in `unit`. */
-  | { kind: 'serving'; food: Loggable; meal: Meal; servings: string; unit?: string; entry?: Entry; plan?: string; planItem?: PlanItem }
+  | { kind: 'serving'; food: Loggable; meal: Meal; servings: string; unit?: string; entry?: Entry; plan?: string; planItem?: PlanItem; intraRun?: boolean }
   /** `prefill`: opened by a link (`/add?name&kcal&meal`, 0.7.0); `source` says who filled it (T-68). */
   | { kind: 'quick'; meal: Meal; prefill?: { kcal: string; name: string; source: string } }
   | { kind: 'food'; food?: OwnFood; draft: FoodDraft; errors: Partial<Record<keyof FoodDraft, string>>; thenLog?: Meal }
   | { kind: 'weight' }
-  | { kind: 'symptom'; entry?: Symptom; overall?: number; scores: Partial<Record<SymptomKind, number>>; bristol?: number; notes: string; more: boolean }
+  | GutSheetState
+  | ExportSheetState
+  | ElectrolyteSheetState
   | { kind: 'import'; plan: ImportPlan; file: string; busy: boolean }
   | { kind: 'recipe'; recipe?: Recipe; draft: RecipeDraft; error: string };
 
 let raw: Raw = emptyRaw();
+/** Read-only Stride / Open-Meteo / forecast / agenda data (best effort; empty when a scope is missing). */
+let eco: Ecosystem = emptyEco();
 let tab: Tab = 'today';
 let date = localToday();
 let sheets: Sheet[] = [];
@@ -199,9 +205,11 @@ async function save<T extends Record<string, unknown>>(collection: string, data:
   return id;
 }
 
-async function addEntry(food: Loggable, meal: Meal, servings: number, editing?: Entry, onDate = editing?.date ?? date): Promise<string> {
+async function addEntry(food: Loggable, meal: Meal, servings: number, editing?: Entry, onDate = editing?.date ?? date, intraRun?: boolean): Promise<string> {
   const n = scale(food, servings);
   const now = new Date();
+  // Coffee, tea, soda and energy drinks carry an estimated caffeine amount unless the food already has one (EW-5).
+  const caffeine = n.caffeine_mg ?? Math.round(estimateCaffeineMg(food.name) * servings);
   const data = {
     date: onDate,
     meal,
@@ -212,6 +220,8 @@ async function addEntry(food: Loggable, meal: Meal, servings: number, editing?: 
     food_ref: food.ref,
     logged_at: editing?.logged_at ?? (onDate === localToday() ? now.toISOString() : ''),
     ...n,
+    ...(caffeine > 0 ? { caffeine_mg: caffeine } : {}),
+    ...(intraRun !== undefined ? { intra_run: intraRun } : {}),
   };
   const id = await save(COLLECTIONS.entries, data, editing);
   if (settings().hc_write) void health.writeEntries([{ id, ...data } as Entry]);
@@ -244,6 +254,27 @@ async function addWater(): Promise<void> {
   const id = await save(COLLECTIONS.water, data);
   if (settings().hc_write) void health.writeWater({ id, ...data });
   void sa.device.haptics('light').catch(() => undefined);
+}
+
+/** One tap: 100% of the volume to fluid (eatwell_water) and the nutrition once to the diary (eatwell_entries). */
+async function logElectrolyte(drink: ElectrolyteDrink): Promise<void> {
+  const now = new Date();
+  const { water, entry } = electrolyteToRecords(drink, date, now.toISOString(), mealForHour(now.getHours()));
+  const { id: waterId, ...waterData } = water;
+  const { id: entryId, ...entryData } = entry;
+  await sa.data.create(COLLECTIONS.water, waterData as Record<string, unknown>, waterId);
+  await sa.data.create(COLLECTIONS.entries, entryData as Record<string, unknown>, entryId);
+  if (settings().hc_write) {
+    void health.writeWater(water);
+    void health.writeEntries([entry]);
+  }
+  void sa.device.haptics('light').catch(() => undefined);
+  toast(`${drink.name} added`, 'ok', async () => {
+    await sa.data.delete(COLLECTIONS.water, waterId);
+    await sa.data.delete(COLLECTIONS.entries, entryId);
+    void health.deleteWater(waterId);
+    void health.deleteEntry(entryId);
+  });
 }
 
 async function undoWater(): Promise<void> {
@@ -341,15 +372,29 @@ function todayView(): HTMLElement {
     h('div', { class: 'macros' }, macro('Protein', t.protein_g, b.macros.protein_g, 'm-protein'), macro('Carbs', t.carbs_g, b.macros.carbs_g, 'm-carbs'), macro('Fat', t.fat_g, b.macros.fat_g, 'm-fat')),
   );
 
-  return h('div', { class: 'view' }, header(), calories, macros, tilesView(t.water_ml), ...MEALS.map((m) => mealCard(m, t.byMeal[m].kcal, t.byMeal[m].entries)));
+  const ctx: TodayCtx = { date, today: localToday(), settings: s, raw, eco, weightKg: kg, rerender: render };
+  return h(
+    'div',
+    { class: 'view' },
+    header(),
+    calories,
+    macros,
+    spotlightCard(ctx),
+    hydrationCard(ctx, t.water_ml, { onWater: () => run(addWater()), onUndo: () => run(undoWater()), onElectrolyte: () => openSheet({ kind: 'electrolyte', custom: false, draft: blankElectrolyteDraft(), error: '' }) }),
+    strideCard(ctx, () => run(sa.nav.open('superapp://stride/today'))),
+    dinnerBanner(ctx),
+    tilesView(),
+    ...MEALS.map((m) => mealCard(m, t.byMeal[m].kcal, t.byMeal[m].entries)),
+    s.gentle_mode ? gutTimelineCard({ date, raw, rerender: render }, { onNew: () => openSymptom(), onEdit: (x) => openSymptom(x), onDelete: (x) => run(deleteGutEvent(x)) }) : null,
+  );
 }
 
 function tile(label: string, value: string, sub: string, testid: string, action?: HTMLElement): HTMLElement {
   return h('div', { class: 'tile', 'data-testid': testid }, h('span', { class: 'tile-label' }, label), h('span', { class: 'tile-value' }, value), h('span', { class: 'muted tile-sub' }, sub), action ?? null);
 }
 
-function tilesView(waterMl: number): HTMLElement {
-  const s = settings();
+/** Steps, active energy, sleep and weight. Exercise is no longer entered here: Stride owns training (EW-4). Water and gut have their own cards. */
+function tilesView(): HTMLElement {
   const u = units();
   const a = activityFor === date ? activity : null;
   const latest = weightOn(raw.weights, date);
@@ -358,35 +403,7 @@ function tilesView(waterMl: number): HTMLElement {
   if (hc.kind === 'connected') {
     if (health.canRead('steps')) tiles.push(tile('Steps', a?.steps !== undefined ? fmtNum(a.steps) : '—', a?.distance ? `${round(a.distance / (u === 'metric' ? 1000 : 1609.34), 1)} ${u === 'metric' ? 'km' : 'mi'}` : 'Health Connect', 'tile-steps'));
     if (health.canRead('activeCalories')) tiles.push(tile('Active', a?.activeCalories !== undefined ? fmtNum(a.activeCalories) : '—', 'calories burned', 'tile-active'));
-    if (health.canRead('exerciseMinutes')) tiles.push(tile('Exercise', a?.exerciseMinutes !== undefined ? `${fmtNum(a.exerciseMinutes)}` : '—', 'minutes', 'tile-exercise'));
     if (health.canRead('sleepMinutes')) tiles.push(tile('Sleep', a?.sleepMinutes ? `${Math.floor(a.sleepMinutes / 60)}h ${Math.round(a.sleepMinutes % 60)}m` : '—', 'last night', 'tile-sleep'));
-  }
-  tiles.push(
-    tile(
-      'Water',
-      fmtWater(waterMl, u),
-      `of ${fmtWater(s.water_goal_ml, u)}`,
-      'tile-water',
-      h('div', { class: 'tile-actions' }, btn('−', () => run(undoWater()), 'mini', { 'aria-label': 'Remove last water', disabled: waterMl === 0 }), btn('+', () => run(addWater()), 'mini primary', { 'aria-label': `Add ${fmtWater(waterStep(u), u)} of water` })),
-    ),
-  );
-  if (s.gentle_mode) {
-    const today = raw.symptoms.filter((x) => !x.deleted && x.date === date).sort((a, b) => b.at.localeCompare(a.at));
-    const last = today[0];
-    tiles.push(
-      tile(
-        'Gut',
-        last ? `${last.overall}/10` : '—',
-        last ? `at ${new Date(last.at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}` : 'no check-in',
-        'tile-gut',
-        h(
-          'div',
-          { class: 'tile-actions' },
-          last ? btn('Edit', () => openSymptom(last), 'mini', { 'aria-label': 'Edit last gut check-in' }) : null,
-          btn('+', () => openSymptom(), 'mini primary', { 'aria-label': 'Gut check-in' }),
-        ),
-      ),
-    );
   }
   tiles.push(tile('Weight', latest ? fmtWeight(latest.kg, u) : '—', latest ? (latest.date === date ? 'today' : `on ${dayLabel(latest.date, localToday())}`) : 'not logged', 'tile-weight', btn('+', () => openSheet({ kind: 'weight' }), 'mini primary', { 'aria-label': 'Log weight' })));
 
@@ -403,7 +420,7 @@ function tilesView(waterMl: number): HTMLElement {
   } else if (hc.kind === 'unavailable') {
     parts.push(h('p', { class: 'muted small', 'data-testid': 'hc-unavailable' }, hc.reason));
   }
-  return h('section', { class: 'card', 'aria-label': 'Activity, water and weight' }, ...parts);
+  return h('section', { class: 'card', 'aria-label': 'Activity and weight' }, ...parts);
 }
 
 async function connectHealth(): Promise<void> {
@@ -423,13 +440,14 @@ function mealCard(meal: Meal, kcal: number, entries: Entry[]): HTMLElement {
     ...entries.map((e) =>
       h(
         'li',
-        null,
+        { class: 'entry-row' },
         h(
           'button',
           { type: 'button', class: 'entry', 'data-testid': 'entry', onclick: () => editEntry(e) },
           h('span', { class: 'entry-main' }, h('span', { class: 'entry-name' }, e.name), h('span', { class: 'muted small' }, [e.brand, isByWeight(e) ? fmtAmount((e.servings ?? 1) * 100) : e.servings && e.servings !== 1 ? `${e.servings} × ${e.serving_label ?? 'serving'}` : e.serving_label].filter(Boolean).join(' · '))),
           h('span', { class: 'entry-kcal' }, fmtNum(e.kcal ?? 0)),
         ),
+        restockButton(e.name, () => run(restockEntry(e.name))),
       ),
     ),
   );
@@ -437,18 +455,48 @@ function mealCard(meal: Meal, kcal: number, entries: Entry[]): HTMLElement {
     'section',
     { class: 'card meal', 'aria-labelledby': `meal-${meal}`, 'data-meal': meal },
     h('div', { class: 'meal-head' }, h('h2', { id: `meal-${meal}` }, MEAL_LABEL[meal]), h('span', { class: 'muted' }, kcal ? `${fmtNum(kcal)} cal` : ''), btn('Add', () => openSheet({ kind: 'add', meal, list: 'recent', query: '' }), 'add', { 'aria-label': `Add food to ${MEAL_LABEL[meal]}` })),
-    entries.length ? list : repeatButton(meal),
+    entries.length ? list : mealStarters(meal),
   );
 }
 
-/** "Same as yesterday": one tap re-logs yesterday's version of an empty meal. */
-function repeatButton(meal: Meal): HTMLElement | null {
+/** Empty meal: "Same as Yesterday" and (breakfast) "Usual Breakfast" re-log earlier entries in one tap, with Undo. Hidden without history. */
+function mealStarters(meal: Meal): HTMLElement | null {
   const prev = dayTotals(raw, addDays(date, -1)).byMeal[meal];
-  if (!prev.entries.length) return null;
-  return btn(`Same as yesterday · ${fmtNum(prev.kcal)} cal`, () => run(copyMeal(prev.entries, meal), `${MEAL_LABEL[meal]} copied from yesterday`), 'ghost wide repeat', { 'data-testid': `repeat-${meal}` });
+  const usual = meal === 'breakfast' ? usualMeal(raw, meal, date) : [];
+  const showUsual = usual.length > 0 && signature(usual) !== signature(prev.entries);
+  if (!prev.entries.length && !showUsual) return null;
+  return h(
+    'div',
+    { class: 'starters' },
+    showUsual ? btn(`Usual Breakfast · ${fmtNum(usual.reduce((n, e) => n + (e.kcal ?? 0), 0))} cal`, () => run(copyWithUndo(usual, meal)), 'ghost wide repeat', { 'data-testid': 'usual-breakfast' }) : null,
+    prev.entries.length ? btn(`Same as Yesterday · ${fmtNum(prev.kcal)} cal`, () => run(copyWithUndo(prev.entries, meal)), 'ghost wide repeat', { 'data-testid': `repeat-${meal}` }) : null,
+  );
 }
 
-async function copyMeal(entries: Entry[], meal: Meal): Promise<void> {
+async function copyWithUndo(entries: Entry[], meal: Meal): Promise<void> {
+  const ids = await copyMeal(entries, meal);
+  toast(`Copied ${ids.length} ${ids.length === 1 ? 'item' : 'items'}`, 'ok', async () => {
+    for (const id of ids) {
+      await sa.data.delete(COLLECTIONS.entries, id);
+      void health.deleteEntry(id);
+    }
+  });
+}
+
+/** `+ Restock`: puts a logged food on the Shopping List (deduped), with Undo. */
+async function restockEntry(name: string): Promise<void> {
+  const r = await restock({ save, remove: async (c, id) => void (await sa.data.delete(c, id)) }, raw.groceries, name);
+  toast(r.message, 'ok', r.undo);
+}
+
+async function deleteGutEvent(s: Symptom): Promise<void> {
+  const { id: _id, version: _v, deleted: _d, ...snapshot } = s;
+  await sa.data.delete(COLLECTIONS.symptoms, s.id);
+  // Undo re-creates the event from its snapshot (no health details in the toast or in logs).
+  toast('Entry deleted', 'ok', async () => void (await save(COLLECTIONS.symptoms, snapshot as unknown as Record<string, unknown>)));
+}
+
+async function copyMeal(entries: Entry[], meal: Meal): Promise<string[]> {
   const copies: Entry[] = [];
   const at = date === localToday() ? new Date().toISOString() : '';
   for (const e of entries) {
@@ -459,6 +507,7 @@ async function copyMeal(entries: Entry[], meal: Meal): Promise<void> {
   }
   if (settings().hc_write) void health.writeEntries(copies);
   void sa.device.haptics('light').catch(() => undefined);
+  return copies.map((c) => c.id);
 }
 
 function editEntry(e: Entry): void {
@@ -505,9 +554,15 @@ function addSheet(s: Extract<Sheet, { kind: 'add' }>): HTMLElement {
     let items: Loggable[];
     let empty: string;
     if (s.query.trim()) {
-      const found = searchFoods(foodCatalog(), s.query);
-      items = settings().gentle_mode ? [...found.filter((f) => isGentle(f)), ...found.filter((f) => !isGentle(f))] : found;
+      // Shopping-list-first tiers (EW-7): pantry / list, recent, Recipe Book, Starter DB. The online lookup is tier 5 and stays a button.
+      const groups = tieredResults({ query: s.query, meal: s.meal, raw, coreFoods, catalog: foodCatalog(), planItem: planLoggable, gentle: settings().gentle_mode, isGentle });
       empty = `Nothing matches "${s.query.trim()}". Try a simpler word (e.g. "yogurt"), create it as your own food, or quick add calories.`;
+      results.replaceChildren(
+        ...(groups.length
+          ? groups.flatMap((g) => [h('li', { class: 'tier-head', 'data-testid': 'tier-head', 'data-tier': String(g.tier) }, h('span', { class: 'badge tier-badge' }, g.title)), ...g.items.map((f) => foodRow(f, () => openServing(f, s.meal, s.plan)))])
+          : [h('li', { class: 'empty muted', 'data-testid': 'food-empty' }, empty)]),
+      );
+      return;
     } else if (s.list === 'recent') {
       items = recentFoods(raw);
       empty = 'Foods you log show up here.';
@@ -633,7 +688,7 @@ function servingSheet(s: Extract<Sheet, { kind: 'serving' }>): HTMLElement {
       return;
     }
     run(
-      addEntry(s.food, s.meal, n, s.entry).then(() => closeSheet(true)),
+      addEntry(s.food, s.meal, n, s.entry, undefined, s.intraRun ?? s.entry?.intra_run).then(() => closeSheet(true)),
       s.entry ? 'Saved' : `Added to ${MEAL_LABEL[s.meal]}`,
     );
   };
@@ -671,6 +726,7 @@ function servingSheet(s: Extract<Sheet, { kind: 'serving' }>): HTMLElement {
     unitSelect ? h('div', { class: 'field' }, h('label', { for: 'serving-unit' }, 'Unit'), unitSelect) : null,
     h('div', { class: 'row' }, h('label', { for: 'serving-meal' }, 'Meal'), mealSelect(s.meal, (m) => (s.meal = m), 'serving-meal')),
     h('p', { class: 'muted small' }, `${s.plan || s.planItem ? 'Plan · ' : ''}${dayLabel(s.planItem?.date ?? s.plan ?? s.entry?.date ?? date, localToday())}`),
+    s.plan || s.planItem ? null : intraRunToggle(Boolean(s.intraRun ?? s.entry?.intra_run), (v) => (s.intraRun = v)),
     totals,
     err,
     btn(s.entry || s.planItem ? 'Save' : s.plan ? 'Add to plan' : 'Add to diary', submit, 'primary wide', { 'data-testid': 'serving-submit' }),
@@ -889,7 +945,7 @@ function trendsView(): HTMLElement {
     );
   }
 
-  return h('div', { class: 'view' }, h('div', { class: 'daybar' }, h('h1', null, 'Trends')), h('div', { class: 'segs', role: 'group', 'aria-label': 'Period' }, seg(7, 'Week'), seg(30, 'Month'), seg(90, '3 months')), weightCard, calCard, stepsCard, s.gentle_mode ? suspectsCard() : null);
+  return h('div', { class: 'view' }, h('div', { class: 'daybar' }, h('h1', null, 'Trends')), h('div', { class: 'segs', role: 'group', 'aria-label': 'Period' }, seg(7, 'Week'), seg(30, 'Month'), seg(90, '3 months')), weightCard, calCard, stepsCard, caffeineSleepCard(raw, eco, s.caffeine_cutoff ?? '14:00'), s.gentle_mode ? suspectsCard() : null);
 }
 
 async function loadTrendSteps(): Promise<void> {
@@ -1062,6 +1118,7 @@ function goalsView(): HTMLElement {
         : null,
       toggle('g-exercise', 'Add exercise calories to my budget', s.exercise_adds, (v) => set('exercise_adds', v), 'Uses active calories from your watch or phone.'),
       toggle('g-hcwrite', 'Save meals, weight and water to Health Connect', s.hc_write, (v) => set('hc_write', v), 'So your watch and other health apps see them.'),
+      ...v2GoalsFields(s, set),
       h('h2', null, 'Reminders'),
       toggle('g-remind', 'Remind me to log meals', Boolean(s.remind_meals), (v) => set('remind_meals', v), 'One gentle reminder for the next meal you have not logged. Never during quiet hours.'),
       h(
@@ -1291,90 +1348,31 @@ function avoidPicker(current: string[], onChange: (next: string[]) => void): HTM
 }
 
 function openSymptom(entry?: Symptom): void {
-  openSheet({ kind: 'symptom', entry, overall: entry?.overall, scores: { ...(entry?.scores ?? {}) }, bristol: entry?.bristol, notes: entry?.notes ?? '', more: Boolean(entry && Object.keys(entry.scores ?? {}).length) });
+  openSheet(newGutState(entry));
 }
 
-function scoreScale(label: string, value: number | undefined, onPick: (v: number) => void, id: string): HTMLElement {
-  return h(
-    'div',
-    { class: 'field' },
-    h('span', { class: 'scale-label', id: `${id}-l` }, label),
-    h(
-      'div',
-      { class: 'scale', role: 'group', 'aria-labelledby': `${id}-l` },
-      ...Array.from({ length: 11 }, (_, i) =>
-        h('button', { type: 'button', class: `scale-btn${value === i ? (i >= 6 ? ' on bad' : i >= 3 ? ' on mid' : ' on good') : ''}`, 'aria-pressed': String(value === i), 'aria-label': `${label} ${i}`, onclick: () => onPick(i) }, String(i)),
-      ),
-    ),
-  );
+/** Auto-stamp for a new gut event: today's air/pollen, forecast, Stride sleep and meetings (numbers only; empty when a source is missing). */
+function envForNow(): ReturnType<typeof buildEnvSnapshot> {
+  return buildEnvSnapshot({ aq: airOn(eco, date), forecastDay: forecastOn(eco, date), trainingDay: trainingOn(eco, date), meetingHours: meetingHoursOn(eco, date) });
 }
 
-function symptomSheet(s: Extract<Sheet, { kind: 'symptom' }>): HTMLElement {
-  const save = () => {
-    if (s.overall === undefined) return;
-    const scores = Object.fromEntries(Object.entries(s.scores).filter(([, v]) => typeof v === 'number'));
-    const data = { date: s.entry?.date ?? date, at: s.entry?.at ?? atFor(date), overall: s.overall, scores, ...(s.bristol ? { bristol: s.bristol } : { bristol: null }), notes: s.notes.trim().slice(0, 500) };
-    run(save$(COLLECTIONS.symptoms, data, s.entry).then(() => closeSheet()), 'Check-in saved');
-  };
-  const notes = h('input', { id: 'symptom-notes', maxLength: 500, placeholder: 'Stress, medication, poor sleep…', value: s.notes, oninput: (ev: Event) => (s.notes = (ev.currentTarget as HTMLInputElement).value) });
-  return h(
-    'div',
-    { class: 'sheet', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'sheet-title' },
-    sheetHeader("How's your gut?"),
-    scoreScale('Overall right now (0 = great, 10 = worst)', s.overall, (v) => ((s.overall = v), render()), 'sym-overall'),
-    s.more
-      ? h('div', { class: 'form' }, ...SYMPTOM_KINDS.map((k) => scoreScale(SYMPTOM_LABEL[k], s.scores[k], (v) => ((s.scores[k] = v), render()), `sym-${k}`)))
-      : btn('+ Rate individual symptoms', () => ((s.more = true), render()), 'ghost'),
-    h(
-      'div',
-      { class: 'field' },
-      h('span', { class: 'scale-label', id: 'bristol-l' }, 'Stool (Bristol scale, optional)'),
-      h(
-        'div',
-        { class: 'bristol', role: 'group', 'aria-labelledby': 'bristol-l' },
-        ...BRISTOL.map((b, i) => h('button', { type: 'button', class: `scale-btn${s.bristol === i + 1 ? ' on' : ''}`, 'aria-pressed': String(s.bristol === i + 1), 'aria-label': `Type ${i + 1}: ${b}`, onclick: () => ((s.bristol = s.bristol === i + 1 ? undefined : i + 1), render()) }, String(i + 1))),
-      ),
-      s.bristol ? h('span', { class: 'muted small' }, BRISTOL[s.bristol - 1]) : null,
-    ),
-    h('div', { class: 'field' }, h('label', { for: 'symptom-notes' }, 'Notes'), notes),
-    h('p', { class: 'muted small' }, 'Check in once or twice a day. After about a week, Trends compares how you felt with what you ate 4–30 hours before.'),
-    btn('Save check-in', save, 'primary wide', { disabled: s.overall === undefined, 'data-testid': 'symptom-save' }),
-    s.entry ? btn('Delete check-in', () => run(sa.data.delete(COLLECTIONS.symptoms, s.entry!.id).then(() => closeSheet()), 'Check-in deleted'), 'danger wide') : null,
-  );
-}
-
-/** Now when logging today; midday for another day (keeps the 4–30 h window meaningful). */
-function atFor(d: string): string {
-  if (d === localToday()) return new Date().toISOString();
-  const x = parseYmd(d);
-  return new Date(x.getFullYear(), x.getMonth(), x.getDate(), 12).toISOString();
+function symptomSheet(s: GutSheetState): HTMLElement {
+  const save = () => run(save$(COLLECTIONS.symptoms, buildGutRecord(s, date, envForNow()), s.entry).then(() => closeSheet()), 'Check-in saved');
+  return gutSheet(s, {
+    header: sheetHeader("How's your gut?"),
+    env: envForNow(),
+    trainingDay: trainingOn(eco, s.entry?.date ?? date),
+    onSave: save,
+    onCancel: () => closeSheet(),
+    onDelete: s.entry ? () => run(sa.data.delete(COLLECTIONS.symptoms, s.entry!.id).then(() => closeSheet()), 'Check-in deleted') : undefined,
+    rerender: render,
+  });
 }
 
 const save$ = (collection: string, data: Record<string, unknown>, existing?: { id: string; version?: number }) => save(collection, data, existing);
 
 function suspectsCard(): HTMLElement {
-  const { suspects, checkins, badRate } = findSuspects(raw.entries, raw.symptoms, raw.recipes);
-  const body: (HTMLElement | null)[] = [];
-  if (checkins < 5) body.push(h('p', { class: 'muted' }, `Check in on Today for about a week to see patterns (${checkins} of 5 needed so far).`));
-  else if (!suspects.length) body.push(h('p', { class: 'muted' }, `Nothing stands out yet across ${checkins} check-ins (${Math.round(badRate * 100)}% were rough).`));
-  else {
-    body.push(
-      h(
-        'ul',
-        { class: 'plain suspects', 'data-testid': 'suspects' },
-        ...suspects.map((x) =>
-          h(
-            'li',
-            null,
-            h('strong', null, x.label),
-            h('span', { class: 'muted small block' }, `Rough check-in after ${x.exposedBad} of ${x.exposed} times you had it, vs ${Math.round(x.baseline * 100)}% otherwise (${x.lift}×).`),
-          ),
-        ),
-      ),
-    );
-  }
-  body.push(h('p', { class: 'muted small' }, 'Compares check-ins with what you ate 4–30 hours earlier. A pattern is not proof: test a suspect by leaving it out for a couple of weeks, then reintroducing it, ideally with your care team.'));
-  return h('section', { class: 'card', 'aria-labelledby': 'tsx-h' }, h('h2', { id: 'tsx-h' }, 'Possible triggers'), ...body);
+  return triggersSection(raw, eco, { onExport: () => openSheet({ kind: 'export', days: 14, format: 'markdown' }) });
 }
 
 // ------------------------------------------------------------------ Import from the old app (R2)
@@ -1928,7 +1926,7 @@ function render(): void {
   const focusId = active?.id;
   if (top) {
     const body =
-      top.kind === 'add' ? addSheet(top) : top.kind === 'serving' ? servingSheet(top) : top.kind === 'quick' ? quickSheet(top) : top.kind === 'food' ? foodSheet(top) : top.kind === 'recipe' ? recipeSheet(top) : top.kind === 'import' ? importSheet(top) : top.kind === 'symptom' ? symptomSheet(top) : top.kind === 'barcode' ? barcodeSheet(top) : weightSheet();
+      top.kind === 'add' ? addSheet(top) : top.kind === 'serving' ? servingSheet(top) : top.kind === 'quick' ? quickSheet(top) : top.kind === 'food' ? foodSheet(top) : top.kind === 'recipe' ? recipeSheet(top) : top.kind === 'import' ? importSheet(top) : top.kind === 'symptom' ? symptomSheet(top) : top.kind === 'export' ? exportSheet(top, { header: sheetHeader('Export for clinician'), raw, eco, today: localToday(), rerender: render, toast: (text, kind) => toast(text, kind) }) : top.kind === 'electrolyte' ? electrolyteSheet(top, { header: sheetHeader('Electrolyte drink'), onPick: (d) => run(logElectrolyte(d).then(() => closeSheet(true))), rerender: render }) : top.kind === 'barcode' ? barcodeSheet(top) : weightSheet();
     main.replaceChildren(body);
     $('nav').replaceChildren();
   } else {
@@ -2002,6 +2000,11 @@ async function main(): Promise<void> {
   await sa.app.ready();
   void loadActivity();
   void startBridge();
+  // Stride / Open-Meteo / forecast / agenda: read-only, best effort. Never re-render under an open form or unsaved Goals edits.
+  void watchEcosystem(sa, (next) => {
+    eco = next;
+    if (loaded && !sheet() && !(tab === 'goals' && goalsDirty)) render();
+  }).catch(() => undefined);
   sa.data.onSyncFailed((e) => toast(`A change in ${e.collection.replace('eatwell_', '')} needs attention in Supra's Sync centre.`, 'error'));
   // A new day while the app stays open: follow it if the owner was on "today".
   let lastToday = localToday();

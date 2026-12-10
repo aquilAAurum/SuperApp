@@ -356,6 +356,9 @@ export function dayTotals(raw: Raw, date: string): DayTotals {
   return t;
 }
 
+/** v2 numeric nutrients that travel with a food, scale with servings and survive edits (SA-2026-019). */
+const V2_KEYS = ['added_sugar_g', 'potassium_mg', 'sat_fat_g', 'caffeine_mg'] as const;
+
 /** Nutrients for `servings` of a per-serving food, rounded for storage. */
 export function scale(per: Nutrients, servings: number): Nutrients {
   const out: Nutrients = { kcal: Math.round(per.kcal * servings) };
@@ -364,6 +367,11 @@ export function scale(per: Nutrients, servings: number): Nutrients {
     const v = per[k];
     if (typeof v === 'number') out[k] = round(v * servings, k === 'sodium_mg' ? 0 : 1);
   }
+  for (const k of V2_KEYS) {
+    const v = per[k];
+    if (typeof v === 'number') out[k] = round(v * servings, k === 'added_sugar_g' || k === 'sat_fat_g' ? 1 : 0);
+  }
+  if (per.polyol_flag === true) out.polyol_flag = true;
   return out;
 }
 
@@ -372,6 +380,8 @@ export function perServing(e: Entry): Nutrients {
   const s = e.servings && e.servings > 0 ? e.servings : 1;
   const out: Nutrients = { kcal: (e.kcal ?? 0) / s };
   for (const k of NUTRIENT_KEYS) if (k !== 'kcal' && typeof e[k] === 'number') out[k] = (e[k] as number) / s;
+  for (const k of V2_KEYS) if (typeof e[k] === 'number') out[k] = (e[k] as number) / s;
+  if (e.polyol_flag === true) out.polyol_flag = true;
   return out;
 }
 
@@ -451,6 +461,11 @@ export function loggableFromOwn(f: OwnFood): Loggable {
     fiber_g: f.fiber_g,
     sugar_g: f.sugar_g,
     sodium_mg: f.sodium_mg,
+    added_sugar_g: f.added_sugar_g,
+    potassium_mg: f.potassium_mg,
+    sat_fat_g: f.sat_fat_g,
+    caffeine_mg: f.caffeine_mg,
+    polyol_flag: f.polyol_flag,
   };
 }
 

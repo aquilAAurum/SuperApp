@@ -23,7 +23,11 @@
       "nav.open",
       "core.recipes.read",
       "core.dietary_profile.read",
-      "core.dietary_profile.write"
+      "core.dietary_profile.write",
+      "core.training_day.read",
+      "core.air_quality.read",
+      "core.forecast.read",
+      "core.agenda.read"
     ]
   },
   "collections": [
