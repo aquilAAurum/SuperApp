@@ -150,7 +150,7 @@ describe('applyOp', () => {
       }
     }
     const s = new EverythingSynced();
-    for (const collection of ['aerie_items', 'aerie_feeds', 'weather_snapshots', 'weather_alerts', 'weather_briefs', 'core_forecast', 'contacts_org_news', 'core_recipes', 'core_nutrition_day']) {
+    for (const collection of ['aerie_items', 'aerie_feeds', 'weather_snapshots', 'weather_alerts', 'weather_briefs', 'core_forecast', 'contacts_org_news', 'core_recipes', 'core_nutrition_day', 'core_training_day', 'core_air_quality']) {
       for (const op of ['create', 'update', 'delete']) {
         const r = applyOp(s, { opId: `op-${collection.replace(/_/g, '-')}-${op}`, collection, recordId: 'abcdefghij12345', op, payload: { title: 'Fake boil water notice' }, baseVersion: 1 }, ctx);
         expect(r, `${collection} ${op}`).toMatchObject({ status: 403, body: { code: 'SCOPE_DENIED' } });

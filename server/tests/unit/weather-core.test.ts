@@ -360,3 +360,53 @@ describe('aurora (CA-19, T-108)', () => {
     expect(w.isAurora({ cap_id: 'urn:oid:1' })).toBe(false);
   });
 });
+
+// SA-2026-019 EW-3/EW-4, T-113: Open-Meteo air quality, pollen and 24 h pressure delta.
+describe('air quality (T-113)', () => {
+  it('builds a fixed-host URL with coordinates rounded to 0.01° and no key', () => {
+    const u = w.airQualityUrl(42.14159, -71.51987) as string;
+    expect(u.startsWith('https://air-quality-api.open-meteo.com/v1/air-quality?')).toBe(true);
+    expect(u).toContain('latitude=42.14&');
+    expect(u).toContain('longitude=-71.52&');
+    expect(u).toContain('hourly=us_aqi,pm2_5,alder_pollen,birch_pollen,grass_pollen,mugwort_pollen,olive_pollen,ragweed_pollen');
+    expect(u).toContain('timezone=auto&forecast_days=1');
+    expect(u).not.toMatch(/key|token|42\.141/i);
+  });
+
+  it('extracts finite numeric maxima only and stores no feed text', () => {
+    const raw = JSON.stringify({
+      note: '<script>evil</script>',
+      hourly: {
+        time: ['2026-12-02T00:00', '2026-12-02T01:00'],
+        us_aqi: [40, 85, null, 'x'],
+        pm2_5: [3.14, 12.26],
+        alder_pollen: [1, 5],
+        birch_pollen: [2, 9],
+        olive_pollen: [null, null],
+        grass_pollen: [4, 0],
+        mugwort_pollen: [0, 7],
+        ragweed_pollen: [11, 2],
+      },
+    });
+    expect(w.parseAirQuality(raw)).toEqual({ us_aqi: 85, pm2_5: 12.3, pollen_tree: 9, pollen_grass: 4, pollen_weed: 11, mold: 0 });
+    // Missing series: aqi / pm are null, pollen defaults to 0; out-of-range values are clamped.
+    expect(w.parseAirQuality(JSON.stringify({ hourly: { us_aqi: [9999] } }))).toEqual({ us_aqi: 500, pm2_5: null, pollen_tree: 0, pollen_grass: 0, pollen_weed: 0, mold: 0 });
+  });
+
+  it('rejects payloads over 256 KB and malformed JSON', () => {
+    expect(w.AQ_MAX_BYTES).toBe(256 * 1024);
+    const big = JSON.stringify({ hourly: { us_aqi: [1] }, pad: 'x'.repeat(262144) });
+    expect(() => w.parseAirQuality(big)).toThrow(/too large/);
+    expect(() => w.parseAirQuality('{"hourly":', 262144)).toThrow();
+    expect(() => w.parseAirQuality('{"nothing":1}')).toThrow(/no hourly/);
+    expect(() => w.parseAirQuality(JSON.stringify({ hourly: { us_aqi: [1] } }), 5)).toThrow(/too large/);
+  });
+
+  it('computes the 24 h pressure delta to one decimal, or null when a reading is missing', () => {
+    expect(w.computePressureDelta(1008.46, 1013.2)).toBe(-4.7);
+    expect(w.computePressureDelta(1020, 1013.25)).toBe(6.8);
+    expect(w.computePressureDelta(null, 1013)).toBeNull();
+    expect(w.computePressureDelta(1013, undefined)).toBeNull();
+    expect(w.computePressureDelta(NaN, 1013)).toBeNull();
+  });
+});

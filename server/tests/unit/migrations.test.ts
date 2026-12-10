@@ -263,3 +263,56 @@ describe('1766700000_recipes_and_bus.js', () => {
     expect(ops).toMatch(/SERVER_DERIVED = \[[^\]]*"core_recipes"/);
   });
 });
+
+// SA-2026-019 (P3-3 S1, T-113, T-114): EatWell v2. Two server-derived collections plus additive EatWell fields.
+describe('1767100000_eatwell_v2.js', () => {
+  const src = readFileSync(join(dir, '1767100000_eatwell_v2.js'), 'utf8');
+  const split = src.indexOf('(app) => {\n    const drop');
+  const up = src.slice(0, split);
+  const down = src.slice(split);
+  const names = (b: string, re: RegExp) => [...b.matchAll(re)].map((m) => m[1]);
+
+  it('creates core_training_day and core_air_quality as owner-read, null-write, unique (owner, date), and deletes them on down', () => {
+    expect(split).toBeGreaterThan(-1);
+    for (const n of ['core_training_day', 'core_air_quality']) {
+      expect(up, n).toContain(`derived("${n}"`);
+      expect(down, n).toContain(`"${n}"`);
+    }
+    expect(src).toMatch(/createRule: null,\s*updateRule: null,\s*deleteRule: null/);
+    expect(src).toContain('listRule: OWNER');
+    expect(src).toContain('viewRule: OWNER');
+    expect(src).toContain('CREATE UNIQUE INDEX idx_${name}_owner_date ON ${name} (owner, date)');
+    for (const marker of ['version', 'deleted', 'owner', 'origin_device', 'updated']) expect(src).toContain(`name: "${marker}"`);
+    expect(src).not.toMatch(/(?:list|view|create|update|delete)Rule: ""/);
+  });
+
+  it('carries the training-day and air-quality fields, numeric and enum only (T-113, T-114)', () => {
+    const td = up.slice(up.indexOf('derived("core_training_day"'), up.indexOf('derived("core_air_quality"'));
+    for (const f of ['active_kcal', 'run_minutes', 'run_distance_m', 'strength_minutes', 'session_kind', 'recovery_state', 'protein_g_per_kg', 'sleep_q', 'sleep_min', 'fatigue', 'tomorrow_long_run_min']) expect(td, f).toContain(`"${f}"`);
+    expect(td).toContain('values: ["rest", "cardio", "strength", "mixed"]');
+    expect(td).toContain('values: ["normal", "elevated_protein", "maintenance", "repair"]');
+    expect(td).not.toMatch(/note|region|image|json/i);
+    const aq = up.slice(up.indexOf('derived("core_air_quality"'), up.indexOf('const extend'));
+    for (const f of ['us_aqi', 'pm2_5', 'pollen_tree', 'pollen_grass', 'pollen_weed', 'mold', 'pressure_hpa', 'pressure_delta_24h', 'fetched_at']) expect(aq, f).toContain(`"${f}"`);
+    expect(aq).toContain('num("pressure_hpa", 800, 1150)');
+    expect(aq).toContain('num("pressure_delta_24h", -200, 200)');
+    expect(aq).not.toMatch(/json|description/i);
+  });
+
+  it('adds the EatWell v2 fields and removes every one of them on down', () => {
+    const added: Record<string, string[]> = {
+      eatwell_symptoms: ['context', 'env'],
+      eatwell_entries: ['added_sugar_g', 'potassium_mg', 'sat_fat_g', 'caffeine_mg', 'intra_run', 'fluid_ml', 'drink_kind', 'polyol_flag'],
+      eatwell_foods: ['added_sugar_g', 'potassium_mg', 'sat_fat_g', 'caffeine_mg', 'polyol_flag'],
+      eatwell_water: ['drink_kind', 'sodium_mg', 'potassium_mg', 'sugar_g', 'kcal', 'polyol_flag'],
+      eatwell_settings: ['spotlight', 'sugar_cap_g', 'sodium_cap_mg', 'fiber_goal_g', 'potassium_goal_mg', 'sat_fat_cap_g', 'caffeine_cap_mg', 'caffeine_cutoff', 'sweat_profile'],
+    };
+    for (const [c, fields] of Object.entries(added)) {
+      const from = up.slice(up.indexOf(`extend("${c}"`));
+      expect(names(from.slice(0, from.indexOf(']);')), /name: "([^"]+)"/g), c).toEqual(fields);
+      const dropLine = down.split('\n').find((l) => l.includes(`drop("${c}"`)) ?? '';
+      expect(names(dropLine, /"([a-z_0-9]+)"/g).slice(1), c).toEqual(fields);
+    }
+    expect(up).toContain('values: ["low", "average", "salty"]');
+  });
+});

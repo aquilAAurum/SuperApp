@@ -1001,6 +1001,133 @@ function refreshAurora(app, hash, owner, nowMs, off) {
   return wins.length;
 }
 
+// ---- air quality, pollen and pressure (SA-2026-019 EW-3/EW-4, THREAT_MODEL T-113) ----------------------------
+
+// Open-Meteo air quality: public, no key, fixed host. Only 0.01°-rounded coordinates leave the mini PC.
+var AQ_HOST = "https://air-quality-api.open-meteo.com/v1/air-quality";
+var AQ_MAX_BYTES = 256 * 1024;
+var AQ_CACHE_MS = 3 * HOUR;
+var AQ_HOURLY = "us_aqi,pm2_5,alder_pollen,birch_pollen,grass_pollen,mugwort_pollen,olive_pollen,ragweed_pollen";
+
+/** Request URL for a place: fixed host, coordinates rounded to 0.01°, hourly variables for today only. */
+function airQualityUrl(lat, lon) {
+  return AQ_HOST + "?latitude=" + roundCoord(lat) + "&longitude=" + roundCoord(lon) + "&hourly=" + AQ_HOURLY + "&timezone=auto&forecast_days=1";
+}
+
+function maxOf(arr, lo, hi) {
+  var best = null;
+  if (!Array.isArray(arr)) return best;
+  for (var i = 0; i < arr.length; i++) {
+    var v = arr[i];
+    if (typeof v !== "number" || !isFinite(v)) continue;
+    v = Math.min(hi, Math.max(lo, v));
+    if (best === null || v > best) best = v;
+  }
+  return best;
+}
+
+function maxAcross(hourly, keys, hi) {
+  var best = null;
+  for (var i = 0; i < keys.length; i++) {
+    var m = maxOf(hourly[keys[i]], 0, hi);
+    if (m !== null && (best === null || m > best)) best = m;
+  }
+  return best === null ? 0 : round(best, 1);
+}
+
+/**
+ * Open-Meteo response text → { us_aqi, pm2_5, pollen_tree, pollen_grass, pollen_weed, mold } (daily maxima,
+ * clamped to the collection ranges). Throws on an oversized payload or malformed JSON. Only finite numbers
+ * are read; no text from the feed is ever kept (T-113). Open-Meteo has no mold index, so mold is 0.
+ */
+function parseAirQuality(raw, maxBytes) {
+  var s = String(raw === null || raw === undefined ? "" : raw);
+  if (s.length > (maxBytes === undefined ? AQ_MAX_BYTES : maxBytes)) throw new Error("air quality response too large");
+  var json = JSON.parse(s);
+  var h = json && typeof json === "object" && json.hourly && typeof json.hourly === "object" ? json.hourly : null;
+  if (!h) throw new Error("air quality response has no hourly data");
+  var aqi = maxOf(h.us_aqi, 0, 500);
+  var pm = maxOf(h.pm2_5, 0, 1000);
+  return {
+    us_aqi: aqi === null ? null : round(aqi, 0),
+    pm2_5: pm === null ? null : round(pm, 1),
+    pollen_tree: maxAcross(h, ["alder_pollen", "birch_pollen", "olive_pollen"], 10000),
+    pollen_grass: maxAcross(h, ["grass_pollen"], 10000),
+    pollen_weed: maxAcross(h, ["mugwort_pollen", "ragweed_pollen"], 10000),
+    mold: 0,
+  };
+}
+
+/** 24 h barometric pressure change in hPa, one decimal; null when either reading is missing. */
+function computePressureDelta(currentHpa, prevHpa) {
+  if (currentHpa === null || currentHpa === undefined || currentHpa === "" || prevHpa === null || prevHpa === undefined || prevHpa === "") return null;
+  var a = Number(currentHpa);
+  var b = Number(prevHpa);
+  if (!isFinite(a) || !isFinite(b)) return null;
+  return round(a - b, 1);
+}
+
+function fetchAirQuality(app, place, nowMs) {
+  var url = airQualityUrl(place.lat, place.lon);
+  var key = "weather.aq." + url;
+  var cache = app.store().get(key) || null;
+  if (cache && nowMs - cache.at < AQ_CACHE_MS) return cache.aq;
+  var res = $http.send({ url: url, method: "GET", timeout: 10, headers: { "User-Agent": UA, Accept: "application/json" } });
+  if (res.statusCode < 200 || res.statusCode >= 300) throw new Error("Open-Meteo HTTP " + res.statusCode);
+  var aq = parseAirQuality(String(res.raw || ""), AQ_MAX_BYTES);
+  app.store().set(key, { at: nowMs, aq: aq });
+  return aq;
+}
+
+function prevDate(date) {
+  var p = date.split("-");
+  return new Date(Date.UTC(Number(p[0]), Number(p[1]) - 1, Number(p[2]) - 1)).toISOString().slice(0, 10);
+}
+
+/**
+ * Stores today's core_air_quality row for the owner (server-derived, numbers only). The 24 h pressure delta
+ * is today's station pressure minus the value stored on yesterday's row. Throws on any fetch/parse failure;
+ * the caller wraps it in guarded() so weather sync never depends on it.
+ */
+function refreshAirQuality(app, hash, owner, place, today, obs, nowMs) {
+  var lib = require(__hooks + "/lib/agenda-core.js");
+  var aq = fetchAirQuality(app, place, nowMs);
+  var pressure = obs && typeof obs.pressure === "number" && isFinite(obs.pressure) && obs.pressure >= 800 && obs.pressure <= 1150 ? obs.pressure : null;
+  var prev = null;
+  try {
+    var y = app.findRecordById("core_air_quality", lib.projectedId(hash, owner, "aq:" + prevDate(today)));
+    if (!y.getBool("deleted") && y.getString("pressure_hpa") !== "") prev = y.getFloat("pressure_hpa");
+  } catch (_) {
+    prev = null;
+  }
+  var delta = computePressureDelta(pressure, prev);
+  if (delta !== null && (delta < -200 || delta > 200)) delta = null;
+  var id = lib.projectedId(hash, owner, "aq:" + today);
+  var rec;
+  try {
+    rec = app.findRecordById("core_air_quality", id);
+    rec.set("version", rec.getInt("version") + 1);
+  } catch (_) {
+    rec = new Record(app.findCollectionByNameOrId("core_air_quality"));
+    rec.set("id", id);
+    rec.set("owner", owner);
+    rec.set("version", 1);
+  }
+  rec.set("date", today);
+  rec.set("us_aqi", aq.us_aqi);
+  rec.set("pm2_5", aq.pm2_5);
+  rec.set("pollen_tree", aq.pollen_tree);
+  rec.set("pollen_grass", aq.pollen_grass);
+  rec.set("pollen_weed", aq.pollen_weed);
+  rec.set("mold", aq.mold);
+  rec.set("pressure_hpa", pressure);
+  rec.set("pressure_delta_24h", delta);
+  rec.set("fetched_at", new Date(nowMs).toISOString());
+  rec.set("deleted", false);
+  app.save(rec);
+  return rec;
+}
+
 function isAurora(a) {
   return String((a && a.cap_id) || "").indexOf("aurora:") === 0;
 }
@@ -1191,6 +1318,10 @@ function refreshOwner(app, hash, owner, nowMs) {
   guarded("aurora", function () {
     refreshAurora(app, hash, owner, nowMs, off);
   });
+  // EW-3/EW-4: air quality and pressure delta are an enhancement too; failure never blocks the weather sync.
+  guarded("air_quality", function () {
+    refreshAirQuality(app, hash, owner, place, today, obs, nowMs);
+  });
   return { hours: hourly7.length, alerts: active.length, fallback: place.fallback };
 }
 
@@ -1293,7 +1424,15 @@ function purge(app, nowMs) {
     }
     return rs.length;
   };
+  // core_air_quality rows older than 90 days: soft-delete with a version bump (server-derived, read-only to clients).
+  var aqOld = app.findRecordsByFilter("core_air_quality", "deleted = false && date < {:d}", "", 500, 0, { d: new Date(nowMs - 90 * DAY).toISOString().slice(0, 10) });
+  for (var q = 0; q < aqOld.length; q++) {
+    aqOld[q].set("deleted", true);
+    aqOld[q].set("version", aqOld[q].getInt("version") + 1);
+    app.save(aqOld[q]);
+  }
   return {
+    air_quality: aqOld.length,
     forecast: old("core_forecast", "date < {:d}", { d: today }),
     alerts: old("weather_alerts", "active = false && updated < {:t}", { t: new Date(nowMs - 30 * DAY).toISOString().replace("T", " ") }),
     briefs: old("weather_briefs", "date < {:d}", { d: new Date(nowMs - 90 * DAY).toISOString().slice(0, 10) }),
@@ -1351,6 +1490,11 @@ module.exports = {
   fetchKp: fetchKp,
   refreshAurora: refreshAurora,
   isAurora: isAurora,
+  AQ_MAX_BYTES: AQ_MAX_BYTES,
+  airQualityUrl: airQualityUrl,
+  parseAirQuality: parseAirQuality,
+  computePressureDelta: computePressureDelta,
+  refreshAirQuality: refreshAirQuality,
   refreshOwner: refreshOwner,
   refreshAlerts: refreshAlerts,
   maybeBrief: maybeBrief,

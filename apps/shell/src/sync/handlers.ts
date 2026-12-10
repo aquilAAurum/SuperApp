@@ -50,7 +50,7 @@ export const SHELL_ONLY_COLLECTIONS: ReadonlySet<string> = new Set(['core_notifi
  * Collections apps may read (with their `core.<x>.read` scope) but never write (ADR-024 #13, T-102):
  * `core_recipes` is projected by the server from `recipes_recipes`, which is its only writer.
  */
-export const READ_ONLY_COLLECTIONS: ReadonlySet<string> = new Set(['core_recipes', 'core_nutrition_day']);
+export const READ_ONLY_COLLECTIONS: ReadonlySet<string> = new Set(['core_recipes', 'core_nutrition_day', 'core_training_day', 'core_air_quality']);
 
 /** Collections only these apps may use at all, whatever scope a manifest declares (ADR-024 #14, T-102). */
 export const COLLECTION_APPS: Readonly<Record<string, readonly string[]>> = { core_dietary_profile: ['eatwell', 'recipes'] };
