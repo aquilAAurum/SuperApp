@@ -300,7 +300,7 @@ const clock = (iso: string | undefined): string => {
   return Number.isNaN(d.getTime()) ? '' : `${p2(d.getHours())}:${p2(d.getMinutes())}`;
 };
 const scoresOf = (s: Symptom) => SYMPTOM_KINDS.filter((k) => (s.scores?.[k] ?? 0) > 0).map((k) => `${SYMPTOM_LABEL[k]} ${s.scores![k]}`);
-const mdText = (t: string) => t.replace(/[\r\n]+/g, ' ').replace(/([|*_`[\]<>])/g, '\\$1');
+const mdText = (t: string) => t.replace(/[\r\n]+/g, ' ').replace(/([\\|*_`[\]<>])/g, '\\$1');
 
 export function buildClinicianExport(a: {
   days: 14 | 30 | number;

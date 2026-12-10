@@ -191,6 +191,7 @@ function closeSheet(all = false): void {
   if (all) sheets = [];
   else sheets.pop();
   render();
+  if (sheets.length === 0) ensureBackground();
 }
 
 // ------------------------------------------------------------------ writes
@@ -1968,6 +1969,19 @@ function focusTitle(tries: number): void {
   if (idle && tries > 0) setTimeout(() => focusTitle(tries - 1), 100);
 }
 
+/** Bridge + ecosystem watchers start once; deferred while an inbound route's sheet is open (cold-open budget). */
+let backgroundStarted = false;
+function ensureBackground(): void {
+  if (backgroundStarted) return;
+  backgroundStarted = true;
+  void startBridge();
+  // Stride / Open-Meteo / forecast / agenda: read-only, best effort. Never re-render under an open form or unsaved Goals edits.
+  void watchEcosystem(sa, (next) => {
+    eco = next;
+    if (loaded && !sheet() && !(tab === 'goals' && goalsDirty)) render();
+  }).catch(() => undefined);
+}
+
 async function main(): Promise<void> {
   const ctx = await sa.ready;
   document.documentElement.dataset.theme = ctx.theme;
@@ -1999,12 +2013,9 @@ async function main(): Promise<void> {
   });
   await sa.app.ready();
   void loadActivity();
-  void startBridge();
-  // Stride / Open-Meteo / forecast / agenda: read-only, best effort. Never re-render under an open form or unsaved Goals edits.
-  void watchEcosystem(sa, (next) => {
-    eco = next;
-    if (loaded && !sheet() && !(tab === 'goals' && goalsDirty)) render();
-  }).catch(() => undefined);
+  // Opened by a link: keep the bridge budget (50 req/s) for the prefill sheet; background work starts when it closes.
+  // (An unparseable route opens no sheet, so it must not block background start: test sheets, not just pendingRoute.)
+  if (sheets.length === 0) ensureBackground();
   sa.data.onSyncFailed((e) => toast(`A change in ${e.collection.replace('eatwell_', '')} needs attention in Supra's Sync centre.`, 'error'));
   // A new day while the app stays open: follow it if the owner was on "today".
   let lastToday = localToday();

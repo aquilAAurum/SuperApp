@@ -188,6 +188,12 @@ describe('buildClinicianExport', () => {
     expect(r.content.split('\r\n')[0]).toMatch(/^kind,date,time,meal,name,kcal,overall,pain,bloating,gas,urgency,reflux/);
   });
 
+  it('escapes backslashes and pipes in Markdown cells', () => {
+    const entries = [{ id: 'm3', date: '2026-12-09', meal: 'lunch', name: 'a\\b|c', kcal: 100, logged_at: '2026-12-09T12:00:00' }] as Entry[];
+    const r = buildClinicianExport({ ...base, entries, format: 'markdown' });
+    expect(r.content).toContain('a\\\\b\\|c');
+  });
+
   it('builds Markdown with the disclaimer and honours 30 days', () => {
     const r = buildClinicianExport({ ...base, days: 30, format: 'markdown' });
     expect(r.mime).toBe('text/markdown');

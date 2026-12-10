@@ -60,6 +60,8 @@ export async function watchEcosystem(sa: SuperApp, onChange: (eco: Ecosystem) =>
   let timer: ReturnType<typeof setTimeout> | null = null;
   let loading: Promise<void> = Promise.resolve();
   let disposed = false;
+  /** Signals that fire while the initial subscriptions are still being set up are covered by the initial list. */
+  let started = false;
   const flush = () => {
     timer = null;
     const which = [...dirty];
@@ -82,6 +84,7 @@ export async function watchEcosystem(sa: SuperApp, onChange: (eco: Ecosystem) =>
           await sa.data.subscribe(
             ECO_COLLECTIONS[k],
             () => {
+              if (!started) return;
               dirty.add(k);
               if (timer) clearTimeout(timer);
               timer = setTimeout(flush, 80);
@@ -94,6 +97,7 @@ export async function watchEcosystem(sa: SuperApp, onChange: (eco: Ecosystem) =>
       }
     }),
   );
+  started = true;
   const initial = await Promise.all(keys.map(load));
   keys.forEach((k, i) => {
     if (!dirty.has(k)) store[k] = initial[i]!;
