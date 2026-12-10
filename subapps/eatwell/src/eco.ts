@@ -14,6 +14,8 @@ export interface ForecastDay {
   lo?: number | null;
   temp_f?: number | null;
   humidity?: number | null;
+  /** P3-2 7-day shape: a single core_forecast row carries `daily: [{ date, hi, lo }]`. */
+  daily?: { date: string; hi?: number | null; lo?: number | null }[];
 }
 
 /** core_agenda row (only the fields EatWell reads). */
@@ -43,28 +45,65 @@ export async function watchEcosystem(sa: SuperApp, onChange: (eco: Ecosystem) =>
   const eco = emptyEco();
   const keys = Object.keys(ECO_COLLECTIONS) as EcoKey[];
   const offs: (() => void)[] = [];
-  const put = (k: EcoKey, rows: unknown[]) => {
-    (eco as unknown as Record<string, unknown[]>)[k] = rows.filter((r) => !(r && typeof r === 'object' && (r as { deleted?: boolean }).deleted === true));
-    onChange({ ...eco });
+  const store = eco as unknown as Record<string, unknown[]>;
+  const load = async (k: EcoKey): Promise<unknown[]> => {
+    try {
+      const res = await sa.data.list<Record<string, unknown>>(ECO_COLLECTIONS[k], { perPage: 500 });
+      return res.items.filter((r) => r.deleted !== true);
+    } catch {
+      return [];
+    }
   };
+
+  // subscribe() fires a change signal (a DataEvent, not rows): mark the collection dirty and re-list it, debounced.
+  const dirty = new Set<EcoKey>();
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let loading: Promise<void> = Promise.resolve();
+  let disposed = false;
+  const flush = () => {
+    timer = null;
+    const which = [...dirty];
+    dirty.clear();
+    loading = loading
+      .then(async () => {
+        const results = await Promise.all(which.map(load));
+        if (disposed) return;
+        which.forEach((k, i) => (store[k] = results[i]!));
+        onChange({ ...eco });
+      })
+      .catch(() => undefined);
+  };
+
+  // Subscribe BEFORE the initial list so a server pull that lands in between is never missed.
   await Promise.all(
     keys.map(async (k) => {
-      const collection = ECO_COLLECTIONS[k];
       try {
-        const res = await sa.data.list<Record<string, unknown>>(collection, { perPage: 500 });
-        (eco as unknown as Record<string, unknown[]>)[k] = res.items.filter((r) => r.deleted !== true);
-      } catch {
-        (eco as unknown as Record<string, unknown[]>)[k] = [];
-      }
-      try {
-        offs.push(await sa.data.subscribe<Record<string, unknown>>(collection, (rows) => put(k, rows), {}));
+        offs.push(
+          await sa.data.subscribe(
+            ECO_COLLECTIONS[k],
+            () => {
+              dirty.add(k);
+              if (timer) clearTimeout(timer);
+              timer = setTimeout(flush, 80);
+            },
+            {},
+          ),
+        );
       } catch {
         /* scope not granted: stays empty */
       }
     }),
   );
+  const initial = await Promise.all(keys.map(load));
+  keys.forEach((k, i) => {
+    if (!dirty.has(k)) store[k] = initial[i]!;
+  });
   onChange({ ...eco });
-  return () => offs.forEach((off) => off());
+  return () => {
+    disposed = true;
+    if (timer) clearTimeout(timer);
+    offs.forEach((off) => off());
+  };
 }
 
 // ------------------------------------------------------------------ lookups
@@ -76,7 +115,8 @@ export const forecastOn = (eco: Ecosystem, date: string): ForecastDay | undefine
 /** Warm-day signal (°F) from the forecast; null when unknown. */
 export function weatherHighF(eco: Ecosystem, date: string): number | null {
   const f = forecastOn(eco, date);
-  const v = f?.hi ?? f?.temp_f;
+  const d = eco.forecast.flatMap((r) => r.daily ?? []).find((x) => x.date === date);
+  const v = f?.hi ?? f?.temp_f ?? d?.hi;
   return typeof v === 'number' && Number.isFinite(v) ? v : null;
 }
 

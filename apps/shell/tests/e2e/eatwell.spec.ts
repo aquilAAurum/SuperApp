@@ -384,7 +384,7 @@ test.describe('EatWell v2', () => {
 
   test.beforeEach(async ({ page, server }) => {
     expect(server.ops).toBeDefined();
-    await page.clock.setFixedTime(NOON);
+    await page.clock.install({ time: NOON });
     await page.emulateMedia({ reducedMotion: 'reduce' });
   });
 
