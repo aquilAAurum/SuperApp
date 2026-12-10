@@ -250,7 +250,11 @@ export function electrolyteSheet(s: ElectrolyteSheetState, a: { header: HTMLElem
 // ------------------------------------------------------------------ dinner out banner + quick actions (EW-8)
 
 const DINNER_KEY = 'eatwell.dinner.dismissed';
+// Sandboxed srcdoc iframes lack allow-same-origin, so localStorage throws:
+// the module-level value is the primary state, storage is best-effort only.
+let dismissedDinner = '';
 const dinnerDismissedFor = (): string => {
+  if (dismissedDinner) return dismissedDinner;
   try {
     return localStorage.getItem(DINNER_KEY) ?? '';
   } catch {
@@ -261,6 +265,7 @@ const dinnerDismissedFor = (): string => {
 export function dinnerBanner(ctx: TodayCtx): HTMLElement | null {
   if (ctx.date !== ctx.today || !dinnerOutOn(ctx.eco, ctx.date) || dinnerDismissedFor() === ctx.date) return null;
   const dismiss = () => {
+    dismissedDinner = ctx.date;
     try {
       localStorage.setItem(DINNER_KEY, ctx.date);
     } catch {
