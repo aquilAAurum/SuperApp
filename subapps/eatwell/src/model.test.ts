@@ -29,7 +29,13 @@ import {
   weightOn,
   weightSeries,
   weightToKg,
+  caffeineSleepInsight,
+  computeNutrientTargets,
+  estimateCaffeineMg,
+  summarizeSpotlightNutrients,
+  type Entry,
   type Raw,
+  type TrainingDay,
 } from './model.ts';
 
 const raw = (patch: Partial<Raw> = {}): Raw => ({ ...emptyRaw(), ...patch });
@@ -229,5 +235,91 @@ describe('route parser /add', () => {
     expect(prefillSource('shell')).toBe('From Supra quick add. Check, then tap Add to diary.');
     expect(prefillSource('android')).toBe('Opened from a link. Check the values before adding.');
     expect(prefillSource('hello')).toBe('Opened from a link. Check the values before adding.');
+  });
+});
+
+describe('v2 spotlight nutrients', () => {
+  const td = (patch: Partial<TrainingDay> = {}): TrainingDay => ({ date: '2026-12-10', ...patch });
+  const e = (patch: Partial<Entry>): Entry => ({ id: 'x', date: '2026-12-10', meal: 'snack', name: 'Thing', kcal: 0, ...patch });
+
+  it('estimates caffeine and treats decaf as zero', () => {
+    expect(estimateCaffeineMg('Coffee, black')).toBe(95);
+    expect(estimateCaffeineMg('Espresso')).toBe(64);
+    expect(estimateCaffeineMg('Latte, whole milk')).toBe(80);
+    expect(estimateCaffeineMg('Green tea')).toBe(40);
+    expect(estimateCaffeineMg('Cola')).toBe(34);
+    expect(estimateCaffeineMg('Energy drink')).toBe(160);
+    expect(estimateCaffeineMg('Decaf coffee')).toBe(0);
+    expect(estimateCaffeineMg('Steak')).toBe(0);
+  });
+
+  it('uses defaults and adds sweat headroom for long or warm days', () => {
+    const t = computeNutrientTargets({ id: '' }, 70, null, 60);
+    expect(t.added_sugar).toMatchObject({ kind: 'cap', target: 25 });
+    expect(t.sodium).toMatchObject({ kind: 'cap', target: 2300, headroom: 0 });
+    expect(t.fiber).toMatchObject({ kind: 'floor', target: 28 });
+    expect(t.potassium).toMatchObject({ kind: 'floor', target: 3400 });
+    expect(t.sat_fat).toMatchObject({ kind: 'cap', target: 20 });
+    expect(t.caffeine).toMatchObject({ kind: 'cap', target: 300, cutoff: '14:00' });
+    expect(computeNutrientTargets({ id: '' }, 70, td({ run_minutes: 90 }), 60).sodium.target).toBe(2900);
+    expect(computeNutrientTargets({ id: '' }, 70, td({ run_minutes: 90 }), 80).sodium.target).toBe(3100);
+    expect(computeNutrientTargets({ id: '' }, 70, td({ run_minutes: 90, }), 80).sodium.headroom).toBe(800);
+    expect(computeNutrientTargets({ id: '', sweat_profile: 'salty' }, 70, td({ run_minutes: 90 }), 80).sodium.headroom).toBe(1000);
+    expect(computeNutrientTargets({ id: '', sweat_profile: 'low' }, 70, null, 80).sodium.headroom).toBe(500);
+    expect(computeNutrientTargets({ id: '' }, 70, td({ run_minutes: 59 }), 74).sodium.headroom).toBe(0);
+  });
+
+  it('scales protein by Stride g/kg (clamped to 1.6..2.0)', () => {
+    expect(computeNutrientTargets({ id: '' }, 70, td({ protein_g_per_kg: 1.9 }), null).protein.target).toBe(133);
+    expect(computeNutrientTargets({ id: '' }, 70, td({ protein_g_per_kg: 3 }), null).protein.target).toBe(140);
+    expect(computeNutrientTargets({ id: '' }, 70, td({ protein_g_per_kg: 1 }), null).protein.target).toBe(112);
+  });
+
+  it('switches fiber to a gentle ceiling in gentle mode or before a long run', () => {
+    expect(computeNutrientTargets({ id: '', gentle_mode: true }, null, null, null).fiber).toMatchObject({ target: 18, gentle: true, kind: 'cap' });
+    expect(computeNutrientTargets({ id: '' }, null, td({ tomorrow_long_run_min: 60 }), null).fiber).toMatchObject({ target: 18, gentle: true });
+    expect(computeNutrientTargets({ id: '' }, null, td({ tomorrow_long_run_min: 59 }), null).fiber.gentle).toBeUndefined();
+  });
+
+  it('excludes intra-run sugar from the cap but reports it', () => {
+    const targets = computeNutrientTargets({ id: '' }, 70, null, null);
+    const s = summarizeSpotlightNutrients([e({ added_sugar_g: 12 }), e({ added_sugar_g: 30, intra_run: true }), e({ added_sugar_g: 20, deleted: true })], targets, '14:00');
+    expect(s.rows.added_sugar.value).toBe(12);
+    expect(s.rows.added_sugar.over).toBe(false);
+    expect(s.intraRunSugarG).toBe(30);
+    const over = summarizeSpotlightNutrients([e({ added_sugar_g: 26 })], targets, '14:00');
+    expect(over.rows.added_sugar.over).toBe(true);
+  });
+
+  it('totals other nutrients and flags caffeine after the cutoff', () => {
+    const targets = computeNutrientTargets({ id: '' }, 70, null, null);
+    const s = summarizeSpotlightNutrients(
+      [e({ name: 'Coffee', caffeine_mg: 95, logged_at: '2026-12-10T08:00:00', sodium_mg: 100, potassium_mg: 400, sat_fat_g: 3, fiber_g: 5, protein_g: 20 }), e({ name: 'Espresso', logged_at: '2026-12-10T15:30:00' })],
+      targets,
+      '14:00',
+    );
+    expect(s.rows.caffeine.value).toBe(159);
+    expect(s.afterCutoff).toBe(true);
+    expect(s.rows.potassium.value).toBe(400);
+    expect(s.rows.sat_fat.value).toBe(3);
+    expect(s.rows.protein.ratio).toBeCloseTo(20 / targets.protein.target);
+    const early = summarizeSpotlightNutrients([e({ name: 'Coffee', logged_at: '2026-12-10T08:00:00' }), e({ name: 'Toast', logged_at: '2026-12-10T16:00:00' })], targets, '14:00');
+    expect(early.afterCutoff).toBe(false);
+  });
+
+  it('correlates late caffeine with next-day sleep only with 3+ days per side', () => {
+    const entries: Entry[] = [];
+    const days: TrainingDay[] = [];
+    for (let i = 0; i < 3; i++) {
+      const late = addDays('2026-11-01', i);
+      const early = addDays('2026-11-10', i);
+      entries.push(e({ id: `l${i}`, date: late, name: 'Coffee', logged_at: `${late}T16:00:00` }), e({ id: `r${i}`, date: early, name: 'Coffee', logged_at: `${early}T08:00:00` }));
+      days.push({ date: addDays(late, 1), sleep_q: 2 }, { date: addDays(early, 1), sleep_q: 4 });
+    }
+    const r = caffeineSleepInsight(entries, days)!;
+    expect(r).toMatchObject({ lateDays: 3, earlyDays: 3, lateAvgSleepQ: 2, earlyAvgSleepQ: 4 });
+    expect(r.summary).toMatch(/lower/);
+    expect(caffeineSleepInsight(entries.slice(0, 5), days)).toBeNull();
+    expect(caffeineSleepInsight([], [])).toBeNull();
   });
 });
