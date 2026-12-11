@@ -883,6 +883,8 @@ Accessibility: every action has a button reachable by Tab and D-pad in reading o
 
 **0.10.1 (security fix, subapp-only):** new record ids (fresh-id Undo restores) now use rejection sampling instead of `byte % 36`, so every `[a-z0-9]` character is equally likely (CodeQL High "biased random numbers from a cryptographically secure source"); the generator is `newRecordId()` in `model.ts`, unit-tested. No behaviour change.
 
+**0.10.2 (security fix, subapp-only):** `newRecordId()` now uses a 6-bit mask plus rejection (`b & 63`, kept only below 36) instead of `floor(b / 7)`, so no `%`, division or rounding touches crypto bytes (clears the remaining CodeQL js/biased-cryptographic-random alert). Still uniform `[a-z0-9]{15}`; no behaviour change.
+
 **Notes for Qz:** the definitions to confirm and the backlog candidates to rank are in [Handoff_2026-12-11_Contacts_0.10.0_for_Qz.md](../sprints/phase-2/Handoff_2026-12-11_Contacts_0.10.0_for_Qz.md).
 
 ---
@@ -891,6 +893,7 @@ Accessibility: every action has a button reachable by Tab and D-pad in reading o
 
 | Version | Date | Change |
 | :-- | :-- | :-- |
+| 1.1.2 | 2026-12-11 | **Contacts 0.10.2 (§16, security fix, subapp-only):** record ids use a bitmask plus rejection (`b & 63`, accept < 36) with no `%`, `/` or rounding on crypto bytes, for the remaining CodeQL alert; tests updated in `model.test.ts`. |
 | 1.1.1 | 2026-12-11 | **Contacts 0.10.1 (§16, security fix, subapp-only):** unbiased record-id generator (rejection sampling, no `% 36` on crypto bytes) for the CodeQL High alert; unit-tested in `model.test.ts`. |
 | 1.1 | 2026-12-11 | **Contacts 0.10.0 (§16, subapp-only, zero APK, no migration):** Today "Stale and at risk" line (3–5 people, daily seeded order, swipe / Not today hides for the day), Today "Quick updates" (one-tap current/former orgs, connections and Mini PC org facts, each dismissable), several current organizations through `works_at` edges with `current_org` as the main one, and a one-tap Log section (Meeting, Call, Message, Email, Note) with Undo and an optional note. |
 | 1.0 | 2026-12-08 | **Sprint P2-5c Contacts v2.1 Polish (§15, Approved Nick 2026-12-08, Zero APK, `contacts` `0.9.0`):** Mentioned-by-org promotion, `prior_orgs` field & shared background, focused `Projects & Events` vs `Other`, `Interests` roster & potential connections (excluded from `sharedBackground()`), natural Rolodex vertical A–Z scrubber (no snap-back), opt-in Enrichment micro-achievements / rabbit-hole prompts, and LinkedIn deep-linking + Share-to-Supra profile import (`T-95b`). |

@@ -2662,18 +2662,19 @@ export const secureRandomBytes = (n: number): Uint8Array => crypto.getRandomValu
 
 /**
  * A new 15-character record id, uniformly distributed over `[a-z0-9]`.
- * Rejection sampling: a byte is used only below 252 (the largest multiple of 36 that fits in 256) and maps to
- * `floor(b / 7)`, so each character comes from exactly 7 byte values and is equally likely. `b % 36` on every byte would make `a`–`d` 8/7 as likely as the rest (CodeQL
- * "biased random numbers from a cryptographically secure source"). `randomBytes` is injectable for tests.
+ * Bitmask plus rejection: each byte keeps its low 6 bits (`b & 63`, uniform over 0–63 because 64 divides 256),
+ * and the value is used only when it is below 36, as an index into the alphabet; 36–63 are dropped and more bytes
+ * are drawn. No `%`, division or rounding touches a crypto byte, so every character is exactly equally likely
+ * (`b % 36` made `a`–`d` 8/7 as likely as the rest: CodeQL js/biased-cryptographic-random, which flags `%`, `/` plus
+ * rounding, `+` and `*` on crypto values but not `&`). `randomBytes` is injectable for tests.
  */
 export function newRecordId(randomBytes: (n: number) => Uint8Array = secureRandomBytes): string {
   const abc = RECORD_ID_ALPHABET;
-  const per = Math.floor(256 / abc.length); // 7 byte values per character
-  const limit = per * abc.length; // 252
   let id = '';
   while (id.length < RECORD_ID_LENGTH) {
     for (const b of randomBytes(RECORD_ID_LENGTH - id.length)) {
-      if (b < limit && id.length < RECORD_ID_LENGTH) id += abc[Math.floor(b / per)];
+      const v = b & 63;
+      if (v < abc.length && id.length < RECORD_ID_LENGTH) id += abc[v];
     }
   }
   return id;

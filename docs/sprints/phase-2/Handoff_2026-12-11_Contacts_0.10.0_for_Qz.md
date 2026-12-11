@@ -11,6 +11,7 @@ To: Qz (Product Manager)
 - **Evidence:** build `a38c0bc`, publish `83e6699`; CI run on the PR. Tests ran locally (counts below are local, not CI).
 
 - **Update 0.10.1:** CodeQL High alert fixed: new record ids use rejection sampling instead of `byte % 36` (unbiased `[a-z0-9]{15}`), in a unit-tested `newRecordId()` in `model.ts`. No product definition changes.
+- **Update 0.10.2:** the last CodeQL alert on record ids is fixed: `newRecordId()` now masks each byte to 6 bits (`b & 63`) and rejects 36–63, with no `%`, division or rounding on crypto bytes. Still unbiased; no product definition changes.
 
 ### 1. What shipped in 0.10.0: definitions to confirm or change
 

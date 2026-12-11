@@ -1505,13 +1505,25 @@ describe('newRecordId (unbiased PocketBase ids)', () => {
     expect(RECORD_ID_ALPHABET).toHaveLength(36);
   });
 
-  it('skips bytes 252–255 and draws more until it has 15 characters', () => {
+  it('masks each byte to 6 bits, rejects masked values 36–63 and draws more until it has 15 characters', () => {
     let calls = 0;
-    const id = newRecordId((n) => (calls++ === 0 ? new Uint8Array(n).fill(255) : Uint8Array.from({ length: n }, (_, i) => i * 7)));
+    // First draw: every masked value is 36–63 (all rejected); second draw: masked values 0–14.
+    const id = newRecordId((n) => (calls++ === 0 ? Uint8Array.from({ length: n }, (_, i) => 36 + i) : Uint8Array.from({ length: n }, (_, i) => i)));
     expect(id).toBe(RECORD_ID_ALPHABET.slice(0, 15));
     expect(calls).toBe(2);
-    expect(newRecordId(() => Uint8Array.of(251, 0, 6, 7, 252, 253, 254, 255, 13, 14, 245, 244, 1, 2, 3))).toHaveLength(15);
-    expect(newRecordId((n) => new Uint8Array(n).fill(251))).toBe('9'.repeat(15));
+    // Every masked value from 36 to 63, in all four high-bit variants (36 + 64k … 63 + 64k), is rejected.
+    for (let v = 36; v <= 63; v++) {
+      for (let k = 0; k < 4; k++) {
+        let draws = 0;
+        const out = newRecordId((n) => (draws++ === 0 ? new Uint8Array(n).fill(v + 64 * k) : new Uint8Array(n).fill(0)));
+        expect(out).toBe('a'.repeat(15));
+        expect(draws).toBe(2);
+      }
+    }
+    // Only the low 6 bits count: 35, 99, 163 and 227 all mask to 35 ('9'); 64, 128 and 192 mask to 0 ('a').
+    expect(newRecordId((n) => new Uint8Array(n).fill(35))).toBe('9'.repeat(15));
+    expect(newRecordId((n) => new Uint8Array(n).fill(227))).toBe('9'.repeat(15));
+    expect(newRecordId(() => Uint8Array.of(35, 99, 163, 227, 36, 63, 100, 127, 255, 64, 128, 192, 0, 1, 2, 3, 4, 5, 6, 7, 8))).toBe('9999aaaabcdefgh');
   });
 
   it('gives every character the same frequency from a uniform byte source (the old modulo did not)', () => {
