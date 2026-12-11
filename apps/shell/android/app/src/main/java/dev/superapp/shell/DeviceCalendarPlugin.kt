@@ -97,6 +97,7 @@ class DeviceCalendarPlugin : Plugin() {
             CalendarContract.Instances.SELF_ATTENDEE_STATUS,
             CalendarContract.Instances.STATUS,
             CalendarContract.Instances.DISPLAY_COLOR,
+            CalendarContract.Instances.EVENT_LOCATION,
         )
         val selection = "${CalendarContract.Instances.CALENDAR_ID} IN (${ids.joinToString(",") { "?" }})"
         val out = JSArray()
@@ -113,7 +114,9 @@ class DeviceCalendarPlugin : Plugin() {
                         .put("selfStatus", c.getInt(6))
                         .put("status", c.getInt(7))
                         // The event's own colour when it has one, else its calendar's (how shared calendars are colour-coded).
-                        .put("color", c.getInt(8)),
+                        .put("color", c.getInt(8))
+                        // Held in memory for the Navigate button only (ADR-020 #10); never stored, synced or put in a notification.
+                        .put("location", (c.getString(9) ?: "").take(500)),
                 )
             }
         }

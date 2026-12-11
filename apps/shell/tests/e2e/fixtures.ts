@@ -90,7 +90,7 @@ export async function mockPocketBase(page: Page): Promise<MockServer> {
     }
     const json = (status: number, body: unknown) => route.fulfill({ status, headers: { ...cors, 'content-type': 'application/json' }, body: JSON.stringify(body) }).catch(() => undefined);
     if (url.pathname === '/api/sa/ops' && req.method() === 'POST') {
-      const res = state.ops.apply(req.postDataJSON());
+      const res = state.ops.applyClient(req.postDataJSON());
       if (state.opsDelayMs) await new Promise((r) => setTimeout(r, state.opsDelayMs));
       return json(res.status, res.body);
     }
@@ -115,9 +115,9 @@ export async function mockPocketBase(page: Page): Promise<MockServer> {
       return route.fulfill({ status: 204, headers: cors });
     }
     if (url.pathname === '/api/sa/digest/starters' && req.method() === 'POST') {
-      for (const [name, kind, input] of [['Milford Daily News', 'feed', 'https://www.milforddailynews.com/section/feed'], ['Milford Free Press', 'feed', 'https://www.milfordfreepress.com/categories/news/feed/'], ['Milford TV', 'youtube', 'https://www.youtube.com/user/MyMilfordTV'], ['Local Raydio', 'youtube', 'https://www.youtube.com/@LocalRaydio']])
+      for (const [name, kind, input] of [['Milford Daily News', 'feed', 'https://news.google.com/rss/search?q=site:milforddailynews.com&hl=en-US&gl=US&ceid=US:en'], ['Milford Free Press', 'feed', 'https://news.google.com/rss/search?q=site:milfordfreepress.com&hl=en-US&gl=US&ceid=US:en'], ['Milford TV', 'youtube', 'https://www.youtube.com/channel/UCDLGK0i4xf5qqHxdohy8Mng'], ['Local Raydio', 'youtube', 'https://www.youtube.com/channel/UCTdvqBrWgImytR7wLZY8NtA'], ['Town of Milford News', 'feed', 'https://www.milfordma.gov/RSSFeed.aspx?ModID=1&CID=All-newsflash.xml']])
         state.digest.push({ id: `digest${String(state.digest.length + 1).padStart(9, '0')}`, name, kind, input, status: 'pending', items: 0, last_error: '' });
-      return json(200, { added: 4 });
+      return json(200, { added: 5 });
     }
     if (url.pathname === '/api/sa/digest/refresh' && req.method() === 'POST') {
       state.digest.forEach((d, i) => Object.assign(d, i === 0 ? { status: 'failing', last_error: 'HTTP 403', items: 0 } : { status: 'working', items: 10 }));

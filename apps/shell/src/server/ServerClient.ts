@@ -4,7 +4,7 @@
  * Keystore-backed secret storage.
  */
 import PocketBase, { BaseAuthStore, ClientResponseError } from 'pocketbase';
-import type { Capabilities, FoodLookupResult, FoodSearchResult, FormFactor } from '@superapp/contracts';
+import type { Capabilities, FoodLookupResult, FoodSearchResult, FormFactor, RecipeImportResult } from '@superapp/contracts';
 import type { Logger } from '../core/logger.ts';
 import type { OutboxRow, SyncRecord } from '../sync/store.ts';
 import type { SendResult } from '../sync/worker.ts';
@@ -281,7 +281,7 @@ export class ServerClient {
   }
 
   /** ADR-012 #3: Today's "Log touch". Idempotent per opId, so a retry never logs twice. */
-  async logTouch(t: { opId: string; person: string; kind: string; note: string; day: string }): Promise<{ id: string; duplicate: boolean }> {
+  async logTouch(t: { opId: string; person: string; kind: string; note: string; day: string; source?: 'supra-meeting' }): Promise<{ id: string; duplicate: boolean }> {
     return this.client().send('/api/sa/contacts/touch', { method: 'POST', body: t });
   }
 
@@ -314,6 +314,11 @@ export class ServerClient {
 
   async foodSearch(q: string): Promise<FoodSearchResult> {
     return this.client().send('/api/sa/food/search', { method: 'GET', query: { q }, requestKey: null });
+  }
+
+  // --- Recipe import (ADR-024 #1): the mini PC fetches and parses the page; the answer is a draft, nothing is saved.
+  async importRecipeUrl(url: string): Promise<RecipeImportResult> {
+    return this.client().send('/api/sa/recipes/import', { method: 'POST', body: { url }, requestKey: null });
   }
 
   /** Asks the server to push a test notification to every device of this user. */

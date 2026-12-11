@@ -34,7 +34,7 @@ test.describe('Quick add and suggestions (Refresh R2 S2)', () => {
     await expect(sheet.getByLabel('Day')).toHaveValue('2026-11-29');
     await expect(sheet.getByLabel('Time')).toHaveValue('15:30');
     await expect(sheet.getByLabel('Length')).toHaveValue('45');
-    await expect(sheet.getByLabel('Partner')).toBeChecked();
+    await expect(sheet.getByRole('button', { name: 'Partner', exact: true })).toHaveAttribute('aria-pressed', 'true');
     await sheet.getByRole('button', { name: 'Add', exact: true }).click();
     await expect.poll(() => live(server, 'Dentist')).toMatchObject({ kind: 'event', start: '2026-11-29T15:30', end: '2026-11-29T16:15', category: 'partner' });
     await expect.poll(() => live(server, 'Drive: Dentist')).toMatchObject({ start: '2026-11-29T15:15', end: '2026-11-29T15:30', category: 'partner' });
@@ -64,14 +64,13 @@ test.describe('Quick add and suggestions (Refresh R2 S2)', () => {
 
   test('suggested blocks: Add makes a real item, Not today hides one for the day', async ({ page, server }) => {
     const list = page.getByTestId('suggestions');
-    await expect(list.getByRole('listitem')).toHaveCount(2);
+    // CA-3: "Suggested: Lunch" is skipped because the EatWell Lunch meal slot is on Today.
+    await expect(list.getByRole('listitem')).toHaveCount(1);
     await expect(page.getByTestId('suggest-reach:person000000001')).toContainText('10:10');
     await expect(page.getByTestId('suggest-reach:person000000001')).toContainText('Call Ben O.');
-    await expect(page.getByTestId('suggest-lunch')).toContainText('12:00');
-    await page.getByRole('button', { name: 'Add Lunch at 12:00' }).click();
-    await expect.poll(() => live(server, 'Lunch')).toMatchObject({ kind: 'event', start: `${DAY}T12:00`, end: `${DAY}T12:30`, source_app: 'shell' });
     await expect(page.getByTestId('suggest-lunch')).toHaveCount(0);
-    await expect(page.getByTestId('timeline')).toContainText('Lunch');
+    await expect(page.getByTestId('meal-lunch')).toContainText('12:00 PM');
+    await expect(page.getByTestId('meal-lunch')).toContainText('Lunch');
     await page.getByRole('button', { name: 'Not today: Call Ben O.' }).click();
     await expect(page.getByTestId('suggestions')).toHaveCount(0);
     // Remembered for the day when Today is opened again (read back from the stored preference);

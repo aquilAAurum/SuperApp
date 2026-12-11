@@ -4,6 +4,7 @@
  */
 import { API_VERSION, FILE_TOO_LARGE, type Capabilities, type Manifest, METHODS, type MethodName } from '@superapp/contracts';
 import { log, type LogEntry } from './core/logger.ts';
+import { isDarkTheme, isThemeChoice, type ThemeChoice } from './core/theme.ts';
 import { RingLog } from './core/observable.ts';
 import { BridgeRouter } from './bridge/router.ts';
 import { HandshakeGuard } from './bridge/handshake.ts';
@@ -14,12 +15,18 @@ import { GrantsMirror } from './bridge/grants-mirror.ts';
 import { notifyHandlers } from './notify/handlers.ts';
 import { filesHandlers, type FileRecord } from './files/handlers.ts';
 import { foodHandlers } from './food/handlers.ts';
+import { recipesHandlers } from './recipes/handlers.ts';
+import { BusService, EVENTS_COLLECTION } from './bridge/bus.ts';
+import { READ_REFRESH_MAX_AGE_MS } from './sync/handlers.ts';
 import { fileToBase64, pickWithInput } from './files/picker.ts';
 import { cleanShare, MAX_FILE_BYTES, shareTargets, type SharedItem } from './files/rules.ts';
 import { isLauncherApp } from './host/deprecated.ts';
 import { DEFAULT_QUIET_HOURS, deliveryTime, nativeId, validQuietHours, type QuietHours } from './notify/policy.ts';
 import { DEFAULT_REACH, PREF_REACH, REACH_ID, reachNudge, reachPersonOf, validReach, type ReachSetting } from './notify/reach.ts';
-import { appOfLink, reachPiles, ymd, type AgendaItem } from './today/agenda.ts';
+import { appOfLink, peopleOf, reachPiles, ymd, type AgendaItem } from './today/agenda.ts';
+import { matchAttendees } from './calendar/attendees.ts';
+import { eventRef } from './calendar/device.ts';
+import { LOOKBACK_MS, PREF_MEETING_LEDGER, addToLedger, meetingEvents, meetingKey, opIdOf, parseLedger, planMeetingLog, sanitizeTitle } from './calendar/meeting-log.ts';
 import { AppContexts, LinkOpener, linkHandlers, type Caller, type OpenResult } from './links/open.ts';
 import type { LinkTarget } from './links/links.ts';
 import type { CorePerson, TouchKind } from './today/people.ts';
@@ -48,14 +55,21 @@ import { IndexedDbKv } from './sync/idb-kv.ts';
 import { SqliteKv } from './sync/sqlite-kv.ts';
 import { showToast } from './ui/store.ts';
 import { TodayService } from './today/service.ts';
-import { SECRET_SNAPSHOT, readSnapshot } from './today/snapshot.ts';
+import { SECRET_SNAPSHOT, buildGlanceable, readSnapshot } from './today/snapshot.ts';
 import { CalendarService } from './calendar/service.ts';
+import { LabelsService } from './today/labels.ts';
+import { LeaveDriveStore, totalMinutes, type LeaveTimes } from './today/leave.ts';
+import { canLeave, leaveStoreKey, stampMs, startMsOf } from './today/leave-item.ts';
+import { navigateTargets } from './launcher/external.ts';
+import { syncDepartures } from './notify/departure.ts';
 
 export interface ContactSheet {
   personId: string;
   name: string;
   /** e.g. "3 days overdue", "No touch logged yet". */
   status: string;
+  /** CA-14c: epoch ms of an upcoming meeting with this contact; shown as `Scheduled · Day Time`. */
+  scheduledMs?: number;
 }
 
 export const SHELL_VERSION = __SHELL_VERSION__;
@@ -73,6 +87,11 @@ const GRANTS_PREF = 'grants.v1';
 /** SA-2026-005 §5.6: apps the owner turned off in the App manager (per device, not synced). */
 const DISABLED_PREF = 'disabledApps';
 const QUIET_PREF = 'notify.quiet.v1';
+/** Event keys that have a departure alarm set (so a changed or removed one can be cancelled after a restart). Keys only. */
+const PREF_LEAVE_KEYS = 'leave.keys.v1';
+const PREF_EXACT_DECLINED = 'leave.exact.declined.v1';
+/** Opt-in status-bar chip (ADR-021 #6); absent or "0" means off. */
+const PREF_STATUS_CHIP = 'glance.chip.v1';
 
 export interface ShellState {
   user: SignedInUser | null;
@@ -80,7 +99,7 @@ export interface ShellState {
   serverUrl: string | null;
   reachability: Reachability;
   safeMode: boolean;
-  theme: 'light' | 'dark' | 'system';
+  theme: ThemeChoice;
 }
 
 export class Shell {
@@ -149,9 +168,23 @@ export class Shell {
 
   private readonly handlers: Partial<Record<MethodName, Handler>>;
   readonly sync: SyncEngine;
+  /** Durable inter-app bus over core_events (API 1.8, ADR-024). */
+  private readonly bus: BusService;
   /** Today home (SA-2026-009): agenda, glances, focus. */
   readonly today: TodayService;
   readonly calendars: CalendarService;
+  /** Editable family names for the six agenda categories (P2-3 S2b, D03 §C.5). */
+  readonly labels: LabelsService;
+  /** Phone-local drive times for phone-calendar events (ADR-020 #3, E-3); cleared on sign-out. */
+  readonly leaveDrive: LeaveDriveStore;
+  /** The stored drive/prep times by `leaveStoreKey`, so Today and the Event sheet update at once. */
+  readonly leaveTimes: Writable<Record<string, LeaveTimes>> = writable({});
+  /** The owner chose "Not now" on the exact-timing notice (D03 §A.2.1). */
+  readonly exactDeclined: Writable<boolean> = writable(false);
+  private leaveKeys: string[] | null = null;
+  private leaveTimer: ReturnType<typeof setTimeout> | null = null;
+  private leaveBusy = false;
+  private leaveAgain = false;
   private realtime = new Map<string, () => Promise<void>>();
   readonly router: BridgeRouter;
   readonly handshake: HandshakeGuard;
@@ -197,6 +230,14 @@ export class Shell {
       deviceId: () => this.state.get().deviceId,
       onAuthError: () => void this.recoverAuth(),
     });
+    this.bus = new BusService({
+      data: this.sync.data,
+      logger: log,
+      deliver: (appId, topic, payload) => this.router.emit(appId, topic, payload),
+      refresh: (c) => void this.sync.refresh(c, { maxAgeMs: READ_REFRESH_MAX_AGE_MS }),
+    });
+    // Events that arrive from the server (or another device) reach mounted receivers live.
+    this.sync.watch(EVENTS_COLLECTION, () => void this.bus.pump().catch(() => undefined));
     this.inbox = new NotificationInbox({
       data: {
         create: (a, c, d, id) => this.sync.data.create(a, c, d, id),
@@ -229,6 +270,11 @@ export class Shell {
       if (reachTimer) clearTimeout(reachTimer);
       reachTimer = setTimeout(() => void this.aimReachReminder(), 2000);
     });
+    this.leaveDrive = new LeaveDriveStore({ getPref: (k) => this.broker.getPref(k), setPref: (k, v) => this.broker.setPref(k, v) });
+    // Departure alerts follow Today's items (debounced) once the shell is live; an empty pre-boot list never cancels them.
+    this.today.items.subscribe(() => this.scheduleLeaveSync());
+    this.live.subscribe((on) => on && this.scheduleLeaveSync(0));
+    this.labels = new LabelsService({ getPref: (k) => this.broker.getPref(k), setPref: (k, v) => this.broker.setPref(k, v) });
     this.calendars = new CalendarService({
       port: this.broker.calendar,
       getPref: (k) => this.broker.getPref(k),
@@ -242,6 +288,8 @@ export class Shell {
       deviceHandlers(this.broker.devicePort(), log),
       notifyHandlers({ port: this.broker.notify, inbox: this.inbox, appName: (id) => this.bundles.get(id)?.manifest.name ?? id, quietHours: () => this.quietHours.get(), logger: log }),
       foodHandlers({ barcode: (c) => this.server.foodBarcode(c), search: (q) => this.server.foodSearch(q) }, log),
+      recipesHandlers({ importUrl: (url) => this.server.importRecipeUrl(url) }, log),
+      this.bus.handlers(),
       filesHandlers(
         {
           // A file over the limit is not read at all (it is reported by size and held back by the handler).
@@ -283,6 +331,7 @@ export class Shell {
       handlers: this.handlers,
       onDetach: (appId) => {
         this.sync.dropApp(appId);
+        this.bus.dropApp(appId);
         this.grants.endSession(appId);
         this.dismissConsent(appId);
       },
@@ -336,10 +385,9 @@ export class Shell {
     this.hostEl = el;
   }
 
+  /** The bridge theme (V-5): subapps only know light/dark, so Veridian and Obsidian both read as 'dark'. */
   effectiveTheme(): 'light' | 'dark' {
-    const t = this.state.get().theme;
-    if (t !== 'system') return t;
-    return matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    return isDarkTheme(this.state.get().theme, matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
   }
 
   /** Start-up timing (R3 S2, I-9): ms since the page started, shown in Diagnostics and logged. */
@@ -419,7 +467,8 @@ export class Shell {
     }
     // Refreshes sys.capabilities().device.health; failures just leave it false.
     void this.broker.health.status().catch(() => undefined);
-    this.state.update((s) => ({ ...s, safeMode: safe === '1', theme: theme === 'light' || theme === 'dark' ? theme : 'system' }));
+    this.state.update((s) => ({ ...s, safeMode: safe === '1', theme: isThemeChoice(theme) ? theme : 'system' }));
+    await this.labels.init();
     mark('prefs');
     for (const b of await loadBuiltinBundles(log)) {
       this.builtins.set(b.manifest.id, b);
@@ -512,6 +561,7 @@ export class Shell {
   }
 
   async onResume(): Promise<void> {
+    this.scheduleLeaveSync(0); // alarms survive a reboot only via this resync (the plugin re-arms on boot too)
     void this.checkIncomingShare();
     void this.refreshInbox(); // held rows become due while Supra sleeps
     const r = await this.refreshReachability();
@@ -645,6 +695,12 @@ export class Shell {
   async signOut(): Promise<void> {
     this.lifecycle.destroyAll();
     await this.broker.removeSecret(SECRET_SNAPSHOT).catch(() => undefined);
+    await this.leaveDrive.clear().catch(() => undefined);
+    this.leaveTimes.set({});
+    for (const k of this.leaveKeys ?? parseKeys(await this.broker.getPref(PREF_LEAVE_KEYS).catch(() => null))) await this.broker.departure.cancelDeparture(k).catch(() => undefined);
+    this.leaveKeys = [];
+    await this.broker.setPref(PREF_LEAVE_KEYS, '[]').catch(() => undefined);
+    await this.broker.clearGlanceable().catch(() => undefined); // ADR-021 #2: the plaintext snapshot goes with the session
     await this.server.signOut();
     this.live.set(false);
     this.linksSignedOut();
@@ -886,6 +942,146 @@ export class Shell {
     }
   }
 
+  // --- Leave on time (ADR-020, D03 §A) ---
+
+  /** Reads the phone-local drive times and the "Not now" choice (called with Today's first load). */
+  async loadLeave(): Promise<void> {
+    this.leaveTimes.set(await this.leaveDrive.all());
+    this.exactDeclined.set((await this.broker.getPref(PREF_EXACT_DECLINED).catch(() => null)) === '1');
+  }
+
+  /** Sets (or, with both 0, clears) one item's drive and prep minutes; Today and the alert follow at once. False when invalid. */
+  async setLeave(item: AgendaItem, times: LeaveTimes): Promise<boolean> {
+    const key = leaveStoreKey(item);
+    const end = stampMs(item.end) ?? startMsOf(item) ?? undefined;
+    if (!(await this.leaveDrive.set(key, times, end))) return false;
+    this.leaveTimes.update((m) => {
+      const next = { ...m };
+      if (totalMinutes(times) === null) delete next[key];
+      else next[key] = { driveMin: times.driveMin, prepMin: times.prepMin };
+      return next;
+    });
+    this.scheduleLeaveSync(0);
+    return true;
+  }
+
+  async declineExactTiming(): Promise<void> {
+    this.exactDeclined.set(true);
+    await this.broker.setPref(PREF_EXACT_DECLINED, '1').catch(() => undefined);
+  }
+
+  exactAlarmsAllowed(): Promise<boolean> {
+    return this.broker.canScheduleExactAlarms();
+  }
+
+  openExactAlarmSettings(): Promise<void> {
+    return this.broker.openExactAlarmSettings().catch(() => undefined);
+  }
+
+  /** Debounced reconcile of departure alarms with Today's items and the stored drive times. */
+  scheduleLeaveSync(delayMs = 1500): void {
+    if (this.leaveTimer) clearTimeout(this.leaveTimer);
+    this.leaveTimer = setTimeout(() => {
+      this.leaveTimer = null;
+      void this.syncLeave();
+    }, delayMs);
+  }
+
+  /** Prunes old entries, then (re)schedules alerts for the next 48 h and cancels the ones that no longer apply. */
+  async syncLeave(now: number = Date.now()): Promise<void> {
+    if (!this.live.get()) return;
+    if (this.leaveBusy) {
+      this.leaveAgain = true;
+      return;
+    }
+    this.leaveBusy = true;
+    try {
+      await this.leaveDrive.prune().catch(() => 0);
+      const times = await this.leaveDrive.all();
+      this.leaveTimes.set(times);
+      this.leaveKeys ??= parseKeys(await this.broker.getPref(PREF_LEAVE_KEYS).catch(() => null));
+      const items = this.today.items.get().filter(canLeave).map((i) => ({
+        event: { key: i.id, title: i.title, startMs: startMsOf(i)!, location: i.location ?? null },
+        times: times[leaveStoreKey(i)] ?? null,
+      }));
+      const r = await syncDepartures(this.broker.departure, items, this.leaveKeys, now);
+      this.leaveKeys = r.keys;
+      await this.broker.setPref(PREF_LEAVE_KEYS, JSON.stringify(r.keys)).catch(() => undefined);
+      log.info('leave.synced', { scheduled: r.scheduled, cancelled: r.cancelled, inexact: r.inexact, failed: r.failed });
+      await this.refreshGlanceable(times, now);
+    } catch (err) {
+      log.warn('leave.sync_failed', { error: (err as Error).message.slice(0, 120) });
+    } finally {
+      this.leaveBusy = false;
+      if (this.leaveAgain) {
+        this.leaveAgain = false;
+        this.scheduleLeaveSync(0);
+      }
+    }
+  }
+
+  /**
+   * Widget and chip snapshot (ADR-021): rewritten on agenda change and app resume (both reach syncLeave),
+   * cleared when nothing is due. Counts only are logged, never the snapshot (T-96).
+   */
+  private async refreshGlanceable(times: Record<string, LeaveTimes>, nowMs: number): Promise<void> {
+    try {
+      const g = buildGlanceable(this.today.items.get(), new Date(nowMs), (i) => {
+        const t = times[leaveStoreKey(i)];
+        return t ? totalMinutes(t) : null;
+      });
+      if (g) await this.broker.updateGlanceable(g);
+      else await this.broker.clearGlanceable();
+      log.info('glanceable.synced', { shown: g ? 1 : 0 });
+    } catch (err) {
+      log.warn('glanceable.sync_failed', { error: (err as Error).message.slice(0, 120) });
+    }
+  }
+
+  /** The opt-in "Status-bar next-up chip" (off by default, T-97). */
+  async statusChipEnabled(): Promise<boolean> {
+    return (await this.broker.getPref(PREF_STATUS_CHIP).catch(() => null)) === '1';
+  }
+
+  async setStatusChip(on: boolean): Promise<boolean> {
+    try {
+      if (on && !(await this.broker.notify.ensurePermission())) return false;
+      await this.broker.setPref(PREF_STATUS_CHIP, on ? '1' : '0');
+      await this.broker.setStatusChipEnabled(on);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Navigate button and the alert's Navigate action: `google.navigation:` then the `geo:` fallback (ADR-020 #10). False when neither opened. */
+  async navigateTo(location: string | null | undefined): Promise<boolean> {
+    const t = navigateTargets(location ?? '');
+    if (!t) return false;
+    return (await this.handOff(t.primary)) || (await this.handOff(t.fallback));
+  }
+
+  /** `superapp://today/leave/<key>`: open that item's Event sheet; with `navigate`, also hand off to Maps. Waits briefly for Today's items on a cold start. */
+  private openLeave(key: string, navigate: boolean): void {
+    const show = (i: AgendaItem) => {
+      this.eventSheet.set(i);
+      if (navigate && i.location) void this.navigateTo(i.location).then((ok) => ok || showToast("Couldn't open Maps.", 'error'));
+    };
+    const now = this.today.items.get().find((i) => i.id === key);
+    if (now) return show(now);
+    let off: () => void = () => undefined;
+    const timer = setTimeout(() => off(), 15_000);
+    let done = false;
+    off = this.today.items.subscribe((all) => {
+      const i = all.find((x) => x.id === key);
+      if (!i || done) return;
+      done = true;
+      clearTimeout(timer);
+      queueMicrotask(() => off());
+      show(i);
+    });
+  }
+
   /** A shell notification was tapped or one of its actions chosen. */
   private async onShellNotification(id: string, action: string, deepLink: string | null): Promise<void> {
     if (id !== REACH_ID) return;
@@ -937,6 +1133,7 @@ export class Shell {
 
   private openShellRoute(t: Extract<LinkTarget, { kind: 'shell' }>): void {
     this.onShowView('home');
+    if (t.route === 'leave') return this.openLeave(t.key, t.navigate);
     if (t.route !== 'person') return;
     // Navigation only: the sheet's buttons still need a tap (T-71).
     const item = this.today.items.get().find((i) => i.person === t.personId && i.title.startsWith('Reach out to '));
@@ -1120,6 +1317,27 @@ export class Shell {
     }
   }
 
+  /**
+   * Every address that is the owner's own (CA-11): the sign-in email, each sending account in the local
+   * contacts_identities mirror, and each device-calendar account. Lower-cased, deduplicated.
+   */
+  async ownerEmails(): Promise<string[]> {
+    const out = new Set<string>();
+    const add = (v: unknown) => {
+      const e = typeof v === 'string' ? v.trim().toLowerCase() : '';
+      if (e.includes('@')) out.add(e);
+    };
+    add(this.state.get().user?.email);
+    try {
+      const { items } = await this.sync.data.list('contacts_identities', {});
+      for (const r of items) if (!r.deleted) add((r as unknown as { address?: unknown }).address);
+    } catch {
+      /* no mirror yet: the other sources still apply */
+    }
+    for (const c of this.calendars.calendars.get()) add(c.account);
+    return [...out];
+  }
+
   /** Today's contact sheet: the core_people twin (local mirror first, then the server). */
   async person(id: string): Promise<CorePerson | null> {
     const local = await this.sync.data.get('core_people', id).catch(() => null);
@@ -1134,15 +1352,39 @@ export class Shell {
   }
 
   /**
+   * CA-14: the quick card's extras (position, company, last touchpoint, whole days to the next reach-out)
+   * from the local Contacts mirror. Held in memory by the sheet only; null when Contacts is not mirrored.
+   */
+  async contactCard(personId: string): Promise<{ position: string; org: { id: string; title: string } | null; lastTouch: string | null; dueDays: number | null } | null> {
+    try {
+      const p = (await this.sync.data.get('contacts_people', personId)) as unknown as { entity?: string; job_title?: string; current_org?: string; last_touch?: string; next_touch?: string; cadence_days?: number | null; no_reach_out?: boolean } | null;
+      if (!p) return null;
+      let org: { id: string; title: string } | null = null;
+      if (p.current_org) {
+        const e = (await this.sync.data.get('contacts_entities', p.current_org).catch(() => null)) as unknown as { title?: string } | null;
+        if (e?.title) org = { id: p.current_org, title: String(e.title) };
+      }
+      const day = /^\d{4}-\d{2}-\d{2}$/;
+      const last = p.last_touch && day.test(p.last_touch) ? p.last_touch : null;
+      const base = (d: string) => Date.parse(`${d}T00:00:00Z`);
+      const addDaysTo = (d: string, n: number) => new Date(base(d) + n * 86_400_000).toISOString().slice(0, 10);
+      const due = p.no_reach_out ? null : p.next_touch && day.test(p.next_touch) ? p.next_touch : last && p.cadence_days && p.cadence_days > 0 ? addDaysTo(last, p.cadence_days) : null;
+      return { position: String(p.job_title ?? ''), org, lastTouch: last, dueDays: due ? Math.round((base(due) - base(ymd(new Date()))) / 86_400_000) : null };
+    } catch {
+      return null;
+    }
+  }
+
+  /**
    * ADR-012 #3: log a touch from Today. It goes straight to the server route (the shell has no write
    * access to Contacts' collections), then Today refreshes so the person leaves People to reach.
    * The opId is made once per tap by the caller, so a retry of the same tap is never logged twice.
    */
-  async logTouch(personId: string, kind: TouchKind, note: string, opId: string = crypto.randomUUID()): Promise<void> {
+  async logTouch(personId: string, kind: TouchKind, note: string, opId: string = crypto.randomUUID(), opts: { day?: string; source?: 'supra-meeting'; quiet?: boolean } = {}): Promise<void> {
     if (this.state.get().reachability.state !== 'online') await this.refreshReachability();
     if (this.state.get().reachability.state !== 'online') throw new Error('Logging a touch needs your server. Try again when you are connected.');
     try {
-      await this.server.logTouch({ opId, person: personId, kind, note: note.trim().slice(0, 2000), day: ymd(new Date()) });
+      await this.server.logTouch({ opId, person: personId, kind, note: note.trim().slice(0, 2000), day: opts.day ?? ymd(new Date()), ...(opts.source ? { source: opts.source } : {}) });
     } catch (err) {
       const status = (err as { status?: number }).status ?? 0;
       if (status === 0) {
@@ -1154,8 +1396,126 @@ export class Shell {
       throw err;
     }
     log.info('today.touch_logged', { kind });
+    if (opts.quiet) return;
     await this.sync.refresh('core_agenda').catch(() => []);
     await this.today.reload();
+  }
+
+  // --- CA-12 / CA-14c: who a calendar event involves, held in memory for 10 minutes, never stored or logged.
+  private meetingPeopleCache = new Map<string, { at: number; ids: string[] }>();
+  private meetingLogBusy = false;
+
+  /** Contact ids on one event: matched attendees who have not declined, plus people linked on the item (CA-10). */
+  private async contactsOf(item: AgendaItem, people: Person[], own: string[]): Promise<string[]> {
+    const hit = this.meetingPeopleCache.get(item.id);
+    if (hit && Date.now() - hit.at < 10 * 60_000) return hit.ids;
+    const ids = new Set(peopleOf(item));
+    if (item.source_app === 'calendar') {
+      const rows = matchAttendees(await this.calendars.attendees(item), people, own);
+      for (const r of rows) if (r.contact && r.status !== 'Declined') ids.add(r.contact.id);
+    }
+    const out = [...ids];
+    this.meetingPeopleCache.set(item.id, { at: Date.now(), ids: out });
+    return out;
+  }
+
+  /** Item id → contact ids, for the events worth knowing about on Today (CA-14c) and for the meeting log. */
+  async meetingPeople(items: readonly AgendaItem[], fromMs: number, toMs: number): Promise<Record<string, string[]>> {
+    const wanted = items
+      .filter((i) => i.kind === 'event' && !i.all_day && !i.deleted)
+      .filter((i) => {
+        const s = stampMs(i.start);
+        return s !== null && s >= fromMs && s <= toMs;
+      })
+      .slice(0, 80);
+    if (!wanted.length) return {};
+    const needs = wanted.some((i) => i.source_app === 'calendar');
+    const [people, own] = needs ? await Promise.all([this.quickAddPeople().catch(() => []), this.ownerEmails()]) : [[], []];
+    const out: Record<string, string[]> = {};
+    for (const i of wanted) {
+      const ids = await this.contactsOf(i, people, own);
+      if (ids.length) out[i.id] = ids;
+    }
+    return out;
+  }
+
+  /**
+   * CA-12: log a `Meeting` for every matched contact on events that have ended. Idempotent: a phone-local
+   * ledger plus a deterministic server opId (the server answers `duplicate` for an interaction it already has).
+   * Sends only the contact id, the day and a title of at most 80 characters.
+   */
+  async runMeetingLog(): Promise<number> {
+    if (this.meetingLogBusy || this.state.get().reachability.state !== 'online') return 0;
+    this.meetingLogBusy = true;
+    let done = 0;
+    try {
+      const nowMs = Date.now();
+      const items = this.today.items.get();
+      const ids = await this.meetingPeople(items, nowMs - LOOKBACK_MS - 86_400_000, nowMs);
+      const events = meetingEvents(items, (i) => ids[i.id] ?? [], nowMs);
+      const ledger = parseLedger(await this.broker.getPref(PREF_MEETING_LEDGER).catch(() => null));
+      const plan = planMeetingLog(events, new Set(ledger));
+      this.manualMeetings.set(Object.fromEntries(plan.manual.map((m) => [m.eventId, m.count])));
+      const keys: string[] = [];
+      for (const w of plan.writes.slice(0, 20)) {
+        try {
+          await this.logTouch(w.entity, 'Meeting', w.summary, opIdOf(w.key), { day: w.occurred_on, source: w.source, quiet: true });
+          keys.push(w.key);
+          done++;
+        } catch (err) {
+          const status = (err as { status?: number; cause?: { status?: number } }).status ?? (err as { cause?: { status?: number } }).cause?.status ?? 0;
+          if (status === 404 || status === 400) keys.push(w.key); // gone or refused for good: never retry
+          else break; // offline or rate-limited: try again next time
+        }
+      }
+      if (keys.length) await this.broker.setPref(PREF_MEETING_LEDGER, JSON.stringify(addToLedger(ledger, keys))).catch(() => undefined);
+      if (done) {
+        log.info('today.meetings_logged', { count: done });
+        await this.sync.refresh('core_agenda').catch(() => []);
+        await this.today.reload();
+      }
+    } catch {
+      /* best effort: the next sync or open tries again */
+    } finally {
+      this.meetingLogBusy = false;
+    }
+    return done;
+  }
+
+  /** Over-cap events (more than 12 matched contacts): event id → how many are still unlogged. */
+  readonly manualMeetings: Writable<Record<string, number>> = writable({});
+
+  /** The 1-tap "Log meeting for N contacts" button (CA-12): logs every matched contact on this finished event. */
+  async logMeetingForAll(item: AgendaItem): Promise<number> {
+    const ref = eventRef(item);
+    const startMs = stampMs(item.start);
+    if (!ref || startMs === null) return 0;
+    const [people, own] = await Promise.all([this.quickAddPeople().catch(() => []), this.ownerEmails()]);
+    const ids = await this.contactsOf(item, people, own);
+    const day = ymd(new Date(startMs));
+    const ledger = parseLedger(await this.broker.getPref(PREF_MEETING_LEDGER).catch(() => null));
+    const have = new Set(ledger);
+    const keys: string[] = [];
+    let done = 0;
+    try {
+      for (const p of ids) {
+        const key = meetingKey(ref.eventId, day, p);
+        if (have.has(key)) continue;
+        await this.logTouch(p, 'Meeting', sanitizeTitle(item.title), opIdOf(key), { day, source: 'supra-meeting', quiet: true });
+        keys.push(key);
+        done++;
+      }
+    } finally {
+      if (keys.length) await this.broker.setPref(PREF_MEETING_LEDGER, JSON.stringify(addToLedger(ledger, keys))).catch(() => undefined);
+      const m = { ...this.manualMeetings.get() };
+      delete m[ref.eventId];
+      this.manualMeetings.set(m);
+    }
+    if (done) {
+      await this.sync.refresh('core_agenda').catch(() => []);
+      await this.today.reload();
+    }
+    return done;
   }
 
   /** ADR-012 #4: open a hand-off link (sms:, tel:, mailto:, https://wa.me...). Logs the scheme only, never the address. */
@@ -1215,6 +1575,15 @@ export class Shell {
 
   statuses(fn: (s: readonly AppStatus[]) => void): () => void {
     return this.lifecycle.subscribe(fn);
+  }
+}
+
+function parseKeys(raw: string | null): string[] {
+  try {
+    const v: unknown = raw ? JSON.parse(raw) : [];
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string').slice(0, 500) : [];
+  } catch {
+    return [];
   }
 }
 

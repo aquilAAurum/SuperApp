@@ -40,7 +40,7 @@
       .filter((x) => x.bundle)
       .sort((a, b) => a.bundle!.manifest.name.localeCompare(b.bundle!.manifest.name)),
   );
-  const domainOf = (app: string) => (app === 'contacts' ? 'contacts' : app === 'eatwell' ? 'health' : app === 'weather' || app === 'news' ? 'news' : 'accent');
+  const domainOf = (app: string) => (app === 'contacts' ? 'contacts' : app === 'eatwell' ? 'health' : app === 'weather' || app === 'news' || app === 'aerie' ? 'news' : 'accent');
 </script>
 
 <header class="bar">

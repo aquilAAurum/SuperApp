@@ -142,6 +142,26 @@ describe('applyOp', () => {
     expect(store.processed.size).toBe(0);
   });
 
+  it('refuses server-derived collections even though they carry the synced markers (T-80, T-86, AE-06)', () => {
+    // A store that, like PocketBase, reports every collection with the synced marker fields as synced.
+    class EverythingSynced extends FakeStore {
+      override isSynced() {
+        return true;
+      }
+    }
+    const s = new EverythingSynced();
+    for (const collection of ['aerie_items', 'aerie_feeds', 'weather_snapshots', 'weather_alerts', 'weather_briefs', 'core_forecast', 'contacts_org_news', 'core_recipes', 'core_nutrition_day', 'core_training_day', 'core_air_quality']) {
+      for (const op of ['create', 'update', 'delete']) {
+        const r = applyOp(s, { opId: `op-${collection.replace(/_/g, '-')}-${op}`, collection, recordId: 'abcdefghij12345', op, payload: { title: 'Fake boil water notice' }, baseVersion: 1 }, ctx);
+        expect(r, `${collection} ${op}`).toMatchObject({ status: 403, body: { code: 'SCOPE_DENIED' } });
+      }
+    }
+    expect(s.creates).toBe(0);
+    expect(s.records.size).toBe(0);
+    // aerie_settings is the one Aerie collection the phone writes.
+    expect(applyOp(s, { opId: 'op-aerie-settings-1', collection: 'aerie_settings', recordId: 'abcdefghij12345', op: 'create', payload: { alert_push: 'off' } }, ctx).status).toBe(200);
+  });
+
   it('validation failures from the store are final 400s and are replayed, not retried', () => {
     const invalid = Object.assign(Object.create(Object.getPrototypeOf(store)), store, { create: () => ({ invalid: 'displayName: Cannot be blank.' }) });
     const res = applyOp(invalid, create('op-invalid-0001'), ctx);

@@ -355,31 +355,34 @@ test.describe('Contacts subapp', () => {
     await expect.poll(() => (server.ops.liveRecords('contacts_entities').find((e) => e.id === id('ava'))?.frontmatter as Record<string, unknown> | undefined)?.Pet_type, { timeout: 15_000 }).toBe('Cat');
     await expect.poll(() => server.ops.liveRecords('contacts_contact_points').find((c) => c.entity === id('ava') && c.channel === 'phone')?.value_norm, { timeout: 15_000 }).toBe('+15550100199');
 
-    // Add linked from the graph: a new colleague at Northwind, back in the graph on the new node.
+    // Link from the graph (Discovery Graph v2 drawer): a new colleague at Northwind, graph stays on Northwind.
     await f.getByRole('button', { name: 'Graph', exact: true }).click();
     await f.getByLabel('Search the graph').fill('northwind');
     await f.locator('#res li').first().click();
-    await f.getByRole('button', { name: '+ Add linked…' }).click();
-    await f.getByLabel('Name').fill('Gus Hale');
-    await expect(f.getByLabel('Type')).toHaveValue('person');
-    await expect(f.getByLabel(/How they connect/)).toHaveValue('works_at');
-    await f.getByRole('button', { name: 'Save' }).click();
-    await expect(f.locator('#panel h2')).toHaveText('Gus Hale');
+    await f.getByRole('button', { name: '+ Link person / org / project here' }).click();
+    await f.getByLabel('Search or create').fill('Gus Hale');
+    await expect(f.getByLabel('Type of link')).toHaveValue('person');
+    await expect(f.getByLabel('How they are connected')).toHaveValue('works_at');
+    await f.getByRole('button', { name: 'Add link', exact: true }).click();
+    await expect(f.getByRole('region', { name: 'Selected: Northwind Foods' })).toBeVisible();
+    await expect(f.locator('#toast')).toContainText('Linked Northwind Foods');
     await expect.poll(() => server.ops.liveRecords('contacts_edges').some((e) => e.target === id('northwind') && e.relation === 'works_at' && server.ops.liveRecords('contacts_entities').find((x) => x.id === e.source)?.title === 'Gus Hale'), { timeout: 15_000 }).toBe(true);
     // The same name again links the existing record instead of duplicating it.
     await f.getByLabel('Search the graph').fill('ben');
     await f.locator('#res li').first().click();
-    await f.getByRole('button', { name: '+ Add linked…' }).click();
-    await f.getByLabel('Type').selectOption('person');
-    await f.getByLabel('Name').fill('gus hale');
-    await expect(f.getByTestId('link-hint')).toContainText('already in Contacts');
-    await f.getByRole('button', { name: 'Cancel' }).click();
+    await f.getByRole('button', { name: '+ Link person / org / project here' }).click();
+    await f.getByLabel('Type of link').selectOption('person');
+    await f.getByLabel('Search or create').fill('gus hale');
+    await f.getByRole('button', { name: 'Add link', exact: true }).click();
+    await expect.poll(() => server.ops.liveRecords('contacts_edges').some((e) => e.source === id('ben') || e.target === id('ben') ? server.ops.liveRecords('contacts_entities').some((x) => x.title === 'Gus Hale' && (e.source === x.id || e.target === x.id)) : false), { timeout: 15_000 }).toBe(true);
+    expect(server.ops.liveRecords('contacts_entities').filter((x) => String(x.title).toLowerCase() === 'gus hale')).toHaveLength(1);
     await expect(f.locator('canvas#c')).toBeVisible();
     await f.getByRole('button', { name: '← Contacts' }).click();
 
     // Bulk: everyone Off from Settings (two taps), then Ben back on Monthly from People › Select.
     await f.getByRole('button', { name: 'Settings' }).click();
     await f.getByTestId('all-off').click();
+    await expect(f.getByTestId('all-off')).toContainText('Tap again:');
     await f.getByTestId('all-off').click();
     await expect.poll(() => server.ops.liveRecords('contacts_people').filter((p) => p.no_reach_out === true).length, { timeout: 15_000 }).toBe(3);
     await f.getByRole('button', { name: 'Today' }).click();
@@ -412,5 +415,625 @@ test.describe('Contacts subapp', () => {
     await f.getByTestId('add-email').getByRole('button', { name: 'Add email' }).click();
     await expect(f.getByTestId('add-email')).toHaveCount(0);
     await expect(f.getByTestId('card-points')).toContainText('ava@home.example');
+  });
+
+  // ------------------------------------------------------------------ Sprint P2-5 (S1, S2)
+  const putMore = (server: MockServer, recs: [string, Record<string, unknown>][]) => {
+    let t = 1_690_001_000_000;
+    for (const [collection, rec] of recs) server.ops.records.set(`${collection}/${rec.id}`, { owner: 'user00000000001', deleted: false, version: 1, updated: new Date((t += 1000)).toISOString(), ...rec } as never);
+  };
+  const openWith = async (page: Page, entities: number) => {
+    await page.getByTestId('tile-contacts').click();
+    await expect(contacts(page).locator(`#main[data-loaded="true"][data-entities="${entities}"]`)).toBeAttached({ timeout: 10_000 });
+  };
+  const scanAxe = async (page: Page) => {
+    const r = await new AxeBuilder({ page }).include('iframe[data-app-id="contacts"]').withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
+    expect(r.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`)).toEqual([]);
+  };
+  const theme = (page: Page, t: 'light' | 'dark') => contacts(page).locator('html').evaluate((el, v) => (el.dataset.theme = v), t);
+
+  test('P25-C1/C2: a row shows health, circle, seniority and recency in words, not colour alone', async ({ page, server }) => {
+    putMore(server, [
+      ['contacts_entities', { id: id('dana'), kind: 'person', title: 'Dana Whitfield', relationship: 'Acolyte', seniority: 'c_suite' }],
+      ['contacts_people', { id: id('pdana'), entity: id('dana'), display_name: 'Dana Whitfield', cadence_days: 180, last_touch: daysAgo(200) }],
+      ['contacts_entities', { id: id('ned'), kind: 'person', title: 'Ned Sleeper', relationship: 'Dormant' }],
+      ['contacts_people', { id: id('pned'), entity: id('ned'), display_name: 'Ned Sleeper' }],
+    ]);
+    await openWith(page, 5);
+    const f = contacts(page);
+    await f.getByRole('button', { name: 'People', exact: true }).click();
+    await f.getByLabel('Search').fill('dana');
+    const row = f.locator(`button.c-row[data-entity="${id('dana')}"]`);
+    // The row's accessible name is its visible text, so every cue is a word on screen.
+    await expect(row).toContainText('Cooling');
+    await expect(row).toContainText('Acolyte');
+    await expect(row).toContainText('C-Suite');
+    await expect(row.locator('.c-when')).toHaveText('6mo ago');
+    await f.getByLabel('Search').fill('ned');
+    const dormant = f.locator(`button.c-row[data-entity="${id('ned')}"]`);
+    await expect(dormant).toContainText('Dormant');
+    await expect(dormant.locator('.c-hflag')).toHaveCount(0); // dormant people carry no health flag
+    await expect(dormant.locator('.c-when')).toHaveText('Never');
+  });
+
+  test('P25-C4: merge shows a preview, confirms in one step and offers Undo', async ({ page, server }) => {
+    putMore(server, [
+      ['contacts_entities', { id: id('dana'), kind: 'person', title: 'Dana Whitfield' }],
+      ['contacts_people', { id: id('pdana'), entity: id('dana'), display_name: 'Dana Whitfield', last_touch: daysAgo(12) }],
+      ['contacts_contact_points', { id: id('cpdana'), entity: id('dana'), channel: 'email', value: 'dana@nw.example', value_norm: 'dana@nw.example', is_primary: true, is_valid: true }],
+      ['contacts_entities', { id: id('dana2'), kind: 'person', title: 'Dana M. Whitfield' }],
+      ['contacts_people', { id: id('pdana2'), entity: id('dana2'), display_name: 'Dana M. Whitfield', last_touch: daysAgo(40) }],
+      ['contacts_contact_points', { id: id('cpdana2'), entity: id('dana2'), channel: 'email', value: 'dana@nw.example', value_norm: 'dana@nw.example', is_valid: true }],
+      ['contacts_contact_points', { id: id('cpdana3'), entity: id('dana2'), channel: 'email', value: 'dana@work.example', value_norm: 'dana@work.example', is_valid: true }],
+    ]);
+    await openWith(page, 5);
+    const f = contacts(page);
+    const live = () => server.ops.liveRecords('contacts_entities').filter((x) => [id('dana'), id('dana2')].includes(String(x.id))).length;
+    await f.getByRole('button', { name: 'People', exact: true }).click();
+    await f.getByLabel('Search').fill('whitfield');
+    await f.getByTestId('search-results').getByRole('button', { name: /^Dana Whitfield/ }).click();
+    await f.getByTestId('merge-with').click();
+    await f.getByLabel('Search for the other record').fill('dana m');
+    await f.getByRole('dialog').getByRole('button', { name: /Dana M\. Whitfield/ }).click();
+    const sheet = f.getByRole('dialog');
+    await expect(sheet.getByRole('heading', { name: 'Merge people' })).toBeVisible();
+    await expect(sheet).toContainText('What will be combined');
+    await expect(f.getByTestId('merge-moves')).toBeVisible();
+    expect(live()).toBe(2); // a preview changes nothing
+    await f.getByTestId('merge-confirm').click();
+    await expect(f.locator('#toast')).toContainText('Merged.');
+    await expect.poll(live, { timeout: 15_000 }).toBe(1);
+    // Undo is offered for 8 s. (Restoring a soft-deleted record needs a bridge `restore` op; see the P2-5 notes.)
+    await expect(f.locator('#toast').getByRole('button', { name: 'Undo' })).toBeVisible();
+  });
+
+  test('P25-C5: edit in place, link with [[ autocomplete, create a stub, undo; the note is plain text', async ({ page, server }) => {
+    await openContacts(page);
+    const f = contacts(page);
+    await f.getByRole('button', { name: 'People', exact: true }).click();
+    await f.getByTestId('search-results').getByRole('button', { name: /Ava Torres/ }).click();
+    await expect(f.getByRole('heading', { level: 2, name: 'Ava Torres' })).toBeFocused();
+    const save = f.getByTestId('doc-save');
+    await expect(save).toHaveText('Saved');
+    await expect(save).toBeDisabled();
+
+    // The property strip saves by itself.
+    await f.getByLabel('Role', { exact: true }).fill('CFO');
+    await expect(save).toHaveText('Save');
+    await expect.poll(() => server.ops.liveRecords('contacts_people').find((p) => p.id === id('pava'))?.job_title, { timeout: 15_000 }).toBe('CFO');
+    await expect(f.getByTestId('doc-status')).toHaveText('Saved');
+    await f.getByLabel('Circle', { exact: true }).selectOption('acolyte');
+    await expect.poll(() => server.ops.liveRecords('contacts_entities').find((e) => e.id === id('ava'))?.relationship, { timeout: 15_000 }).toBe('Acolyte');
+
+    // [[ opens the suggestions without leaving the note.
+    const note = f.getByLabel('Note', { exact: true });
+    await note.click();
+    await note.press('Control+End');
+    await note.pressSequentially('\nIntro by [[Ben', { delay: 15 });
+    const list = f.locator('#wl-list');
+    await expect(list).toBeVisible();
+    await expect(note).toHaveAttribute('aria-expanded', 'true');
+    await expect(list.getByRole('option').first()).toContainText('Ben Okafor');
+    await expect(note).toBeFocused();
+    await note.press('Enter');
+    await expect(list).toBeHidden();
+    await expect(note).toHaveValue(/Intro by \[\[Ben Okafor\]\]$/);
+    await expect(f.getByTestId('wl-chips')).toContainText('[[Ben Okafor]]');
+
+    // A name that matches nothing offers Create; the chip says it will be created.
+    await note.pressSequentially(' and [[Priya New', { delay: 15 });
+    await expect(list.getByRole('option')).toHaveText([/Create "Priya New"/]);
+    await note.press('Enter');
+    await expect(f.getByTestId('wl-chips')).toContainText('will be created on save');
+    await f.getByTestId('doc-save').click();
+    await expect(f.getByTestId('doc-status')).toHaveText('Saved');
+    await expect.poll(() => server.ops.liveRecords('contacts_edges').some((e) => e.source === id('ava') && e.target === id('ben') && e.relation === 'mentions' && e.origin === 'body'), { timeout: 15_000 }).toBe(true);
+    const priya = () => server.ops.liveRecords('contacts_entities').find((e) => e.title === 'Priya New');
+    await expect.poll(() => priya()?.is_ghost, { timeout: 15_000 }).toBe(true);
+    await expect.poll(() => server.ops.liveRecords('contacts_edges').some((e) => e.source === id('ava') && e.target === priya()?.id && e.origin === 'body'), { timeout: 15_000 }).toBe(true);
+    await expect(f.getByTestId('wl-chips').getByRole('button', { name: 'Open Priya New' })).toBeVisible();
+
+    // Saved. Undo takes back the created stub and its link.
+    await f.locator('#toast').getByRole('button', { name: 'Undo' }).click();
+    await expect.poll(() => priya(), { timeout: 15_000 }).toBeUndefined();
+
+    // Removing a link from the note removes only the link made from the note (the works_at edge stays).
+    await note.fill('No links now.');
+    await f.getByTestId('doc-save').click();
+    await expect.poll(() => server.ops.liveRecords('contacts_edges').some((e) => e.source === id('ava') && e.relation === 'mentions' && e.origin === 'body'), { timeout: 15_000 }).toBe(false);
+    expect(server.ops.liveRecords('contacts_edges').some((e) => e.id === id('g1') && e.relation === 'works_at')).toBe(true);
+  });
+
+  test('P25-C5 (T-94): markup in a note stays plain text and control or bidi characters are stripped on save', async ({ page, server }) => {
+    const evil = '<script>window.__pwned = 1</script><img src=x onerror="window.__pwned = 1"><b>bold</b>';
+    putMore(server, [['contacts_entities', { id: id('eve'), kind: 'person', title: 'Eve Marks', body: evil }]]);
+    await openWith(page, 4);
+    const f = contacts(page);
+    await f.getByRole('button', { name: 'People', exact: true }).click();
+    await f.getByTestId('search-results').getByRole('button', { name: /Eve Marks/ }).click();
+    await expect(f.getByLabel('Note', { exact: true })).toHaveValue(evil);
+    await expect(f.locator('#main script, #main img, #main b')).toHaveCount(0);
+    expect(await f.locator('html').evaluate(() => (window as unknown as { __pwned?: number }).__pwned)).toBeUndefined();
+    await f.getByLabel('Note', { exact: true }).fill('ok‮evil\u0007 text\ttab');
+    await f.getByTestId('doc-save').click();
+    await expect.poll(() => server.ops.liveRecords('contacts_entities').find((e) => e.id === id('eve'))?.body, { timeout: 15_000 }).toBe('okevil text\ttab');
+  });
+
+  test('P25-C5: no horizontal scroll at 360 px and 130% font, and axe is clean in Light and Dark with reduced motion', async ({ page, server }) => {
+    await page.setViewportSize({ width: 360, height: 800 });
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    putMore(server, [
+      ['contacts_entities', { id: id('long'), kind: 'person', title: 'Bartholomew Montgomery-Featherstonehaugh the Third', body: `A very long unbroken line ${'x'.repeat(120)} and [[Ava Torres]] and [[A Brand New Person With A Long Name]]` }],
+      ['contacts_people', { id: id('plong'), entity: id('long'), display_name: 'Bartholomew Montgomery-Featherstonehaugh the Third', job_title: 'Chief Executive and Head of Everything Operational', cadence_days: 30, last_touch: daysAgo(3) }],
+    ]);
+    await openWith(page, 4);
+    const f = contacts(page);
+    await f.locator('html').evaluate((el) => (el.style.fontSize = '130%'));
+    const noHScroll = async () => expect(await f.locator('html').evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await f.getByRole('button', { name: 'People', exact: true }).click();
+    await f.getByLabel('Search').fill('bartholomew');
+    await f.getByTestId('search-results').getByRole('button', { name: /Bartholomew/ }).click();
+    await expect(f.getByLabel('Note', { exact: true })).toBeVisible();
+    await f.getByText('CRM details').click();
+    await noHScroll();
+    const note = f.getByLabel('Note', { exact: true });
+    await note.click();
+    await note.press('Control+End');
+    await note.pressSequentially(' [[Ava', { delay: 15 });
+    await expect(f.locator('#wl-list')).toBeVisible();
+    await noHScroll();
+    for (const t of ['light', 'dark'] as const) {
+      await theme(page, t);
+      await scanAxe(page); // popover open
+      await note.press('Escape');
+      await expect(f.locator('#wl-list')).toBeHidden();
+      await expect(note).toBeFocused(); // Escape closes the list only; the card stays open
+      await scanAxe(page);
+      await note.pressSequentially(' [[Ava', { delay: 5 });
+      await expect(f.locator('#wl-list')).toBeVisible();
+    }
+    await note.press('Escape');
+    await f.getByRole('button', { name: '← Back' }).click();
+    await f.getByLabel('Search').fill('');
+    for (const t of ['light', 'dark'] as const) {
+      await theme(page, t);
+      await scanAxe(page);
+    }
+    await noHScroll();
+  });
+
+  // ------------------------------------------------------------------ Sprint P2-5 (S3, S4)
+  const isoAgo = (n: number) => new Date(Date.now() - n * 864e5).toISOString();
+  /** Northwind with news on, two proposed facts and four headlines (one older than Ava's last touch, 40 days ago). */
+  function seedS4(server: MockServer, opts: { newsEnabled?: boolean } = {}): void {
+    const org = server.ops.records.get(`contacts_organizations/${id('onw')}`) as unknown as Record<string, unknown>;
+    server.ops.records.set(`contacts_organizations/${id('onw')}`, { ...org, version: 2, updated: new Date(1_690_002_000_000).toISOString(), description: 'Old description', news_enabled: opts.newsEnabled ?? true } as never);
+    const headline = (n: string, title: string, days: number, url: string, via: string) => ['contacts_org_news', { id: id(`news${n}`), org_entity: id('northwind'), title, url, via, published_at: isoAgo(days), source: 'Wire' }] as [string, Record<string, unknown>];
+    putMore(server, [
+      ['contacts_enrichment', { id: id('enr1'), entity: id('northwind'), field: 'description', value: 'Regional food distributor.', mode: 'set', source: 'website', status: 'proposed' }],
+      ['contacts_enrichment', { id: id('enr2'), entity: id('northwind'), field: 'hq_location', value: 'Columbus, OH', mode: 'set', source: 'wikipedia', status: 'proposed' }],
+      headline('a', 'Northwind names new CFO', 3, 'https://www.reuters.example/cfo', 'google_news'),
+      headline('b', 'Northwind opens a second plant', 10, 'https://northwind.example/plant', 'rss'),
+      headline('c', 'Northwind quarterly update', 20, 'https://news.example/q', 'google_news'),
+      headline('d', 'Northwind old story', 60, 'https://news.example/old', 'google_news'),
+    ]);
+  }
+  const orgRecord = (server: MockServer) => server.ops.liveRecords('contacts_organizations').find((o) => o.id === id('onw')) as Record<string, unknown> | undefined;
+  const openOrgFromAva = async (page: Page) => {
+    const f = contacts(page);
+    await f.getByRole('button', { name: 'People', exact: true }).click();
+    await f.getByTestId('search-results').getByRole('button', { name: /Ava Torres/ }).click();
+    await f.getByRole('button', { name: /^Northwind Foods/ }).click();
+    await expect(f.getByRole('heading', { level: 2, name: 'Northwind Foods' })).toBeVisible();
+  };
+
+  test('P25-C6: Discovery Graph v2 hides catch-all hubs, spotlights trusted bridges, lists nodes and opens a drawer', async ({ page, server }) => {
+    putMore(server, [
+      ['contacts_entities', { id: id('linkedin'), kind: 'organization', title: 'LinkedIn' }],
+      ['contacts_organizations', { id: id('oli'), entity: id('linkedin'), name: 'LinkedIn' }],
+      ['contacts_entities', { id: id('ines'), kind: 'person', title: 'Ines Inner', relationship: 'Inner' }],
+      ['contacts_people', { id: id('pines'), entity: id('ines'), display_name: 'Ines Inner' }],
+      ['contacts_entities', { id: id('aco'), kind: 'person', title: 'Aco Lyte', relationship: 'Acolyte' }],
+      ['contacts_people', { id: id('paco'), entity: id('aco'), display_name: 'Aco Lyte' }],
+      ['contacts_edges', { id: id('gl1'), source: id('ava'), target: id('linkedin'), relation: 'member_of', origin: 'frontmatter' }],
+      ['contacts_edges', { id: id('gl2'), source: id('ben'), target: id('linkedin'), relation: 'member_of', origin: 'frontmatter' }],
+      ['contacts_edges', { id: id('gl3'), source: id('ines'), target: id('northwind'), relation: 'works_at', origin: 'frontmatter' }],
+      ['contacts_edges', { id: id('gl4'), source: id('aco'), target: id('northwind'), relation: 'works_at', origin: 'frontmatter' }],
+      ['contacts_edges', { id: id('gl5'), source: id('ines'), target: id('ava'), relation: 'knows', origin: 'frontmatter' }],
+    ]);
+    await openWith(page, 6);
+    const f = contacts(page);
+    await f.getByRole('button', { name: 'Graph', exact: true }).click();
+    await expect(f.locator('canvas#c')).toBeVisible();
+
+    // The hub toggle is a switch, on by default, and says how many hubs it hides.
+    const hubs = f.getByRole('switch', { name: /Hide catch-all hubs \(LinkedIn, Baypath\)/ });
+    await expect(hubs).toHaveAttribute('aria-checked', 'true');
+    await expect(hubs).toContainText('On');
+    await expect(f.getByText('1 hub hidden')).toBeVisible();
+    await hubs.click();
+    await expect(f.getByRole('switch', { name: /Hide catch-all hubs/ })).toHaveAttribute('aria-checked', 'false');
+    await expect(f.getByText('0 hubs hidden')).toBeVisible();
+    await f.getByRole('switch', { name: /Hide catch-all hubs/ }).click();
+    await expect(f.getByRole('switch', { name: /Hide catch-all hubs/ })).toHaveAttribute('aria-checked', 'true');
+
+    // Trusted bridges only.
+    const trusted = f.getByRole('switch', { name: 'Show only trusted bridges' });
+    await expect(trusted).toHaveAttribute('aria-checked', 'false');
+    await trusted.click();
+    await expect(trusted).toHaveAttribute('aria-checked', 'true');
+    await trusted.click();
+
+    // The text alternative: a list of every node; picking a row opens the drawer.
+    await f.getByRole('button', { name: 'Show as list' }).click();
+    await expect(f.locator('canvas#c')).toBeHidden();
+    await expect(f.getByRole('region', { name: 'Graph as a list' })).toContainText('Ines Inner');
+    await f.getByRole('region', { name: 'Graph as a list' }).getByRole('button', { name: /^Ines Inner/ }).click();
+    const drawer = f.getByRole('region', { name: 'Selected: Ines Inner' });
+    await expect(drawer).toBeVisible();
+    await expect(drawer.getByRole('button', { name: '+ Link person / org / project here' })).toBeVisible();
+    await expect(drawer.getByRole('radio', { name: '1 hop' })).toHaveAttribute('aria-checked', 'true');
+    await drawer.getByRole('radio', { name: '2 hops' }).click();
+    await expect(drawer.getByRole('radio', { name: '2 hops' })).toHaveAttribute('aria-checked', 'true');
+    await expect(f.getByRole('status').filter({ hasText: /within 2 hops of Ines Inner/ })).toHaveCount(1);
+
+    // Open card, then Back returns to the same selection.
+    await drawer.getByRole('button', { name: 'Open card' }).click();
+    await expect(f.getByRole('heading', { level: 2, name: 'Ines Inner' })).toBeVisible();
+    await f.getByRole('button', { name: '← Back' }).click();
+    await expect(f.getByRole('region', { name: 'Selected: Ines Inner' })).toBeVisible();
+  });
+
+  test('P25-C8: org card reviews proposed facts (Accept, Reject, Undo), asks for a refresh and lists company news', async ({ page, server }) => {
+    seedS4(server);
+    await openContacts(page);
+    const f = contacts(page);
+    await openOrgFromAva(page);
+    await expect(f.getByTestId('org-description')).toHaveText('Old description');
+
+    // The enrichment request is a plain record write (no HTTP from the app); the Mini PC picks it up.
+    await f.getByTestId('enrich-org').click();
+    await expect(f.locator('#status')).toHaveText('Looking up public sources');
+    await expect(f.getByTestId('enrich-status')).toHaveText('Queued for Mini PC refresh');
+    await expect(f.getByTestId('enrich-org')).toBeDisabled();
+    await expect.poll(() => orgRecord(server)?.enrich_requested_at, { timeout: 15_000 }).toBeTruthy();
+
+    // Review banner, one row per proposal with Current vs Proposed.
+    const banner = f.getByTestId('enrich-banner');
+    await expect(banner).toContainText('New facts found for Northwind Foods (2)');
+    await f.getByTestId('enrich-review-toggle').click();
+    const rows = f.getByTestId('enrich-list');
+    await expect(rows.locator('li[data-field="description"]')).toContainText('Current: Old description');
+    await expect(rows.locator('li[data-field="description"]')).toContainText('Replaces your value');
+    await expect(rows.locator('li[data-field="hq_location"]')).toContainText('Current: Empty');
+    await expect(rows.locator('li[data-field="hq_location"]')).not.toContainText('Replaces your value');
+
+    // Accept is one tap, shows Undo, and Undo puts the proposal back.
+    await rows.getByRole('button', { name: 'Accept hq' }).click();
+    await expect(f.locator('#toast')).toContainText('Accepted hq');
+    await expect.poll(() => orgRecord(server)?.hq_location, { timeout: 15_000 }).toBe('Columbus, OH');
+    await f.locator('#toast').getByRole('button', { name: 'Undo' }).click();
+    await expect.poll(() => orgRecord(server)?.hq_location, { timeout: 15_000 }).toBe('');
+    await expect(banner).toContainText('(2)');
+    await f.getByTestId('enrich-list').getByRole('button', { name: 'Accept hq' }).click();
+    await expect.poll(() => orgRecord(server)?.hq_location, { timeout: 15_000 }).toBe('Columbus, OH');
+    await expect.poll(() => server.ops.liveRecords('contacts_enrichment').find((x) => x.id === id('enr2'))?.status, { timeout: 15_000 }).toBe('applied');
+
+    // Reject dismisses the proposal without touching the owner's value.
+    await f.getByTestId('enrich-list').getByRole('button', { name: 'Reject description' }).click();
+    await expect(f.locator('#toast')).toContainText('Rejected description');
+    await expect.poll(() => server.ops.liveRecords('contacts_enrichment').find((x) => x.id === id('enr1'))?.status, { timeout: 15_000 }).toBe('rejected');
+    expect(orgRecord(server)?.description).toBe('Old description');
+    await expect(banner).toHaveCount(0);
+
+    // Company news: newest first, host + age + source label, one tap opens it through the shell.
+    const news = f.getByTestId('org-news');
+    await expect(news.getByRole('heading', { name: 'Company news' })).toBeVisible();
+    await expect(news.getByTestId('news-row')).toHaveCount(4);
+    await expect(news.getByTestId('news-row').first()).toContainText('Northwind names new CFO');
+    await expect(news.getByTestId('news-row').first()).toContainText('reuters.example · 3d ago · via Google News');
+    await expect(news.getByTestId('news-row').nth(1)).toContainText('northwind.example · 10d ago · company feed');
+    await page.evaluate(() => {
+      (window as unknown as { opened: string[] }).opened = [];
+      window.open = ((u: string) => void (window as unknown as { opened: string[] }).opened.push(u)) as unknown as typeof window.open;
+    });
+    await news.getByTestId('news-row').first().click();
+    await page.getByRole('button', { name: 'Allow', exact: true }).click(); // apps.launch consent, first use
+    await expect.poll(() => page.evaluate(() => (window as unknown as { opened: string[] }).opened)).toEqual(['https://www.reuters.example/cfo']);
+
+    // The switch and the RSS feed.
+    const sw = f.getByRole('switch', { name: /Show company news/ });
+    await expect(sw).toHaveAttribute('aria-checked', 'true');
+    await f.getByLabel('RSS feed').fill('http://plain.example/feed');
+    await f.getByLabel('RSS feed').blur();
+    await expect(f.getByText('Use an https:// address.')).toBeVisible();
+    await f.getByLabel('RSS feed').fill('https://feeds.example.com/nw.xml');
+    await f.getByLabel('RSS feed').blur();
+    await expect.poll(() => orgRecord(server)?.rss_url, { timeout: 15_000 }).toBe('https://feeds.example.com/nw.xml');
+    await sw.click();
+    await expect(f.getByRole('switch', { name: /Show company news/ })).toHaveAttribute('aria-checked', 'false');
+    await expect(f.getByTestId('org-news')).toHaveCount(0);
+    await expect.poll(() => orgRecord(server)?.news_enabled, { timeout: 15_000 }).toBe(false);
+  });
+
+  test('P25-C8: the contact card shows only headlines after the last touch, then switches to caught up after logging a touch', async ({ page, server }) => {
+    seedS4(server);
+    await openContacts(page);
+    const f = contacts(page);
+    await f.getByRole('button', { name: 'People', exact: true }).click();
+    await f.getByTestId('search-results').getByRole('button', { name: /Ava Torres/ }).click();
+    const section = f.getByTestId('news-since-touch');
+    await expect(section).toHaveJSProperty('open', true);
+    await expect(section.getByText('News since last touch · 3')).toBeVisible();
+    await expect(section.getByTestId('news-row')).toHaveCount(3); // Ava's last touch was 40 days ago: the 60-day-old story is not new
+    await expect(section).not.toContainText('Northwind old story');
+    await expect(section).toContainText('Northwind names new CFO');
+    await expect(section).toContainText('reuters.example · 3d ago · via Google News');
+    await expect(section.getByText('Since your last touch, 40d ago')).toBeVisible();
+
+    // It sits after the note and before the Timeline.
+    const order = await f.locator('#main').evaluate((el) => {
+      const pos = (sel: string) => [...el.querySelectorAll('*')].findIndex((n) => n.matches(sel));
+      return { note: pos('textarea.c-note'), news: pos('[data-testid="news-since-touch"]'), crm: pos('[data-testid="crm-details"]') };
+    });
+    expect(order.note).toBeLessThan(order.news);
+    expect(order.news).toBeLessThan(order.crm);
+
+    await f.getByRole('button', { name: 'Log a touch' }).click();
+    await f.getByRole('button', { name: 'Call', exact: true }).click();
+    await f.getByRole('button', { name: 'Save' }).click();
+    await expect(f.locator('#status')).toHaveText('Caught up on Northwind Foods news');
+    const after = f.getByTestId('news-since-touch');
+    await expect(after).toHaveJSProperty('open', false);
+    await after.locator('summary').click();
+    await expect(f.getByTestId('news-caught-up')).toContainText("You're all caught up. Nothing new at Northwind Foods since today.");
+    await expect(after.getByTestId('news-row')).toHaveCount(0);
+    await f.getByTestId('show-latest').click();
+    await expect(after.getByTestId('news-row')).toHaveCount(4);
+  });
+
+  test('P25-C8: with company news off the contact card offers Turn on, with Undo', async ({ page, server }) => {
+    seedS4(server, { newsEnabled: false });
+    await openContacts(page);
+    const f = contacts(page);
+    await f.getByRole('button', { name: 'People', exact: true }).click();
+    await f.getByTestId('search-results').getByRole('button', { name: /Ava Torres/ }).click();
+    const section = f.getByTestId('news-since-touch');
+    await section.locator('summary').click();
+    await expect(section).toContainText('Turn on company news for Northwind Foods to see headlines here.');
+    await section.getByRole('button', { name: 'Turn on' }).click();
+    await expect.poll(() => orgRecord(server)?.news_enabled, { timeout: 15_000 }).toBe(true);
+    await expect(f.getByTestId('news-since-touch').getByTestId('news-row')).toHaveCount(3);
+    await f.locator('#toast').getByRole('button', { name: 'Undo' }).click();
+    await expect.poll(() => orgRecord(server)?.news_enabled, { timeout: 15_000 }).toBe(false);
+  });
+
+  test('P25-C8: org review, company news and News since last touch meet WCAG 2.1 AA in Light and Dark with reduced motion', async ({ page, server }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    seedS4(server);
+    await openContacts(page);
+    const f = contacts(page);
+    await openOrgFromAva(page);
+    await f.getByTestId('enrich-review-toggle').click();
+    await expect(f.getByTestId('enrich-list')).toBeVisible();
+    for (const t of ['light', 'dark'] as const) {
+      await theme(page, t);
+      await scanAxe(page);
+    }
+    await f.getByRole('button', { name: '← Back' }).click();
+    await expect(f.getByTestId('news-since-touch')).toBeVisible();
+    for (const t of ['light', 'dark'] as const) {
+      await theme(page, t);
+      await scanAxe(page);
+    }
+  });
+
+  // ------------------------------------------------------------------ Sprint P2-5c (Contacts 0.9.0, C21-1..C21-7)
+  function seedV21(server: MockServer): void {
+    putMore(server, [
+      ['contacts_entities', { id: id('acme'), kind: 'organization', title: 'Acme Corp' }],
+      ['contacts_organizations', { id: id('oacme'), entity: id('acme'), name: 'Acme Corp' }],
+      ['contacts_entities', { id: id('proj'), kind: 'project', title: 'Harbor Redesign' }],
+      ['contacts_entities', { id: id('evt'), kind: 'event', title: 'Food Expo 2026' }],
+      ['contacts_entities', { id: id('role'), kind: 'role', title: 'Founder Years' }],
+      ['contacts_contact_points', { id: id('cpli'), entity: id('ava'), channel: 'linkedin', value: 'https://www.linkedin.com/in/ava-torres?utm_source=share', value_norm: 'https://www.linkedin.com/in/ava-torres?utm_source=share', is_primary: false, is_valid: true, source: 'vault' }],
+    ]);
+  }
+  const openAva = async (page: Page) => {
+    const f = contacts(page);
+    await f.getByRole('button', { name: 'People', exact: true }).click();
+    await f.getByRole('button', { name: /^People\s*\d+$/ }).click();
+    await f.getByTestId('search-results').getByRole('button', { name: /Ava Torres/ }).click();
+    await expect(f.getByRole('heading', { level: 2, name: 'Ava Torres' })).toBeVisible();
+  };
+
+  test('C21-5/C21-3: vertical A–Z rail (tap, drag, keyboard) and Projects & Events / Interests / Other segments', async ({ page, server }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    seedV21(server);
+    await openWith(page, 7);
+    const f = contacts(page);
+    await f.getByRole('button', { name: 'People', exact: true }).click();
+    const rail = f.getByTestId('letters');
+    await expect(rail).toBeVisible();
+    expect(await rail.evaluate((el) => ({ pos: getComputedStyle(el).position, touch: getComputedStyle(el).touchAction }))).toEqual({ pos: 'fixed', touch: 'none' });
+    await expect(f.locator('.c-letters')).toHaveCount(0);
+
+    // Tap, then slide a finger: the preview pill follows and lifting does not move the list back.
+    await rail.getByRole('button', { name: 'Jump to B' }).click();
+    await expect(f.locator('#letter-B')).toBeFocused();
+    const box = (await rail.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + 4);
+    await page.mouse.down();
+    await expect(f.getByTestId('rail-pill')).toHaveText('A');
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height - 4, { steps: 8 });
+    await expect(f.getByTestId('rail-pill')).toHaveText('B');
+    await page.mouse.up();
+    await expect(f.getByTestId('rail-pill')).toBeHidden();
+    const y = await f.locator('html').evaluate(() => window.scrollY);
+    await page.waitForTimeout(300);
+    expect(await f.locator('html').evaluate(() => window.scrollY)).toBe(y);
+
+    // Keyboard: a letter is a real button.
+    await rail.getByRole('button', { name: 'Jump to A' }).focus();
+    await page.keyboard.press('Enter');
+    await expect(f.locator('#letter-A')).toBeFocused();
+
+    await f.getByRole('button', { name: /^Projects & Events/ }).click();
+    await expect(f.getByTestId('group-project')).toContainText('Projects (1)');
+    await expect(f.getByTestId('group-event')).toContainText('Events (1)');
+    await expect(f.getByTestId('search-results')).toContainText('Harbor Redesign');
+    await expect(f.getByTestId('search-results')).not.toContainText('Founder Years');
+    await expect(rail).toBeHidden();
+    await f.getByRole('button', { name: /^Other/ }).click();
+    await expect(f.getByTestId('search-results')).toContainText('Founder Years');
+    await expect(f.getByTestId('search-results')).not.toContainText('Harbor Redesign');
+    await f.getByRole('button', { name: /^Interests/ }).click();
+    await expect(f.getByTestId('interests-empty')).toBeVisible();
+  });
+
+  test('C21-2/C21-4/C21-6: prior organizations, interests, roster, potential connections, Log intro and the milestones switch', async ({ page, server }) => {
+    seedV21(server);
+    await openWith(page, 7);
+    const f = contacts(page);
+    await openAva(page);
+
+    await f.getByTestId('prior-org-input').fill('Acme Corp');
+    await f.getByTestId('prior-org-add').click();
+    await expect(f.getByRole('button', { name: 'Remove Acme Corp from prior organizations' })).toBeVisible();
+    await expect.poll(() => server.ops.liveRecords('contacts_people').find((p) => p.id === id('pava'))?.prior_orgs, { timeout: 15_000 }).toEqual([id('acme')]);
+    await expect.poll(() => server.ops.liveRecords('contacts_edges').some((e) => e.source === id('ava') && e.target === id('acme') && e.relation === 'worked_at'), { timeout: 15_000 }).toBe(true);
+
+    await f.getByTestId('interest-input').fill('Trail Running');
+    await f.getByTestId('interest-add').click();
+    await expect(f.getByTestId('interest-chips')).toContainText('trail running');
+    await expect.poll(() => server.ops.liveRecords('contacts_people').find((p) => p.id === id('pava'))?.interests, { timeout: 15_000 }).toEqual(['trail running']);
+    await expect(f.getByTestId('trail')).toContainText('Next on the trail');
+    await expect(f.getByTestId('trail').getByRole('button', { name: 'Follow the trail' })).toBeVisible();
+
+    await f.getByRole('button', { name: '← Back' }).click();
+    await f.getByTestId('search-results').getByRole('button', { name: /Ben Okafor/ }).click();
+    await f.getByTestId('interest-input').fill('#trail  running');
+    await f.getByTestId('interest-input').press('Enter');
+    await expect.poll(() => server.ops.liveRecords('contacts_people').find((p) => p.id === id('pben'))?.interests, { timeout: 15_000 }).toEqual(['trail running']);
+
+    await f.getByRole('button', { name: '← Back' }).click();
+    await f.getByRole('button', { name: /^Interests/ }).click();
+    await f.getByTestId('interest-roster').locator('summary').click();
+    await expect(f.getByTestId('interest-roster')).toContainText('Ava Torres');
+    await expect(f.getByTestId('interest-roster')).toContainText('Ben Okafor');
+    const pair = f.getByTestId('connection');
+    await expect(pair).toHaveCount(1);
+    await expect(pair).toContainText('Both into trail running');
+    await pair.getByRole('button', { name: /^Log intro/ }).click();
+    await expect.poll(() => server.ops.liveRecords('contacts_interactions').filter((i) => i.kind === 'Intro').length, { timeout: 15_000 }).toBe(2);
+    await expect(f.getByTestId('connection')).toHaveCount(0);
+
+    // Milestones: on by default (Today and Settings); off hides the card and the trail hint.
+    await f.getByRole('button', { name: 'Today' }).click();
+    await expect(f.getByTestId('milestones')).toBeVisible();
+    await f.getByRole('button', { name: 'Settings' }).click();
+    const sw = f.getByTestId('milestones-switch');
+    await expect(sw).toHaveAttribute('role', 'switch');
+    await expect(sw).toHaveAttribute('aria-checked', 'true');
+    await sw.click();
+    await expect(f.getByTestId('milestones-switch')).toHaveAttribute('aria-checked', 'false');
+    await expect(f.getByTestId('milestones')).toHaveCount(0);
+    await f.getByRole('button', { name: 'Today' }).click();
+    await expect(f.getByTestId('milestones')).toHaveCount(0);
+  });
+
+  test('C21-1/C21-7: [[Person]] in an organization note sets their organization when unset (Undo); LinkedIn opens the canonical link', async ({ page, server }) => {
+    seedV21(server);
+    await openWith(page, 7);
+    const f = contacts(page);
+    await f.getByRole('button', { name: 'People', exact: true }).click();
+    await f.getByRole('button', { name: /^Orgs/ }).click();
+    await f.getByTestId('search-results').getByRole('button', { name: /Northwind Foods/ }).click();
+    await f.getByLabel('Note', { exact: true }).fill('Key people: [[Ben Okafor]]');
+    await f.getByTestId('doc-save').click();
+    await expect.poll(() => server.ops.liveRecords('contacts_people').find((p) => p.id === id('pben'))?.current_org, { timeout: 15_000 }).toBe(id('northwind'));
+    await f.locator('#toast').getByRole('button', { name: 'Undo' }).click();
+    await expect.poll(() => server.ops.liveRecords('contacts_people').find((p) => p.id === id('pben'))?.current_org ?? null, { timeout: 15_000 }).toBeFalsy();
+
+    // Outgoing LinkedIn: 48 px button, tracking parameters dropped, then the quick-log prompt.
+    await openAva(page);
+    await page.evaluate(() => {
+      (window as unknown as { opened: string[] }).opened = [];
+      window.open = ((u: string) => void (window as unknown as { opened: string[] }).opened.push(u)) as unknown as typeof window.open;
+    });
+    const li = f.getByTestId('reach-bar').getByRole('button', { name: 'LinkedIn' });
+    await expect(li).toBeVisible();
+    expect((await li.boundingBox())!.height).toBeGreaterThanOrEqual(48);
+    await li.click();
+    await page.getByRole('button', { name: 'Allow', exact: true }).click();
+    await expect.poll(() => page.evaluate(() => (window as unknown as { opened: string[] }).opened)).toEqual(['https://www.linkedin.com/in/ava-torres']);
+    await expect(f.getByTestId('log-form')).toBeVisible();
+  });
+
+  test('C21-1..C21-7: rail, segments, Interests, milestones and card editors meet WCAG 2.1 AA in Light and Dark with reduced motion', async ({ page, server }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    seedV21(server);
+    await openWith(page, 7);
+    const f = contacts(page);
+    await f.getByRole('button', { name: 'People', exact: true }).click();
+    for (const t of ['light', 'dark'] as const) {
+      await theme(page, t);
+      await scanAxe(page); // rail with the active letter
+    }
+    await f.getByRole('button', { name: /^Interests/ }).click();
+    for (const t of ['light', 'dark'] as const) {
+      await theme(page, t);
+      await scanAxe(page);
+    }
+    await openAva(page);
+    await f.getByTestId('interest-input').fill('sailing');
+    await f.getByTestId('interest-add').click();
+    await expect(f.getByTestId('trail')).toBeVisible();
+    for (const t of ['light', 'dark'] as const) {
+      await theme(page, t);
+      await scanAxe(page);
+    }
+    await f.getByRole('button', { name: 'Settings' }).click();
+    for (const t of ['light', 'dark'] as const) {
+      await theme(page, t);
+      await scanAxe(page);
+    }
+  });
+
+  test('0.9.1: the card uses an opaque combobox (no datalist), commits a company only on pick, keeps full-width rows, and gives the keyboard room', async ({ page, server }) => {
+    await page.setViewportSize({ width: 390, height: 800 });
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    seedV21(server);
+    await openWith(page, 7);
+    const f = contacts(page);
+    await openAva(page);
+
+    await expect(f.locator('datalist')).toHaveCount(0);
+    const org = f.getByLabel('Organization', { exact: true });
+    await org.fill('');
+    await org.pressSequentially('Acm', { delay: 30 });
+    const opt = f.getByRole('option', { name: 'Acme Corp' });
+    await expect(opt).toBeVisible();
+    await expect(f.locator('#tabs')).toBeHidden(); // c-editing: the tab bar steps aside for the keyboard
+    // Half-typed text is not auto-saved (no garbage org, no "Saved." toast).
+    await page.waitForTimeout(1300);
+    expect(server.ops.liveRecords('contacts_people').find((p) => p.id === id('pava'))?.current_org).toBe(id('northwind'));
+    await expect(f.locator('#toast')).toBeHidden();
+    await opt.click();
+    await expect(org).toHaveValue('Acme Corp');
+    await expect.poll(() => server.ops.liveRecords('contacts_people').find((p) => p.id === id('pava'))?.current_org, { timeout: 15_000 }).toBe(id('acme'));
+    await expect(f.locator('#toast')).toBeVisible();
+    expect((await f.locator('#toast').boundingBox())!.height).toBeLessThanOrEqual(56);
+
+    const strip = await f.getByTestId('doc-strip').boundingBox();
+    const prior = await f.getByTestId('prior-org').boundingBox();
+    expect(prior!.width).toBeGreaterThan(strip!.width * 0.9);
+
+    for (const t of ['light', 'dark'] as const) {
+      await theme(page, t);
+      await org.fill('Nor');
+      await expect(f.getByRole('option', { name: 'Northwind Foods' })).toBeVisible();
+      await scanAxe(page);
+    }
   });
 });

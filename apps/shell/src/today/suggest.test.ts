@@ -37,4 +37,19 @@ describe('suggested blocks (ADR-012 #5)', () => {
     expect(run([ben], at(20, 30), [])).toEqual([]);
     expect(suggestBlocks(planDay([ben], '2026-11-29', at(10)), reachPiles([ben], at(10)), [eatwell], at(10), new Set())).toEqual([]);
   });
+
+  it("CA-21: 'reach:*' silences every replacement reach-out suggestion", () => {
+    expect(run([ben, joey], at(10), [], ['reach:*'])).toEqual([]);
+  });
+
+  it('CA-22: a scheduled reach-out reminder on a future day becomes a free 15-min call from 09:00, unless dismissed', () => {
+    const T = '2026-11-29';
+    const rem = item({ id: 'rem000000000001', kind: 'reminder', title: 'Reach out to Ava Torres', start: T, all_day: true, person: 'abcdefghij12345' });
+    const busy = item({ title: 'Meeting', start: `${T}T09:00`, end: `${T}T10:00` });
+    const go = (dismissed: string[] = []) => suggestBlocks(planDay([rem, busy], T, at(10)), reachPiles([rem, busy], at(10)), [eatwell], at(10), new Set(dismissed));
+    const s = go();
+    expect(s).toHaveLength(1);
+    expect(s[0]).toMatchObject({ key: `sched:${T}:rem000000000001`, title: 'Call Ava T.', startMin: 600, endMin: 615, day: T, reminderId: 'rem000000000001', person: 'abcdefghij12345' });
+    expect(go([`sched:${T}:rem000000000001`])).toEqual([]);
+  });
 });

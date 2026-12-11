@@ -7,6 +7,7 @@ test('Settings → Calendars explains that phone calendars are Android-only, and
   void server;
   await signIn(page);
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.getByTestId('settings-nav-calendars').click();
   const c = page.getByTestId('settings-calendars');
   await expect(c.getByTestId('calendars-unavailable')).toHaveText('Phone calendars (Google, and Outlook synced through it) show in the Android app.');
   await expect(c.getByRole('checkbox')).toHaveCount(0);

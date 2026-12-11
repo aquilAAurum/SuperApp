@@ -1,0 +1,21 @@
+{
+  "name": "@superapp/subapp-recipes",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Recipe Book: import from a web page, YouTube or pasted text, cook with a serving scaler, and see FODMAP/allergen flags (SA-2026-016).",
+  "license": "UNLICENSED",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build && node ../../tools/pack.mjs . --builtin ../../apps/shell/public",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@superapp/nutrition": "workspace:*",
+    "@superapp/sdk": "workspace:*"
+  },
+  "devDependencies": {
+    "vite": "^8.4.1",
+    "vite-plugin-singlefile": "^2.3.4"
+  }
+}

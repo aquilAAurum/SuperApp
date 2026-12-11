@@ -1,6 +1,6 @@
 {
   "name": "@superapp/subapp-eatwell",
-  "version": "0.7.0",
+  "version": "1.0.0",
   "private": true,
   "description": "EatWell: food diary with a daily calorie budget, macros, water and weight, plus activity from Health Connect (SA-2026-008).",
   "license": "UNLICENSED",
@@ -11,10 +11,11 @@
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
+    "@superapp/nutrition": "workspace:*",
     "@superapp/sdk": "workspace:*"
   },
   "devDependencies": {
-    "vite": "^8.3.8",
+    "vite": "^8.4.1",
     "vite-plugin-singlefile": "^2.3.4"
   }
 }

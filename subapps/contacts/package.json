@@ -1,6 +1,6 @@
 {
   "name": "@superapp/subapp-contacts",
-  "version": "0.7.0",
+  "version": "0.9.1",
   "private": true,
   "description": "Supra Contacts: reach-out queue, people search, contact cards and the network graph over the contacts_* collections (SA-2026-007).",
   "license": "UNLICENSED",
@@ -14,7 +14,7 @@
     "@superapp/sdk": "workspace:*"
   },
   "devDependencies": {
-    "vite": "^8.3.8",
+    "vite": "^8.4.1",
     "vite-plugin-singlefile": "^2.3.4"
   }
 }

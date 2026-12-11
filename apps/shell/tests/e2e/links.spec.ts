@@ -88,14 +88,6 @@ test.describe('Links between apps (SA-2026-005 S1)', () => {
     await expect(hello(page).getByTestId('link-echo')).toHaveText('hi');
   });
 
-  test('superapp://shell/ opens Today; superapp://weather (undeclared root) opens Weather', async ({ page }) => {
-    await page.getByRole('button', { name: 'Settings', exact: true }).click();
-    await androidLink(page, 'superapp://shell/');
-    await expect(page.getByTestId('timeline')).toBeVisible();
-    await androidLink(page, 'superapp://weather');
-    await expect(page.locator('iframe[data-app-id="weather"]')).toBeVisible({ timeout: 10_000 });
-  });
-
   test('links are refused in safe mode', async ({ page }) => {
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
     await page.getByLabel(/safe mode/i).check();
@@ -173,15 +165,17 @@ test.describe('Links between apps (SA-2026-005 S1)', () => {
       }
     }
     expect(links.length).toBeGreaterThanOrEqual(4);
+    test.slow();
     const before = writes(server);
-    for (const link of links) {
+    for (const [i, link] of links.entries()) {
       await androidLink(page, link);
       const app = /^superapp:\/\/([a-z0-9]+)/.exec(link)![1]!;
       await expect(page.locator(`iframe[data-app-id="${app}"]`)).toBeVisible({ timeout: 10_000 });
       await page.waitForTimeout(400);
       await page.getByRole('button', { name: 'Back to launcher' }).click();
       // The loop guard refuses the same caller → app within 2 s (T-70); space repeats out.
-      await page.waitForTimeout(2100);
+      const next = links[i + 1];
+      if (next !== undefined && /^superapp:\/\/([a-z0-9]+)/.exec(next)![1] === app) await page.waitForTimeout(2100);
     }
     await page.waitForTimeout(1000);
     expect(writes(server)).toEqual(before);
@@ -201,4 +195,18 @@ test('a link that arrives signed out is dropped with a toast and does not open a
   await signIn(page);
   await page.waitForTimeout(500);
   await expect(page.locator('iframe[data-app-id]')).toHaveCount(0);
+});
+
+// Top level, not in the describe above: the clock must be pinned BEFORE signIn (shell.today.now is set at
+// sign-in and ticks every 30 s), and a frozen Date.now() would trip the 2 s T-70 loop guard in the describe's
+// tests. After 21:00 with no timed items the Today timeline renders empty (hidden), so the hour is pinned.
+test('superapp://shell/ opens Today; superapp://weather (undeclared root) opens Weather', async ({ page, server }) => {
+  await page.clock.setFixedTime(new Date(2026, 10, 28, 10, 2));
+  seed(server);
+  await signIn(page);
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await androidLink(page, 'superapp://shell/');
+  await expect(page.getByTestId('timeline')).toBeVisible();
+  await androidLink(page, 'superapp://weather');
+  await expect(page.locator('iframe[data-app-id="weather"]')).toBeVisible({ timeout: 10_000 });
 });

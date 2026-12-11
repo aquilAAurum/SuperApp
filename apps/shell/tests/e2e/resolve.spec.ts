@@ -113,12 +113,65 @@ test.describe('One-tap resolution (Refresh R2)', () => {
 
     // Still open (overdue) rows swipe too.
     const late = page.getByTestId('open-task00000000002');
+    await late.scrollIntoViewIfNeeded(); // Still open now sits below the Agenda (P23-U1)
     const lb = (await late.boundingBox())!;
     await page.mouse.move(lb.x + 60, lb.y + lb.height / 2);
     await page.mouse.down();
     for (let dx = 10; dx <= 180; dx += 10) await page.mouse.move(lb.x + 60 + dx, lb.y + lb.height / 2);
     await page.mouse.up();
     await expect.poll(() => server.ops.liveRecords('core_agenda').find((r) => r.id === 'task00000000002')?.status).toBe('done');
+  });
+
+  // P23-U3 (D03 §C.3): Schedule reach-out sits beside Log a touch, which keeps working.
+  test('Schedule reach-out: Tomorrow adds one all-day reminder linked to the person, with Undo', async ({ page, server }) => {
+    const reminders = () => server.ops.liveRecords('core_agenda').filter((r) => r.title === 'Reach out to Ben Okafor' && r.source_app === 'shell');
+    await page.getByTestId('reach-aging').getByRole('button', { name: /Reach out to Ben Okafor/ }).click();
+    const sheet = page.getByTestId('contact-sheet');
+    await expect(sheet.getByRole('heading', { name: 'Ben Okafor' })).toBeFocused();
+    const group = sheet.getByRole('group', { name: 'Remind me to reach out' });
+    await expect(group.getByRole('button')).toHaveText(['Today', 'Tomorrow', 'In 3 days', 'Next week', 'Pick date…']);
+    await expect(group.getByRole('button', { name: /^Tomorrow, .*29/ })).toBeVisible();
+    // Enter in the note logs nothing and schedules nothing.
+    await sheet.getByLabel('Note (optional)').fill('hello');
+    await sheet.getByLabel('Note (optional)').press('Enter');
+    expect(reminders()).toHaveLength(0);
+    await group.getByRole('button', { name: /^Tomorrow/ }).click();
+    await expect(sheet).toBeHidden();
+    await expect(page.getByTestId('toasts')).toContainText('Reach-out for Ben set for Tomorrow.');
+    await expect.poll(reminders).toHaveLength(1);
+    expect(reminders()[0]).toMatchObject({ kind: 'reminder', start: '2026-11-29', all_day: true, person: BEN, status: 'open' });
+    await page.getByTestId('toasts').getByRole('button', { name: 'Undo' }).click();
+    await expect.poll(reminders).toHaveLength(0);
+  });
+
+  test('Schedule reach-out: Next week is the next Monday, and Pick date… reveals a date field with Add', async ({ page, server }) => {
+    const reminders = () => server.ops.liveRecords('core_agenda').filter((r) => r.title === 'Reach out to Ben Okafor' && r.source_app === 'shell');
+    await page.getByTestId('reach-aging').getByRole('button', { name: /Reach out to Ben Okafor/ }).click();
+    const sheet = page.getByTestId('contact-sheet');
+    await sheet.getByTestId('sched-next-week').click();
+    await expect.poll(reminders).toHaveLength(1);
+    expect(reminders()[0]!.start).toBe('2026-11-30'); // Sat 28 Nov → Mon 30 Nov
+    await page.getByTestId('reach-aging').getByRole('button', { name: /Reach out to Ben Okafor/ }).click();
+    await sheet.getByTestId('sched-pick').click();
+    await expect(sheet.getByLabel('Reach out on')).toBeFocused();
+    await expect(sheet.getByTestId('sched-add')).toBeDisabled();
+    await sheet.getByLabel('Reach out on').fill('2026-12-03');
+    await sheet.getByTestId('sched-add').click();
+    await expect(sheet).toBeHidden();
+    await expect.poll(() => reminders().map((r) => r.start).sort()).toEqual(['2026-11-30', '2026-12-03']);
+  });
+
+  test('Schedule reach-out: Escape closes the picker first, then the sheet, and focus returns to the chip', async ({ page }) => {
+    const chip = page.getByTestId('reach-aging').getByRole('button', { name: /Reach out to Ben Okafor/ });
+    await chip.click();
+    const sheet = page.getByTestId('contact-sheet');
+    await sheet.getByTestId('sched-pick').click();
+    await page.keyboard.press('Escape');
+    await expect(sheet.getByLabel('Reach out on')).toHaveCount(0);
+    await expect(sheet.getByTestId('sched-pick')).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(sheet).toBeHidden();
+    await expect(chip).toBeFocused();
   });
 
   test('the contact sheet meets WCAG 2.1 AA in both themes (axe-core)', async ({ page }) => {
@@ -135,6 +188,7 @@ test.describe('One-tap resolution (Refresh R2)', () => {
 
   test('Settings: the daily reach-out reminder is off by default and can be turned on with a time (R3 S4)', async ({ page }) => {
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    await page.getByTestId('settings-nav-notifications').click();
     const r = page.getByTestId('reach-reminder');
     await expect(r.getByRole('checkbox')).not.toBeChecked();
     await r.getByRole('checkbox').check();

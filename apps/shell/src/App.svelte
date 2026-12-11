@@ -39,6 +39,8 @@
     return () => clearInterval(t);
   });
   let adding = $state(false);
+  // Settings sub-screens (D03 §C.7): Android Back closes the open one before leaving Settings (SA-U4).
+  let settingsBack: (() => boolean) | null = null;
   const tabbed = $derived(view === 'home' || view === 'week' || view === 'apps' || view === 'settings');
   let activeApp = $state<string | null>(null);
   // Sync centre and Diagnostics live in Settings (spec §5); Back returns to where they were opened from.
@@ -138,6 +140,7 @@
         else if (shell.eventSheet.get()) shell.eventSheet.set(null);
         else if (adding) adding = false;
         else if (view === 'app' && activeApp && shell.backToApp(activeApp)) return; // the app goes back one of its own screens
+        else if (view === 'settings' && settingsBack?.()) return; // a Settings sub-screen closes to the hub
         else if (view !== 'home') goHome();
       })
       .then((f) => (offBack = f));
@@ -204,7 +207,7 @@
     {:else if view === 'diagnostics'}
       <Diagnostics {shell} onBack={() => (view = returnTo)} onOpen={open} onExport={() => (view = 'exportlogs')} />
     {:else if view === 'settings'}
-      <Settings {shell} onBack={() => (view = 'home')} onSignedOut={() => (view = 'setup')} onNavigate={(v) => navigate(v, 'settings')} />
+      <Settings {shell} onBack={() => (view = 'home')} onSignedOut={() => (view = 'setup')} onNavigate={(v) => navigate(v, 'settings')} registerBack={(h) => (settingsBack = h)} />
     {/if}
   </main>
 

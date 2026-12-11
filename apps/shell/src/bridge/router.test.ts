@@ -308,12 +308,14 @@ describe('agenda/glance deep-link ownership', () => {
   });
 });
 
-// M5-40: the bus stays off until D-1 is revisited; nav.back stays off (Q-1 (a)).
-describe('bus.* and nav.back stay NOT_IMPLEMENTED (M5-40)', () => {
+// M5-40 / ADR-024: bus.emit/on/off/poll/ack are served by BusService (bus.test.ts) since API 1.8; a router
+// without that service still answers NOT_IMPLEMENTED. bus.request and nav.back stay off (Q-1 (a)).
+describe('methods with no handler answer NOT_IMPLEMENTED (M5-40)', () => {
   it.each([
-    ['bus.emit', { topic: 'hello.note.created', payload: {} }],
+    ['bus.emit', { topic: 'hello.note.created', payload: {}, transferId: 'tx-1' }],
     ['bus.on', { topic: 'core.person.updated' }],
     ['bus.off', { topic: 'core.person.updated' }],
+    ['bus.poll', {}],
     ['nav.back', {}],
   ])('%s', async (method, params) => {
     const { logger } = quietLogger();

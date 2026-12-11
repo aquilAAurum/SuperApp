@@ -1,0 +1,62 @@
+{
+  "id": "contacts",
+  "name": "Contacts",
+  "version": "0.9.0",
+  "sdk": ">=1.6 <2.0",
+  "entry": "index.html",
+  "formFactors": [
+    "phone",
+    "tablet"
+  ],
+  "scopes": {
+    "required": [
+      "data.own",
+      "core.people.read"
+    ],
+    "optional": [
+      "apps.launch",
+      "device.contacts.read",
+      "files.read",
+      "files.write",
+      "nav.open"
+    ]
+  },
+  "collections": [
+    "contacts_entities",
+    "contacts_people",
+    "contacts_organizations",
+    "contacts_nodes",
+    "contacts_contact_points",
+    "contacts_key_dates",
+    "contacts_interactions",
+    "contacts_edges",
+    "contacts_mentions",
+    "contacts_enrichment",
+    "contacts_imports",
+    "contacts_identities",
+    "contacts_contexts",
+    "contacts_memberships",
+    "contacts_org_news"
+  ],
+  "events": {
+    "emits": [],
+    "listens": []
+  },
+  "deepLinks": [
+    "/person/:id?add_email",
+    "/new?name&email",
+    "/org/:id"
+  ],
+  "intents": [
+    {
+      "action": "share.receive",
+      "types": [
+        "text/plain"
+      ]
+    }
+  ],
+  "car": null,
+  "background": {
+    "tasks": []
+  }
+}

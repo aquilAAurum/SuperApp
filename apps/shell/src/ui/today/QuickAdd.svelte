@@ -1,9 +1,10 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import type { Shell } from '../../shell.ts';
   import type { QuickAddInput } from '../../today/service.ts';
   import { showToast } from '../store.ts';
-  import { CATEGORIES, reachPiles, shortName, type AgendaCategory } from '../../today/agenda.ts';
+  import { CATEGORIES, MAX_EXTRA_PEOPLE, reachPiles, shortName, withExtras, type AgendaCategory } from '../../today/agenda.ts';
+  import { catLabel, labelNames } from '../../today/labels.ts';
   import { clock, parseQuickAdd, type Person } from '../../today/grammar.ts';
   import { appLink } from '../../links/links.ts';
 
@@ -22,12 +23,38 @@
   let date = $state(day);
   let time = $state('');
   let duration = $state(60);
-  let category = $state<AgendaCategory>('you');
+  // CA-9: more than one "whose" chip can be on (Nick + Kaylin); the first is the primary category.
+  let cats = $state<AgendaCategory[]>(['you']);
+  const category = $derived<AgendaCategory>(cats[0] ?? 'you');
   let fyi = $state(false);
   let busy = $state(false);
   let error = $state('');
   let input: HTMLInputElement;
   let people = $state<Person[]>([]);
+  // CA-10: people added from Contacts (core_people), searched on the phone.
+  let extra = $state<Person[]>([]);
+  let adding = $state(false);
+  let query = $state('');
+  let queryInput = $state<HTMLInputElement | null>(null);
+  const matches = $derived(
+    query.trim().length === 0
+      ? []
+      : people.filter((p) => !extra.some((x) => x.id === p.id) && p.displayName.toLowerCase().includes(query.trim().toLowerCase())).slice(0, 6),
+  );
+  const toggleCat = (c: AgendaCategory) => {
+    touched.category = true;
+    cats = cats.includes(c) ? (cats.length > 1 ? cats.filter((x) => x !== c) : cats) : [...cats, c];
+  };
+  async function openAdd() {
+    adding = true;
+    await tick();
+    queryInput?.focus();
+  }
+  function addPerson(p: Person) {
+    if (extra.length < MAX_EXTRA_PEOPLE) extra = [...extra, p];
+    query = '';
+    queryInput?.focus();
+  }
   // Fields the owner set by hand: the grammar no longer fills them (R2 S2, I-14).
   const touched = $state({ kind: false, date: false, time: false, duration: false, category: false });
   const parsed = $derived(parseQuickAdd(title, new Date(), people));
@@ -50,7 +77,7 @@
     if (!touched.date && p.day) date = p.day;
     if (!touched.time && p.timeMin !== null) time = clock(p.timeMin);
     if (!touched.duration && p.durationMin !== null) duration = p.durationMin;
-    if (!touched.category && p.category) category = p.category;
+    if (!touched.category && p.category) cats = [p.category];
     if (p.fyi) fyi = true;
   });
 
@@ -93,7 +120,8 @@
         timeMin: m ? Number(m[1]) * 60 + Number(m[2]) : null,
         durationMin: duration,
         category,
-        commitment: fyi || category === 'fyi' ? 'fyi' : 'hard',
+        commitment: fyi || cats.includes('fyi') ? 'fyi' : 'hard',
+        ...(cats.length > 1 || extra.length ? { notes: withExtras('', cats.slice(1), extra.map((x) => x.id)) } : {}),
         ...(p.person ? { person: p.person.id, deepLink: `superapp://contacts/person/${p.person.id}` } : {}),
         ...(p.buffer ? { buffer: p.buffer } : {}),
       });
@@ -161,17 +189,37 @@
 
     <fieldset>
       <legend>For</legend>
-      <div class="cats">
+      <div class="cats" role="group" aria-label="Whose item (choose one or more)">
         {#each CATEGORIES as c (c.value)}
-          <label class="cat cat-{c.value}" class:on={category === c.value}>
-            <input type="radio" name="qa-cat" value={c.value} bind:group={category} onchange={() => (touched.category = true)} />
-            <span class="sw" aria-hidden="true"></span>{c.label}
-          </label>
+          <button type="button" class="cat cat-{c.value}" class:on={cats.includes(c.value)} aria-pressed={cats.includes(c.value)} data-testid={`qa-cat-${c.value}`} onclick={() => toggleCat(c.value)}>
+            <span class="sw" aria-hidden="true"></span>{catLabel(c.value, $labelNames)}
+          </button>
         {/each}
       </div>
     </fieldset>
+
+    <fieldset>
+      <legend>People</legend>
+      <div class="cats" data-testid="qa-people">
+        {#each extra as x (x.id)}
+          <button type="button" class="cat on" aria-label={`Remove ${x.displayName}`} onclick={() => (extra = extra.filter((y) => y.id !== x.id))}>{x.displayName} <span aria-hidden="true">×</span></button>
+        {/each}
+        {#if !adding}
+          <button type="button" class="cat" data-testid="qa-add-person" onclick={openAdd}>+ Add person</button>
+        {/if}
+      </div>
+      {#if adding}
+        <label for="qa-person">Search Contacts</label>
+        <input id="qa-person" type="search" autocomplete="off" bind:value={query} bind:this={queryInput} data-testid="qa-person-search" />
+        {#if matches.length}
+          <ul class="results" aria-label="Contacts matching your search">
+            {#each matches as m (m.id)}<li><button type="button" class="cat" onclick={() => addPerson(m)}>{m.displayName}</button></li>{/each}
+          </ul>
+        {:else if query.trim()}<p class="hint" role="status">No one in Contacts matches.</p>{/if}
+      {/if}
+    </fieldset>
     <label class="check">
-      <input type="checkbox" bind:checked={fyi} disabled={category === 'fyi'} />
+      <input type="checkbox" bind:checked={fyi} disabled={cats.includes('fyi')} />
       FYI only (not a commitment)
     </label>
 
@@ -287,15 +335,21 @@
     background: var(--color-accent-fill);
     color: var(--color-accent-text);
   }
-  .opt input,
-  .cat input {
+  .opt input {
     position: absolute;
     opacity: 0;
     width: 1px;
     min-height: 0;
   }
-  .opt:has(input:focus-visible),
-  .cat:has(input:focus-visible) {
+  .results {
+    list-style: none;
+    margin: var(--space-1) 0 0;
+    padding: 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-1);
+  }
+  .opt:has(input:focus-visible) {
     outline: var(--focus-ring);
     outline-offset: 2px;
   }
@@ -312,7 +366,7 @@
     gap: var(--space-2);
     min-height: 40px;
     padding: 0 var(--space-3);
-    border: 1px solid var(--color-border);
+    border: 1px solid var(--color-border-control, var(--color-border));
     border-radius: var(--radius-pill);
     font-weight: var(--weight-medium);
     color: var(--color-text);

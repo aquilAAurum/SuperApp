@@ -799,10 +799,79 @@ PRD section for the sprint's epics final; D03 screens for those epics accepted; 
 
 See §11.5.
 
+## 14. Contacts v2 Redesign (Sprint P2-5 — Approved 2026-12-07/08)
+
+Approved by Nick (2026-12-07/08, [`Phase_2_Plan.md`](../sprints/phase-2/Phase_2_Plan.md)) as a **zero-APK** subapp + Mini PC server upgrade (`subapps/contacts` `0.8.0` + PocketBase migration `1766600000_contacts_org_news.js` + `contacts-org.pb.js`). Goal: shed heavy CRM clutter in favour of fast Obsidian-like editing, replace raw cadence days with industry-standard relationship health + first-class `Acolyte` circles, restore graph discovery utility, clean up duplicate lists/organizations with lossless Merge, and put fresh company news right on the Org and Contact cards before every reach-out.
+
+### 14.1 Relationship Health (Model C — Hybrid) & First-Class `Acolyte` Circle
+- **Six relationship circles** (`contacts_entities.relationship`, free text):
+  - `inner` (**Inner Circle** — default cadence `14–30 d`, high trust)
+  - `acolyte` (**Acolyte** — close former colleagues you can always rely on; default cadence **`180 d`** / 6 months, **Inner-level trust**, **slow-decay floor** so a 6–9 month gap flags gently as `Warming` / `Check-in due` rather than falsely screaming `At Risk` or `Cold`)
+  - `active` (**Active** — current collaborators, default `30–60 d`)
+  - `warm` (**Warm** — peers & periodic network, default `90–180 d`)
+  - `network` (**Network** — broader acquaintances, default `365 d` or unscheduled)
+  - `dormant` (**Dormant / Off** — excluded from health decay pressure)
+- **Model C (Hybrid) Health Indicator:** Computed per person from `daysSinceLastTouch ÷ expectedCadence` (where `expectedCadence` = explicit `cadence_days`, else circle default) combined with circle decay curve:
+  - **Strong / Thriving** (ratio `≤ 0.80`)
+  - **Cooling / Check in soon** (ratio `0.81–1.15`; for `acolyte`, extended gentle band `0.81–1.50` reflecting high durable trust)
+  - **At Risk / Overdue** (ratio `> 1.15`, or `> 1.50` for `acolyte`, never auto-demoting `acolyte` trust)
+  - **Unscheduled / New** (no touch history or `no_reach_out = true`)
+- Every People list row and Contact card displays **distinct non-color-only indicators** (icon + label + color): **Health flag**, **Circle badge** (highlighting `Acolyte` and `Inner`), **Seniority / Executive indicator** (`C-Suite`, `VP`, `Director` highlighted distinctly via `seniorityOf`), and **Time since last contact** (e.g. `12d ago`, `4mo ago`, `Never`).
+
+### 14.2 Shared Background Exclusion (`LinkedIn` & `Baypath`)
+- `sharedBackground()` (`subapps/contacts/src/model.ts`) excludes hub/catch-all nodes whose normalized title matches **LinkedIn** (e.g. `LinkedIn`, `LinkedIn Network`, `LinkedIn Content`) or **Baypath** (e.g. `Baypath`, `Baypath Content`, `Baypath Humane Society`) from generating shared-background connections — while keeping their explicit edges and Context memberships intact for "how I know them" and filtering.
+
+### 14.3 Lossless Contact & Organization Merge + List/Org Cleanup
+- **Merge Contacts / Organizations:** Pick duplicate A (keep/survivor) and duplicate B (absorb) from the card or a Duplicates / Cleanup drawer.
+  - Shows a side-by-side preview of combined fields before confirming.
+  - Re-points all `contacts_edges`, `contacts_interactions`, `contacts_contact_points` (deduping identical `channel + value_norm`), `contacts_key_dates`, `contacts_memberships`, `contacts_mentions`, `contacts_enrichment`, and `current_org` / `alma_mater` references onto survivor A; merges `aliases`, `tags`, `attributes`, and appends B's Markdown `body` under a dated divider if non-empty; preserves survivor's newer `last_touch` and richer profile fields; soft-deletes B (`deleted = true`, recoverable for 14 days per ADR-005).
+- **Cleanup Tools:** Quick filters for `Duplicates` (reusing `similarPeople` + org name-key matches), `Missing details` (stubs/ghosts/no email or org), and `Orphaned orgs` so Nick can clean up imported lists in minutes.
+
+### 14.4 Obsidian-Style Lightweight Editing
+- Replace multi-modal CRM forms with an **inline, document-first card** inspired by Obsidian `.md` notes:
+  - Compact editable top strip (Name, Role @ `[[Organization]]`, Circle, Seniority, Cadence) + single lightweight **Markdown note body** supporting `[[Wikilink]]` autocomplete (linking existing or new people/orgs/projects/events on save and keeping `contacts_edges` in sync).
+  - Auto-save or 1-tap Save with instant Undo; CRM-heavy sections (identities, raw frontmatter, import history) tuck cleanly behind collapsible disclosures.
+
+### 14.5 Discovery Graph v2
+- Restores Obsidian-style network discovery utility in `subapps/contacts/src/viewer/graph-viewer.js`:
+  - **Focus on Network Nodes ("How I know people"):** Visually distinguish hub/context nodes (orgs, roles, projects, events, schools) from people, with a toggle to hide noisy catch-all hubs (LinkedIn/Baypath) by default.
+  - **Trusted-Bridge Spotlight:** Highlight **`Acolyte`** and **`Inner`** contacts distinctly in the graph so Nick can spot warm-intro bridges at a glance.
+  - **Build Out From Any Node:** Tapping any node opens a compact bottom drawer with **1-hop / 2-hop focus**, **"+ Link person / org / project here"** (wiring `planLinkedAdd` directly from the graph), and **"Open card"**.
+
+### 14.6 Mini PC Organization Enrichment & Company News ("News Since Last Touch")
+- **Public-Source Org Enrichment (zero API keys):** Mini PC PocketBase hook (`server/pb_hooks/contacts-org.pb.js`) enriches an organization on demand (or scheduled refresh) using **public sources only**:
+  1. Official company website metadata (`<meta name="description">`, OpenGraph, `schema.org/Organization` JSON-LD, `<link rel="alternate" type="application/rss+xml|atom+xml">`) when `website`/`domain` is set.
+  2. Wikipedia / Wikidata public REST summary (for public/notable orgs).
+  - Proposed updates land in existing `contacts_enrichment` (`status: 'proposed'`) for 1-tap owner Accept/Reject — never silently overwriting owner-curated org fields.
+- **Company RSS & Google News Feed (`feed-core.js`):**
+  - Reuses the SSRF-hardened `server/pb_hooks/lib/feed-core.js` fetcher & sanitizer to pull headlines from each opted-in org's discovered/configured `rss_url` and/or a public Google News RSS query built strictly from the **company name / domain** (NEVER person names, emails, or private notes).
+  - Stores normalized headlines in server-derived read-only `contacts_org_news` (capped at 50 items per org, 90-day retention).
+- **Dual Card Surfacing (Nick, 2026-12-08):**
+  1. **Organization Card:** Shows the org's enriched profile + recent company news feed (all headlines open safely via `launcher.open` with host display and `"via Google News"` label where applicable).
+  2. **Contact Card ("News since last touch"):** Automatically pulls and displays **all news headlines for the contact's current organization published after the contact's `last_touch` date** (falling back to latest 5 headlines if `last_touch` is unset, with an empty state when caught up) — giving Nick instant, relevant conversation starters right before reaching out.
+
+## 15. Contacts v2.1 Polish — Rolodex, Prior Orgs, Interests, Enrichment Gamification & LinkedIn Share-In (Sprint P2-5c — Approved 2026-12-08, Zero APK)
+
+Approved by Nick (2026-12-08) to ship inside **Phase 2** as a **zero-APK** upgrade (`subapps/contacts` `0.9.0` + additive PocketBase migration `1766650000_contacts_v2_1.js`; reuses Supra's existing `ACTION_SEND text/*` share intent in `AndroidManifest.xml`).
+
+| ID | Feature | Concrete Specification |
+| :--- | :--- | :--- |
+| **C21-1** | **Mentioned-by-Org Promotion** | Whenever an organization's note mentions a person (`contacts_edges` `relation = 'mentions'` or `contacts_mentions` resolving to that person), surface that organization under the person's **Organizations** section AND include the person on the org's roster. When the person has no `current_org` set (or when adding `[[Person]]` on an org note), automatically associate them with that organization (never silently overwriting an existing different `current_org`; Undo toast). |
+| **C21-2** | **Prior Organization Field & Shared Background** | Add `prior_orgs` (JSON array of org entity ids) on `contacts_people` (`1766650000_contacts_v2_1.js`, keeping `worked_at` edges in step) with an editable multi-org picker on the Person card directly under `Current organization`. Include `prior_orgs` in `sharedBackground()` (`subapps/contacts/src/model.ts`, still excluding `LinkedIn`/`Baypath` hubs) so former colleagues or current↔former org overlaps surface as Shared Background (*"Shared background: Acme Corp (former)"*). |
+| **C21-3** | **Projects & Events vs Other** | Reorganize the browse segments so **Projects & Events** (`['project', 'event']`) is its own focused section (grouped cleanly by Projects and Events), while `role`, `group`, and `note` move into **`Other`** (`People`, `Orgs`, `Projects & Events`, `Interests`, `Other`). |
+| **C21-4** | **Interests Section, Roster & Potential Connections** | Add `interests` (JSON array of normalized tags) on `contacts_people` with chip editing + autocomplete on every Person card. **Hard rule:** `sharedBackground()` MUST NEVER generate shared-background matches from `interests`. Add a dedicated **`Interests`** section showing each interest's **Roster** of people plus **"Interesting / Potential Connections"** (`interestConnections()`): deterministic pairs of people sharing an interest who have no direct link yet or span different organizations/circles, with 1-tap `Open card` / `Log intro`. |
+| **C21-5** | **Natural Rolodex A–Z Scroller** | Replace the snapping horizontal `.c-letters` strip at the top of People with a **sticky right-edge vertical Rolodex index rail** (`touch-action: none` on the rail): supports both tap and smooth finger-slide scrubbing A→Z with a floating active-letter preview pill, highlights the current visible letter as you scroll normally (`IntersectionObserver`), preserves scroll position across background sync re-renders, and **never snaps back** when you release or scroll away (`0s` instant jump under `prefers-reduced-motion: reduce`; full keyboard button fallback). |
+| **C21-6** | **Enrichment Micro-Achievements ("Context Explorer" Setting)** | Add an opt-in **"Enrichment milestones"** toggle in Contacts Settings (on by default, off cleanly hides it). Computes calm, non-gimmicky micro-achievements directly from live graph depth (*Context Builder*, *Connector*, *Career Mapper*, *Interest Scout*, *Bridge Finder*, *Rabbit-Hole Session Streak*) and shows a subtle 1-tap **"Follow the trail"** prompt after adding a link/prior org/interest (e.g. *"Next on the trail: add 1 interest or link a colleague at Northwind"*). |
+| **C21-7** | **LinkedIn Deep-Linking & Share-to-Supra Import (`T-95b`)** | (a) Outgoing: clear 48 px **`LinkedIn`** button on Contact & Org cards opening canonical `https://www.linkedin.com/in/<slug>` (or `/company/<slug>`) via `launcher.open` (Android App Links open LinkedIn app directly when installed, with browser fallback + return-to-log prompt). (b) Incoming (Zero APK): declare `share.receive` (`text/plain`) in `subapps/contacts/app.json`; `parseLinkedInShare()` validates `https://([a-z]+\.)?linkedin\.com/(in|company)/...` strictly (stripping tracking query params, rejecting hostile hosts/schemes), matches existing Contacts by LinkedIn URL or name, and opens either **"Add LinkedIn to <Existing Contact>"** or a pre-filled **"New Contact from LinkedIn"** creation card. |
+
+---
+
 ## Appendix: Change Log
 
 | Version | Date | Change |
 | :-- | :-- | :-- |
+| 1.0 | 2026-12-08 | **Sprint P2-5c Contacts v2.1 Polish (§15, Approved Nick 2026-12-08, Zero APK, `contacts` `0.9.0`):** Mentioned-by-org promotion, `prior_orgs` field & shared background, focused `Projects & Events` vs `Other`, `Interests` roster & potential connections (excluded from `sharedBackground()`), natural Rolodex vertical A–Z scrubber (no snap-back), opt-in Enrichment micro-achievements / rabbit-hole prompts, and LinkedIn deep-linking + Share-to-Supra profile import (`T-95b`). |
+| 0.9 | 2026-12-08 | **Sprint P2-5 Contacts v2 Redesign (§14, Approved Nick 2026-12-07/08, zero APK):** Added Model C Hybrid Relationship Health + first-class `Acolyte` circle (6-mo cadence, Inner trust, slow decay), executive seniority & recency badges, LinkedIn & Baypath exclusion from `sharedBackground()`, lossless Contact/Org Merge & list cleanup, Obsidian-style inline Markdown/`[[wikilink]]` editing, Discovery Graph v2, and Mini PC Org enrichment + company RSS/Google News surfaced on both the Org card and the Contact card ("News since last touch"). |
 | 0.8 | 2026-12-02 | **Nick's decisions:** the app never chooses an email account or Voice vs phone; it shows a selector and a notice of which to choose (ADR-007 §2.1, Contacts 0.4.2). **Obsidian is retired**: Contacts is the source of truth, recorded in the app (Settings → Obsidian vault). **R1 completed** in Contacts 0.5.0: contexts (`contacts_contexts`, seeded from §2.3 in the app, linked to organizations), memberships with a primary (`contacts_memberships`), suggestions from linked organizations reviewed and accepted in Settings (E1.2), network lens on Today and People, a context notice on each card instead of a resolver, phone-contacts search with match and merge (E1.3), CSV/Markdown export through Supra files and the share sheet (E1.4). The resolver and cross-context guard of §4.6 are superseded by the notice. |
 | 0.7 | 2026-11-28 | First `subapps/contacts` build (Supra---Contacts P2), read-mostly over the existing `contacts_*` schema (no migration): Today (overdue/due within 7 days, dates in the next 30), People search (NFR-2 < 100 ms on 5 000 people, unit-tested), cards with reach, details, relationships and backlinks, shared background, timeline and notes; edit (title, location, channel, cadence, next touch, how met) and log a touch (`contacts_interactions` + `last_touch`); graph tab reusing the Supra---Contacts viewer. Manifest scopes `data.own`, `core.people.read` (ADR-006 §3). Not yet: contexts/memberships/identities (R1 migration), channel launch (API 1.1, R2), import/export screens. Shell renamed **~Supra~**. |
 | 0.6 | 2026-11-27 | Sprint R0: §2.3 context seed list and vault → context rules (195/200 people covered on a 34-note sample); Q3 closed; Q11–Q13 added; ADR numbers ADR-006/007/008; R0 artifacts in `docs/sprints/contacts-r0/`. | Nick answered Q8 (General context: personal Gmail + Google Voice), Q9 (scouting/community = Personal), Q11 (dismissing quick-log logs nothing; E3.1 updated).

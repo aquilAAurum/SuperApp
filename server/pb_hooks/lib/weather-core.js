@@ -489,6 +489,66 @@ function parseAlerts(geo) {
   return out;
 }
 
+var CORE_ALERT_MAX = 20;
+
+/** A capped plain string: no control characters and no angle brackets, so it can never carry markup (T-112). */
+function plainStr(v, max) {
+  var s = String(v === null || v === undefined ? "" : v);
+  var out = "";
+  for (var i = 0; i < s.length; i++) {
+    var c = s.charCodeAt(i);
+    out += c < 32 || (c >= 127 && c <= 159) || c === 60 || c === 62 ? " " : s.charAt(i);
+  }
+  return out.trim().slice(0, max);
+}
+
+/**
+ * The minimal alert projection synced to the phone in core_forecast.alerts (T-112): identity, kind and
+ * timing only. Raw NWS headline / description / instruction are never copied. `active` defaults to true.
+ */
+function projectCoreAlerts(alerts) {
+  var out = [];
+  var list = Array.isArray(alerts) ? alerts : [];
+  for (var i = 0; i < list.length && out.length < CORE_ALERT_MAX; i++) {
+    var a = list[i] || {};
+    var capId = plainStr(a.cap_id, 200);
+    if (!capId || capId.indexOf("aurora:") === 0) continue;
+    out.push({
+      cap_id: capId,
+      event: plainStr(a.event, 120),
+      kind: plainStr(a.kind, 20),
+      severity: plainStr(a.severity, 20),
+      onset: plainStr(a.onset, 40),
+      ends: plainStr(a.ends, 40),
+      active: a.active !== false,
+    });
+  }
+  return out;
+}
+
+/** Active alerts plus those that ended within the last 24 h (so post-storm checks can fire), sanitized. */
+function coreAlertsFor(app, owner, activeAlerts, nowMs) {
+  var out = (activeAlerts || []).map(function (a) {
+    return { cap_id: a.cap_id, event: a.event, kind: a.kind, severity: a.severity, onset: a.onset, ends: a.ends, active: true };
+  });
+  var have = {};
+  for (var i = 0; i < out.length; i++) have[out[i].cap_id] = true;
+  try {
+    var ended = app.findRecordsByFilter("weather_alerts", "owner = {:o} && deleted = false && active = false", "-updated", 50, 0, { o: owner });
+    for (var j = 0; j < ended.length; j++) {
+      var r = ended[j];
+      var capId = r.getString("cap_id");
+      var end = Date.parse(r.getString("ends"));
+      if (have[capId] || !isFinite(end) || end > nowMs || nowMs - end > DAY) continue;
+      have[capId] = true;
+      out.push({ cap_id: capId, event: r.getString("event"), kind: r.getString("kind"), severity: r.getString("severity"), onset: r.getString("onset"), ends: r.getString("ends"), active: false });
+    }
+  } catch (_) {
+    // best effort: active alerts alone are still projected
+  }
+  return projectCoreAlerts(out);
+}
+
 /** True when the alert is in force at `ms` (onset ≤ ms < ends; open-ended when either is missing). */
 function alertCovers(a, ms) {
   var on = Date.parse(a.onset);
@@ -818,6 +878,260 @@ function buildBrief(date, hourly, daily, alerts, prevBaseline, placeName, fallba
   };
 }
 
+// ---- aurora (SA-2026-017 CA-19, THREAT_MODEL T-108) -----------------------------------------------------
+
+// NOAA SWPC planetary K-index forecast: public, no key, fixed host, no request data about the owner.
+var KP_URL = "https://services.swpc.noaa.gov/products/noaa-planetary-k-index-forecast.json";
+var KP_MAX_BYTES = 256 * 1024;
+var KP_MIN = 5; // Milford / New England visibility threshold (G1 storm)
+var KP_CACHE_MS = 30 * MIN;
+var KP_SLOT_MS = 3 * HOUR;
+
+/**
+ * SWPC forecast JSON → [{ start, kp }] for predicted slots with an integer Kp ≥ KP_MIN. Accepts the
+ * array-of-arrays form (first row is the header) and the array-of-objects form. Anything else is dropped;
+ * no text from the feed is ever kept, only the validated number and the slot time (T-108).
+ */
+function parseKpForecast(json) {
+  var out = [];
+  if (!Array.isArray(json)) return out;
+  var cols = null;
+  for (var i = 0; i < json.length; i++) {
+    var r = json[i];
+    var time;
+    var kp;
+    var kind;
+    if (Array.isArray(r)) {
+      if (!cols) {
+        cols = { time: r.indexOf("time_tag"), kp: r.indexOf("kp"), obs: r.indexOf("observed") };
+        if (cols.time < 0 || cols.kp < 0) return [];
+        continue;
+      }
+      time = r[cols.time];
+      kp = r[cols.kp];
+      kind = cols.obs >= 0 ? r[cols.obs] : "predicted";
+    } else if (r && typeof r === "object") {
+      time = r.time_tag;
+      kp = r.kp;
+      kind = r.observed || "predicted";
+    } else continue;
+    if (kind !== "predicted") continue;
+    var start = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2})?$/.test(String(time || "")) ? Date.parse(String(time).replace(" ", "T") + (String(time).length === 16 ? ":00" : "") + "Z") : NaN;
+    var k = Math.floor(Number(kp) + 1e-6); // 4.67 is "5-", not yet Kp 5
+    if (!isFinite(start) || !isFinite(k) || k < KP_MIN || k > 9) continue;
+    out.push({ start: start, kp: k });
+  }
+  out.sort(function (a, b) {
+    return a.start - b.start;
+  });
+  return out;
+}
+
+/**
+ * Storm slots → evening windows [{ start, end, kp }] that are still ahead of `nowMs` and fall in local
+ * darkness (6 pm – 5 am at `offsetMin`): you cannot see the aurora by day. Contiguous slots join; kp is the max.
+ */
+function auroraWindows(slots, nowMs, offsetMin) {
+  var out = [];
+  var cur = null;
+  for (var i = 0; i < slots.length; i++) {
+    var s = slots[i];
+    var end = s.start + KP_SLOT_MS;
+    if (end <= nowMs) continue;
+    var h = local(s.start, offsetMin).hour;
+    if (h >= 5 && h < 18) {
+      cur = null;
+      continue;
+    }
+    if (cur && s.start <= cur.end) {
+      cur.end = end;
+      cur.kp = Math.max(cur.kp, s.kp);
+    } else {
+      cur = { start: s.start, end: end, kp: s.kp };
+      out.push(cur);
+    }
+  }
+  return out;
+}
+
+/** GET the SWPC forecast: fixed host, 10 s timeout, ≤ 256 KB, generic UA, cached 30 min. Throws on any failure. */
+function fetchKp(app, nowMs) {
+  var cache = app.store().get("weather.kp") || null;
+  if (cache && nowMs - cache.at < KP_CACHE_MS) return cache.slots;
+  var res = $http.send({ url: KP_URL, method: "GET", timeout: 10, headers: { "User-Agent": UA, Accept: "application/json" } });
+  if (res.statusCode < 200 || res.statusCode >= 300) throw new Error("SWPC HTTP " + res.statusCode);
+  var raw = String(res.raw || "");
+  if (raw.length > KP_MAX_BYTES) throw new Error("SWPC response too large");
+  var slots = parseKpForecast(JSON.parse(raw));
+  app.store().set("weather.kp", { at: nowMs, slots: slots });
+  return slots;
+}
+
+/**
+ * Stores each upcoming storm window as a `statement` alert `Aurora Kp N`
+ * (cap_id `aurora:<start ISO>`); earlier aurora records no longer predicted are deactivated. The shell
+ * renders only the integer Kp and the time (never any feed text).
+ */
+function refreshAurora(app, hash, owner, nowMs, off) {
+  var lib = require(__hooks + "/lib/agenda-core.js");
+  var wins = auroraWindows(fetchKp(app, nowMs), nowMs, off);
+  var seen = {};
+  for (var i = 0; i < wins.length; i++) {
+    var w = wins[i];
+    var iso = new Date(w.start).toISOString();
+    var id = lib.projectedId(hash, owner, "weather:aurora:" + iso);
+    seen[id] = true;
+    save(app, "weather_alerts", id, owner, {
+      cap_id: "aurora:" + iso,
+      event: "Aurora Kp " + w.kp,
+      kind: "statement",
+      headline: "Possible Northern Lights",
+      onset: iso,
+      ends: new Date(w.end).toISOString(),
+      active: true,
+    });
+  }
+  var old = app.findRecordsByFilter("weather_alerts", "owner = {:o} && active = true && cap_id ~ 'aurora:'", "", 100, 0, { o: owner });
+  for (var k = 0; k < old.length; k++) {
+    if (!seen[old[k].id]) {
+      old[k].set("active", false);
+      app.save(old[k]);
+    }
+  }
+  return wins.length;
+}
+
+// ---- air quality, pollen and pressure (SA-2026-019 EW-3/EW-4, THREAT_MODEL T-113) ----------------------------
+
+// Open-Meteo air quality: public, no key, fixed host. Only 0.01°-rounded coordinates leave the mini PC.
+var AQ_HOST = "https://air-quality-api.open-meteo.com/v1/air-quality";
+var AQ_MAX_BYTES = 256 * 1024;
+var AQ_CACHE_MS = 3 * HOUR;
+var AQ_HOURLY = "us_aqi,pm2_5,alder_pollen,birch_pollen,grass_pollen,mugwort_pollen,olive_pollen,ragweed_pollen";
+
+/** Request URL for a place: fixed host, coordinates rounded to 0.01°, hourly variables for today only. */
+function airQualityUrl(lat, lon) {
+  return AQ_HOST + "?latitude=" + roundCoord(lat) + "&longitude=" + roundCoord(lon) + "&hourly=" + AQ_HOURLY + "&timezone=auto&forecast_days=1";
+}
+
+function maxOf(arr, lo, hi) {
+  var best = null;
+  if (!Array.isArray(arr)) return best;
+  for (var i = 0; i < arr.length; i++) {
+    var v = arr[i];
+    if (typeof v !== "number" || !isFinite(v)) continue;
+    v = Math.min(hi, Math.max(lo, v));
+    if (best === null || v > best) best = v;
+  }
+  return best;
+}
+
+function maxAcross(hourly, keys, hi) {
+  var best = null;
+  for (var i = 0; i < keys.length; i++) {
+    var m = maxOf(hourly[keys[i]], 0, hi);
+    if (m !== null && (best === null || m > best)) best = m;
+  }
+  return best === null ? 0 : round(best, 1);
+}
+
+/**
+ * Open-Meteo response text → { us_aqi, pm2_5, pollen_tree, pollen_grass, pollen_weed, mold } (daily maxima,
+ * clamped to the collection ranges). Throws on an oversized payload or malformed JSON. Only finite numbers
+ * are read; no text from the feed is ever kept (T-113). Open-Meteo has no mold index, so mold is 0.
+ */
+function parseAirQuality(raw, maxBytes) {
+  var s = String(raw === null || raw === undefined ? "" : raw);
+  if (s.length > (maxBytes === undefined ? AQ_MAX_BYTES : maxBytes)) throw new Error("air quality response too large");
+  var json = JSON.parse(s);
+  var h = json && typeof json === "object" && json.hourly && typeof json.hourly === "object" ? json.hourly : null;
+  if (!h) throw new Error("air quality response has no hourly data");
+  var aqi = maxOf(h.us_aqi, 0, 500);
+  var pm = maxOf(h.pm2_5, 0, 1000);
+  return {
+    us_aqi: aqi === null ? null : round(aqi, 0),
+    pm2_5: pm === null ? null : round(pm, 1),
+    pollen_tree: maxAcross(h, ["alder_pollen", "birch_pollen", "olive_pollen"], 10000),
+    pollen_grass: maxAcross(h, ["grass_pollen"], 10000),
+    pollen_weed: maxAcross(h, ["mugwort_pollen", "ragweed_pollen"], 10000),
+    mold: 0,
+  };
+}
+
+/** 24 h barometric pressure change in hPa, one decimal; null when either reading is missing. */
+function computePressureDelta(currentHpa, prevHpa) {
+  if (currentHpa === null || currentHpa === undefined || currentHpa === "" || prevHpa === null || prevHpa === undefined || prevHpa === "") return null;
+  var a = Number(currentHpa);
+  var b = Number(prevHpa);
+  if (!isFinite(a) || !isFinite(b)) return null;
+  return round(a - b, 1);
+}
+
+function fetchAirQuality(app, place, nowMs) {
+  var url = airQualityUrl(place.lat, place.lon);
+  var key = "weather.aq." + url;
+  var cache = app.store().get(key) || null;
+  if (cache && nowMs - cache.at < AQ_CACHE_MS) return cache.aq;
+  var res = $http.send({ url: url, method: "GET", timeout: 10, headers: { "User-Agent": UA, Accept: "application/json" } });
+  if (res.statusCode < 200 || res.statusCode >= 300) throw new Error("Open-Meteo HTTP " + res.statusCode);
+  var aq = parseAirQuality(String(res.raw || ""), AQ_MAX_BYTES);
+  app.store().set(key, { at: nowMs, aq: aq });
+  return aq;
+}
+
+function prevDate(date) {
+  var p = date.split("-");
+  return new Date(Date.UTC(Number(p[0]), Number(p[1]) - 1, Number(p[2]) - 1)).toISOString().slice(0, 10);
+}
+
+/**
+ * Stores today's core_air_quality row for the owner (server-derived, numbers only). The 24 h pressure delta
+ * is today's station pressure minus the value stored on yesterday's row. Throws on any fetch/parse failure;
+ * the caller wraps it in guarded() so weather sync never depends on it.
+ */
+function refreshAirQuality(app, hash, owner, place, today, obs, nowMs) {
+  var lib = require(__hooks + "/lib/agenda-core.js");
+  var aq = fetchAirQuality(app, place, nowMs);
+  var pressure = obs && typeof obs.pressure === "number" && isFinite(obs.pressure) && obs.pressure >= 800 && obs.pressure <= 1150 ? obs.pressure : null;
+  var prev = null;
+  try {
+    var y = app.findRecordById("core_air_quality", lib.projectedId(hash, owner, "aq:" + prevDate(today)));
+    if (!y.getBool("deleted") && y.getString("pressure_hpa") !== "") prev = y.getFloat("pressure_hpa");
+  } catch (_) {
+    prev = null;
+  }
+  var delta = computePressureDelta(pressure, prev);
+  if (delta !== null && (delta < -200 || delta > 200)) delta = null;
+  var id = lib.projectedId(hash, owner, "aq:" + today);
+  var rec;
+  try {
+    rec = app.findRecordById("core_air_quality", id);
+    rec.set("version", rec.getInt("version") + 1);
+  } catch (_) {
+    rec = new Record(app.findCollectionByNameOrId("core_air_quality"));
+    rec.set("id", id);
+    rec.set("owner", owner);
+    rec.set("version", 1);
+  }
+  rec.set("date", today);
+  rec.set("us_aqi", aq.us_aqi);
+  rec.set("pm2_5", aq.pm2_5);
+  rec.set("pollen_tree", aq.pollen_tree);
+  rec.set("pollen_grass", aq.pollen_grass);
+  rec.set("pollen_weed", aq.pollen_weed);
+  rec.set("mold", aq.mold);
+  rec.set("pressure_hpa", pressure);
+  rec.set("pressure_delta_24h", delta);
+  rec.set("fetched_at", new Date(nowMs).toISOString());
+  rec.set("deleted", false);
+  app.save(rec);
+  return rec;
+}
+
+function isAurora(a) {
+  return String((a && a.cap_id) || "").indexOf("aurora:") === 0;
+}
+
 // ---- place resolution (§3.3) ------------------------------------------------------------------------
 
 /** The current place, or the Milford fallback when there is none or its fix is older than 24 h. */
@@ -867,7 +1181,7 @@ function one(app, collection, owner, filter, sort) {
   return r.length ? r[0] : null;
 }
 
-var JSON_FIELDS = ["grid", "now", "changes", "hourly", "daily", "baseline", "refs", "content", "slots"];
+var JSON_FIELDS = ["grid", "now", "changes", "hourly", "daily", "baseline", "refs", "content", "slots", "alerts"];
 
 /** A record as a plain object. JSON fields export as raw bytes in the JSVM, so they are re-read as text. */
 function plain(rec) {
@@ -986,14 +1300,28 @@ function refreshOwner(app, hash, owner, nowMs) {
   lib.upsertGlance(app, hash, owner, "weather:now:" + today, nowGlance(today, obs, hourly7[0], changes, active, nowMs, off, place.fallback));
   var days = buildSlots(hourly7, alerts, [today, tomorrow]);
   for (var d = 0; d < days.length; d++) {
-    save(app, "core_forecast", lib.projectedId(hash, owner, "forecast:" + days[d].date), owner, {
+    var forecastFields = {
       app_id: "weather",
       date: days[d].date,
       place_name: place.name,
       issued_at: String(gridProps.updateTime || ""),
       slots: days[d].slots,
-    });
+    };
+    // Today's row also carries the 7-day numeric outlook and the sanitized alerts (HD-9, T-112).
+    if (days[d].date === today) {
+      forecastFields.daily = daily;
+      forecastFields.alerts = coreAlertsFor(app, owner, alerts, nowMs);
+    }
+    save(app, "core_forecast", lib.projectedId(hash, owner, "forecast:" + days[d].date), owner, forecastFields);
   }
+  // CA-19: aurora is an enhancement, never a dependency: a SWPC failure changes nothing else.
+  guarded("aurora", function () {
+    refreshAurora(app, hash, owner, nowMs, off);
+  });
+  // EW-3/EW-4: air quality and pressure delta are an enhancement too; failure never blocks the weather sync.
+  guarded("air_quality", function () {
+    refreshAirQuality(app, hash, owner, place, today, obs, nowMs);
+  });
   return { hours: hourly7.length, alerts: active.length, fallback: place.fallback };
 }
 
@@ -1035,11 +1363,23 @@ function refreshAlerts(app, hash, owner, place, nowMs, off) {
   }
   var stale = app.findRecordsByFilter("weather_alerts", "owner = {:o} && active = true", "", 500, 0, { o: owner });
   for (var s = 0; s < stale.length; s++) {
-    if (!seen[stale[s].id]) {
+    if (!seen[stale[s].id] && !isAurora({ cap_id: stale[s].getString("cap_id") })) {
       stale[s].set("active", false);
       app.save(stale[s]);
     }
   }
+  // Keep today's core_forecast.alerts fresh between 15-min refreshes (best effort; the row may not exist yet).
+  guarded("core_alerts", function () {
+    var today = local(nowMs, off).date;
+    var row;
+    try {
+      row = app.findRecordById("core_forecast", lib.projectedId(hash, owner, "forecast:" + today));
+    } catch (_) {
+      return;
+    }
+    row.set("alerts", coreAlertsFor(app, owner, alerts, nowMs));
+    app.save(row);
+  });
   return alerts;
 }
 
@@ -1054,7 +1394,9 @@ function maybeBrief(app, hash, owner, nowMs) {
   var date = briefDue(nowMs, off, settings, last);
   if (!date) return null;
   if (inQuietHours(settings, nowMs, off)) return null; // a brief moved into quiet hours waits (ADR-015 #3)
-  var alerts = app.findRecordsByFilter("weather_alerts", "owner = {:o} && deleted = false && active = true", "", 50, 0, { o: owner }).map(plain);
+  var alerts = app.findRecordsByFilter("weather_alerts", "owner = {:o} && deleted = false && active = true", "", 50, 0, { o: owner }).map(plain).filter(function (a) {
+    return !isAurora(a);
+  });
   var prevBaseline = last && last.content && last.content.baseline ? last.content.baseline : snap.baseline ? snap.baseline.days : null;
   var b = buildBrief(date, snap.hourly, snap.daily, alerts, prevBaseline, snap.place_name, snap.fallback);
   var content = b.content;
@@ -1082,7 +1424,15 @@ function purge(app, nowMs) {
     }
     return rs.length;
   };
+  // core_air_quality rows older than 90 days: soft-delete with a version bump (server-derived, read-only to clients).
+  var aqOld = app.findRecordsByFilter("core_air_quality", "deleted = false && date < {:d}", "", 500, 0, { d: new Date(nowMs - 90 * DAY).toISOString().slice(0, 10) });
+  for (var q = 0; q < aqOld.length; q++) {
+    aqOld[q].set("deleted", true);
+    aqOld[q].set("version", aqOld[q].getInt("version") + 1);
+    app.save(aqOld[q]);
+  }
   return {
+    air_quality: aqOld.length,
     forecast: old("core_forecast", "date < {:d}", { d: today }),
     alerts: old("weather_alerts", "active = false && updated < {:t}", { t: new Date(nowMs - 30 * DAY).toISOString().replace("T", " ") }),
     briefs: old("weather_briefs", "date < {:d}", { d: new Date(nowMs - 90 * DAY).toISOString().slice(0, 10) }),
@@ -1120,6 +1470,7 @@ module.exports = {
   alertKind: alertKind,
   parseAlerts: parseAlerts,
   alertCovers: alertCovers,
+  projectCoreAlerts: projectCoreAlerts,
   alertPush: alertPush,
   outdoorVerdict: outdoorVerdict,
   driveVerdict: driveVerdict,
@@ -1132,6 +1483,18 @@ module.exports = {
   wetWindow: wetWindow,
   buildBrief: buildBrief,
   resolvePlace: resolvePlace,
+  KP_URL: KP_URL,
+  KP_MAX_BYTES: KP_MAX_BYTES,
+  parseKpForecast: parseKpForecast,
+  auroraWindows: auroraWindows,
+  fetchKp: fetchKp,
+  refreshAurora: refreshAurora,
+  isAurora: isAurora,
+  AQ_MAX_BYTES: AQ_MAX_BYTES,
+  airQualityUrl: airQualityUrl,
+  parseAirQuality: parseAirQuality,
+  computePressureDelta: computePressureDelta,
+  refreshAirQuality: refreshAirQuality,
   refreshOwner: refreshOwner,
   refreshAlerts: refreshAlerts,
   maybeBrief: maybeBrief,

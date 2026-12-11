@@ -27,6 +27,8 @@ import type { LaunchTarget } from '../launcher/external.ts';
 import { DevicePermissionError, type RawContact, type RawPosition } from '../device/sensors.ts';
 import { CHANNELS } from '../notify/policy.ts';
 import type { NativeNotification, NotifyPort } from '../notify/handlers.ts';
+import { sanitizeGlanceable, type GlanceableUpdate } from '../today/snapshot.ts';
+import { departureNid, type DeparturePayload, type DeparturePort } from '../notify/departure.ts';
 
 /**
  * In-repo Kotlin plugin (apps/shell/android/app/src/main/java/dev/superapp/shell/HealthConnectPlugin.kt,
@@ -72,6 +74,29 @@ interface NetworkPathNative {
   status(): Promise<{ up: boolean; vpn: boolean }>;
 }
 const NetworkPath = registerPlugin<NetworkPathNative>('NetworkPath');
+
+/**
+ * In-repo Kotlin plugin (DepartureAlarmPlugin.kt, ADR-020 #5-#8): departure alerts posted by an
+ * AlarmManager receiver so they can carry a public (lock-screen) version and a timeout.
+ */
+interface DepartureAlarmNative {
+  canScheduleExactAlarms(): Promise<{ granted: boolean }>;
+  openExactAlarmSettings(): Promise<void>;
+  scheduleDeparture(p: DeparturePayload): Promise<{ exact: boolean }>;
+  cancelDeparture(o: { key: string; nid: number }): Promise<void>;
+}
+const DepartureAlarm = registerPlugin<DepartureAlarmNative>('DepartureAlarm');
+
+/**
+ * In-repo Kotlin plugin (GlanceablePlugin.kt, ADR-021): the plaintext 4-field snapshot for the home-screen
+ * widget and the opt-in status chip. No network; nothing but the allowlisted fields crosses.
+ */
+interface GlanceableNative {
+  updateGlanceableSnapshot(o: { nextTitle: string; timeLabel: string; leaveBy: string | null; updatedAt: string; startMs: number }): Promise<void>;
+  clearGlanceableSnapshot(): Promise<void>;
+  setStatusChipEnabled(o: { enabled: boolean }): Promise<void>;
+}
+const Glanceable = registerPlugin<GlanceableNative>('Glanceable');
 
 export interface CalendarPort {
   /** False in the browser build: phone calendars exist only in the Android app. */
@@ -146,7 +171,8 @@ export class CapabilityBroker {
 
   /**
    * Status and navigation bar icons for the palette on screen (P2-1). The bars themselves are
-   * transparent (edge-to-edge); the page paints black behind them on the dark theme.
+   * transparent (edge-to-edge); the page paints --color-system-bars behind them (V-4: #1A1E17 Veridian,
+   * #000000 Obsidian, #F5F7FA Light), so only the icon style is native. `dark` is true for both dark themes.
    */
   async setSystemBarsDark(dark: boolean): Promise<void> {
     if (!this.isNative) return;
@@ -415,6 +441,78 @@ export class CapabilityBroker {
       if (this.isNative) await LocalNotifications.cancel({ notifications: [{ id: nid }] });
     },
   };
+
+  // --- departure alerts (ADR-020) ---
+
+  /**
+   * Whether Android lets Supra set exact alarms ("Alarms & reminders"). False in the browser build, and
+   * false when the check fails, so scheduling degrades to inexact instead of throwing (T-88).
+   */
+  async canScheduleExactAlarms(): Promise<boolean> {
+    if (!this.isNative) return false;
+    try {
+      return (await DepartureAlarm.canScheduleExactAlarms()).granted;
+    } catch {
+      return false;
+    }
+  }
+
+  /** The system "Alarms & reminders" page for Supra (API 31+); a no-op in the browser build. */
+  async openExactAlarmSettings(): Promise<void> {
+    if (this.isNative) await DepartureAlarm.openExactAlarmSettings();
+  }
+
+  /** Browser build: timers stand in for AlarmManager so the E2E and desktop preview can see an alert. */
+  private webDepartureTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  readonly departure: DeparturePort = {
+    canScheduleExactAlarms: () => this.canScheduleExactAlarms(),
+    scheduleDeparture: async (p) => {
+      if (!this.isNative) {
+        clearTimeout(this.webDepartureTimers.get(p.key));
+        const delay = Math.min(Math.max(0, p.fireMs - Date.now()), 2 ** 31 - 1);
+        this.webDepartureTimers.set(
+          p.key,
+          setTimeout(() => {
+            this.webDepartureTimers.delete(p.key);
+            if (Date.now() >= p.startMs) return;
+            this.webNotify({ nid: p.nid, appId: 'shell', id: `leave:${p.key}`, channel: p.channel, title: p.title, body: p.body, at: new Date(p.fireMs), deepLink: p.openLink, actions: [] });
+          }, delay),
+        );
+        return { exact: false };
+      }
+      return DepartureAlarm.scheduleDeparture(p);
+    },
+    cancelDeparture: async (key) => {
+      if (!this.isNative) {
+        clearTimeout(this.webDepartureTimers.get(key));
+        this.webDepartureTimers.delete(key);
+        return;
+      }
+      await DepartureAlarm.cancelDeparture({ key, nid: departureNid(key) });
+    },
+  };
+
+  // --- glanceable widget and status chip (ADR-021) ---
+
+  /** Writes the minimal snapshot, refreshes the widget and, if opted in, the chip. No-op in the browser build. */
+  async updateGlanceable(u: GlanceableUpdate): Promise<void> {
+    if (!this.isNative) return;
+    const s = sanitizeGlanceable(u.snapshot);
+    await Glanceable.updateGlanceableSnapshot({ nextTitle: s.nextTitle, timeLabel: s.timeLabel, leaveBy: s.leaveBy ?? null, updatedAt: s.updatedAt, startMs: u.startMs });
+  }
+
+  /** Wipes the snapshot, cancels the chip and resets the widget to its empty state (no block due, sign-out). */
+  async clearGlanceable(): Promise<void> {
+    if (!this.isNative) return;
+    await Glanceable.clearGlanceableSnapshot();
+  }
+
+  /** Opt-in status-bar chip (off by default, T-97). Turning it off removes it. */
+  async setStatusChipEnabled(enabled: boolean): Promise<void> {
+    if (!this.isNative) return;
+    await Glanceable.setStatusChipEnabled({ enabled });
+  }
 
   // --- phone calendars (ADR-013 #2, R3 S1) ---
   readonly calendar: CalendarPort = {

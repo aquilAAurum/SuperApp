@@ -4,36 +4,45 @@
    * five-second scan: (1) Now / Free time, (2) Exceptions (People to reach, open items), (3) Agenda,
    * (4) Apps dock with live metrics. Empty zones collapse to one line.
    */
-  import { onMount } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
+  import { SvelteSet } from 'svelte/reactivity';
   import type { Shell } from '../../shell.ts';
   import type { AppStatus } from '../../host/lifecycle.ts';
   import { isLauncherApp } from '../../host/deprecated.ts';
   import {
     appOfLink,
+    categoriesOf,
     categoryOf,
+    peopleOf,
+    upcomingMeetingMap,
     fmtClock,
     fmtDuration,
     glanceProgress,
     initialsOf,
     isFyi,
+    routeOfLink,
     isOpen,
+    mealSlots,
     minutesOf,
     nowNext,
     openSummary,
     parseWhen,
     planDay,
     reachPiles,
-    shortName,
     addDays,
     weekOf,
     ymd,
-    CATEGORIES,
     type AgendaItem,
     type Glance,
     type ReachEntry,
   } from '../../today/agenda.ts';
-  import { personIdOf } from '../../today/people.ts';
-  import { swipeResolve } from '../swipe.ts';
+  import { catLabel as labelOf, labelNames } from '../../today/labels.ts';
+  import { chipName, personIdOf } from '../../today/people.ts';
+  import { forecastFor } from '../../today/forecast.ts';
+  import { hasSevere, wxDay, WEATHER_LINK, type WxMarker } from '../../today/weather-events.ts';
+  import { describeTimes, fmtDuration as fmtMin, formatDriveVerdict, formatLeaveLine, leaveSpoken, totalMinutes } from '../../today/leave.ts';
+  import { canLeave, leaveStoreKey, startMsOf } from '../../today/leave-item.ts';
+  import { daySwipe, swipeResolve } from '../swipe.ts';
   import { suggestBlocks, type Suggestion } from '../../today/suggest.ts';
   import { showToast } from '../store.ts';
   import Glyph from '../Glyph.svelte';
@@ -70,6 +79,14 @@
   // svelte-ignore state_referenced_locally
   const dismissed = shell.today.dismissed;
   // svelte-ignore state_referenced_locally
+  const forecast = shell.today.forecast;
+  // svelte-ignore state_referenced_locally
+  const wxAlerts = shell.today.wxAlerts;
+  // svelte-ignore state_referenced_locally
+  const wxPrefs = shell.today.wxPrefs;
+  // svelte-ignore state_referenced_locally
+  const leaveTimes = shell.leaveTimes;
+  // svelte-ignore state_referenced_locally
   const syncState = shell.sync.status;
   // svelte-ignore state_referenced_locally
   const shellState = shell.state;
@@ -87,6 +104,8 @@
       stop = shell.today.start();
     });
     const off = shell.statuses((s) => (statuses = s));
+    // Leave on time: drive times are phone-local; read them with Today. Alert sync and pruning follow in the shell.
+    void shell.loadLeave();
     return () => {
       offLive();
       stop?.();
@@ -97,15 +116,53 @@
   // Andon rule (spec §6.1): the sync indicator shows only when something needs attention.
   const syncHealthy = $derived($syncState.label === 'Synced' || $syncState.label === 'Pending');
   const syncLabel = $derived($syncState.label === 'Pending' ? `Pending (${$syncState.queued})` : $syncState.label);
-  const plan = $derived(planDay($items, day, $now));
+  // CA-3: meal slots exist only while EatWell is installed and on, and only for today (its glances are today's).
+  const mealsOn = $derived(day === ymd($now) && shell.bundles.has('eatwell') && !$disabledApps.includes('eatwell'));
+  const driveFor = (i: AgendaItem) => (canLeave(i) ? ($leaveTimes[leaveStoreKey(i)] ?? null) : null);
+  const plan = $derived(planDay($items, day, $now, { driveFor, meals: mealsOn ? mealSlots($glances, day) : null }));
   const nn = $derived(nowNext(plan, $now));
   const week = $derived(weekOf($items, day, $now));
+  // CA-17..CA-20: weather markers and the Severe banner. Non-blocking: `plan` and `nn` never see them.
+  const wx = $derived(wxDay(day, $forecast, $wxAlerts, $wxPrefs, $now));
+  const severeDays = $derived($wxPrefs.severeWeather ? week.filter((w) => hasSevere(w.day, $wxAlerts, $now.getTime())).map((w) => w.day) : []);
+  type Row = (typeof plan.timeline)[number] | { type: 'wx'; marker: WxMarker };
+  const rowStart = (e: (typeof plan.timeline)[number]) => (e.type === 'now' ? e.min : e.startMin);
+  /** The timeline with weather markers inserted chronologically (ties: after events, before meals). */
+  const rows = $derived.by((): Row[] => {
+    const out: Row[] = [...plan.timeline];
+    for (const marker of wx.timed) {
+      const at = out.findIndex((e) => e.type !== 'wx' && (rowStart(e) > marker.startMin! || (rowStart(e) === marker.startMin && e.type === 'meal')));
+      out.splice(at < 0 ? out.length : at, 0, { type: 'wx', marker });
+    }
+    return out;
+  });
+  const wxPast = (m: WxMarker) => plan.isToday && m.startMin !== null && m.startMin < minutesOf($now);
   const today = $derived(ymd($now));
-  const piles = $derived(reachPiles($items, $now));
+  // CA-14c: contacts on non-declined events (matched on the phone, in memory only) → their next upcoming meeting.
+  let attendeeIds = $state<Record<string, string[]>>({});
+  $effect(() => {
+    const list = $items;
+    const t = Date.now();
+    void shell
+      .meetingPeople(list, t - 3 * 86_400_000, t + 30 * 86_400_000)
+      .then((r) => {
+        attendeeIds = r;
+        void shell.runMeetingLog(); // CA-12: finished meetings are logged once, idempotently
+      })
+      .catch(() => undefined);
+  });
+  const scheduled = $derived(upcomingMeetingMap($items, (i) => attendeeIds[i.id] ?? peopleOf(i), $now.getTime()));
+  const piles = $derived(reachPiles($items, $now, 7, scheduled));
   const dueCount = $derived(piles.aging.length + piles.stale.length);
   const open = $derived(openSummary(plan));
   // ADR-012 #5: local suggestions, never synced; Accept makes a normal item, Dismiss hides it today.
   const suggestions = $derived(suggestBlocks(plan, piles, $glances, $now, $dismissed));
+
+  async function dismiss(sg: Suggestion) {
+    const undoKeys = sg.key.startsWith('reach:') ? [sg.key, 'reach:*'] : [sg.key];
+    await shell.today.dismissSuggestion(sg.key);
+    showToast(`Dismissed ${sg.title} for today.`, 'info', 5000, { label: 'Undo', run: () => void shell.today.undismissSuggestion(undoKeys).catch(() => undefined) });
+  }
 
   async function accept(sg: Suggestion) {
     try {
@@ -133,7 +190,8 @@
       .filter((x) => x.bundle)
       .sort((a, b) => a.bundle!.manifest.name.localeCompare(b.bundle!.manifest.name)),
   );
-  const catLabel = (c: string) => CATEGORIES.find((x) => x.value === c)?.label ?? c;
+  // D03 §C.5: the owner's own names; reads `$labelNames` so a rename re-renders every row.
+  const catLabel = (c: string) => labelOf(c, $labelNames);
   const sourceName = (app: string) => (app === 'shell' ? 'You' : app === 'calendar' ? 'Calendar' : (shell.bundles.get(app)?.manifest.name ?? app));
   // Reach-outs shown in People to reach are not repeated elsewhere.
   const reachIds = $derived(new Set([...piles.aging, ...piles.stale].map((e) => e.item.id)));
@@ -146,8 +204,15 @@
   };
 
   /** Domain hue per source app (spec §3); unknown apps use the accent. */
-  const domainOf = (app: string) => (app === 'contacts' ? 'contacts' : app === 'eatwell' ? 'health' : app === 'weather' || app === 'news' ? 'news' : 'accent');
-  const glanceFor = (app: string): Glance | undefined => $glances.find((g) => g.app_id === app);
+  const domainOf = (app: string) => (app === 'contacts' ? 'contacts' : app === 'eatwell' ? 'health' : app === 'weather' || app === 'news' || app === 'aerie' ? 'news' : 'accent');
+  // Meal-slot glances (key `meal:<id>`) feed the agenda, not the app tiles.
+  const tileGlances = $derived($glances.filter((g) => !g.key.startsWith('meal:')));
+  const glanceFor = (app: string): Glance | undefined => tileGlances.find((g) => g.app_id === app);
+  /** The route inside the app that its own glance links to (Aerie's town alert); '/' otherwise. T-75: own app only. */
+  const glanceRoute = (app: string): string => {
+    const g = glanceFor(app);
+    return g?.deep_link && appOfLink(g.deep_link) === app ? routeOfLink(g.deep_link) : '/';
+  };
 
   /** One live metric per app tile (spec §4.6). */
   function metric(appId: string): { text: string; alert: boolean; testid?: string; progress?: number | null; detail?: string | null } {
@@ -162,7 +227,7 @@
     return { text: value === null ? g.title : `${value.toLocaleString()}${g.unit ? ` ${g.unit}` : ''}`, alert: false, testid: `glance-${g.app_id}-${g.key}`, progress: glanceProgress(g), detail: g.detail };
   }
   // Glances from apps that are not installed here (e.g. Weather, News published by the server) still get a tile.
-  const orphanGlances = $derived($glances.filter((g) => g.app_id !== 'news' && !apps.some((a) => a.status.appId === g.app_id)));
+  const orphanGlances = $derived(tileGlances.filter((g) => g.app_id !== 'news' && !apps.some((a) => a.status.appId === g.app_id)));
   // Local news (ADR-014): headline glances from the mini PC; links open in the browser (T-44).
   const news = $derived($glances.filter((g) => g.app_id === 'news').sort((a, b) => a.key.localeCompare(b.key)));
   async function openHeadline(g: Glance) {
@@ -175,7 +240,8 @@
     if (!personId) return activate(e.item);
     const name = e.item.title.replace(/^Reach out to /, '');
     const status = e.neverTouched ? 'No touch logged yet' : e.daysOverdue === 0 ? 'Due today' : `${e.daysOverdue} day${e.daysOverdue === 1 ? '' : 's'} overdue`;
-    shell.contactSheet.set({ personId, name, status });
+    const up = scheduled.get(personId);
+    shell.contactSheet.set({ personId, name, status, ...(up ? { scheduledMs: up.startMs } : {}) });
   }
 
   function activate(i: AgendaItem) {
@@ -187,7 +253,10 @@
     // wrote for the owner (quick add "call Ava") may link to another app.
     const linked = appOfLink(i.deep_link);
     const app = i.source_app === 'shell' ? linked : i.source_app;
-    if (!app) return;
+    if (!app) {
+      if (canLeave(i)) shell.eventSheet.set(i); // a timed Supra event with no app behind it: the sheet sets its drive time
+      return;
+    }
     if (!shell.bundles.has(app)) return showToast(`${sourceName(app)} is not installed on this phone.`, 'error');
     shell.openLink(linked === app && i.deep_link ? i.deep_link : `superapp://${app}/`);
   }
@@ -227,6 +296,131 @@
     if (Math.abs(dx) > 48 && Math.abs(dx) > 2 * Math.abs(e.clientY - swipeY)) onDay(addDays(day, dx < 0 ? 7 : -7));
   };
 
+  // CA-4 (D03 §A.3): a day change slides the day card in from the direction of travel (180 ms, transform
+  // only); a week change fades the strip. Both durations are 0s under reduced motion.
+  let dir = $state(0);
+  let animated = $state(false);
+  let announce = $state('');
+  // svelte-ignore state_referenced_locally
+  let prevDay = day;
+  $effect.pre(() => {
+    if (day === prevDay) return;
+    dir = day > prevDay ? 1 : -1;
+    animated = true;
+    prevDay = day;
+    const n = untrack(() => week.find((w) => w.day === day)?.count ?? 0);
+    announce = `${dateLong(day)}, ${n} item${n === 1 ? '' : 's'}`;
+  });
+
+  /** Week strip keys: Left/Right change the day, Alt+Left/Right or PageUp/PageDown the week. Tab is untouched. */
+  async function weekKeys(e: KeyboardEvent) {
+    if (e.ctrlKey || e.metaKey || e.shiftKey) return;
+    const paging = e.key === 'PageUp' || e.key === 'PageDown' || ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && e.altKey);
+    const stepping = (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !e.altKey;
+    if (!paging && !stepping) return;
+    e.preventDefault();
+    const sign = e.key === 'ArrowLeft' || e.key === 'PageUp' ? -1 : 1;
+    const next = addDays(day, paging ? sign * 7 : sign);
+    onDay(next);
+    await tick();
+    document.querySelector<HTMLElement>(`.week [data-day="${next}"]`)?.focus();
+  }
+
+  /**
+   * D03 §C.2.2: the chip shows the first of `First Last`, `First L.`, `F. Last`, `F. L.` that fits the
+   * rendered chip (scrollWidth <= clientWidth), else `First L.` with an ellipsis. Text only (textContent).
+   */
+  function fitName(node: HTMLElement, full: string) {
+    let name = full;
+    const fit = () => {
+      // Hidden (collapsed Stale) chips have no width yet: show the full name until they are measured.
+      if (node.clientWidth === 0) {
+        node.textContent = name;
+        return;
+      }
+      node.textContent = chipName(name, (c) => {
+        node.textContent = c;
+        return node.scrollWidth <= node.clientWidth;
+      });
+    };
+    fit();
+    window.addEventListener('resize', fit);
+    void document.fonts?.ready.then(fit);
+    // Expanding Stale (or any layout change) re-fits; fit() only rewrites the text, so it cannot loop on width.
+    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(fit) : null;
+    ro?.observe(node);
+    return {
+      update(next: string) {
+        name = next;
+        fit();
+      },
+      destroy() {
+        window.removeEventListener('resize', fit);
+        ro?.disconnect();
+      },
+    };
+  }
+  const nameOf = (e: ReachEntry) => e.item.title.replace(/^Reach out to /, '');
+
+  // S2: weather per timed row, matched on the phone only (T-54, T-59). Empty until the forecast has loaded.
+  // Leave on time (D03 §A.1): the line shows only for a timed item with drive/prep time whose start is still ahead.
+  // `$now` is the store Today already ticks every 30 s and stops with the page, so no timer is added here.
+  const leaveMinOf = (i: AgendaItem) => (canLeave(i) ? (totalMinutes($leaveTimes[leaveStoreKey(i)] ?? { driveMin: 0, prepMin: 0 }) ?? 0) : 0);
+  function leaveOf(i: AgendaItem): { line: string; spoken: string; now: boolean } | null {
+    const t = canLeave(i) ? $leaveTimes[leaveStoreKey(i)] : undefined;
+    const startMs = startMsOf(i);
+    if (!t || startMs === null) return null;
+    const line = formatLeaveLine({ startMs }, t, $now.getTime());
+    return line ? { line, spoken: leaveSpoken({ startMs }, t, $now.getTime())!, now: line.startsWith('Leave now') } : null;
+  }
+  const wxOf = (i: AgendaItem) => forecastFor(i, $forecast, $items, $now, leaveMinOf(i));
+
+  // S2b #5: who an event involves. Attendees are read from the phone when the row renders and held in
+  // memory only, never stored, synced or logged (T-54). Rows that cannot resolve anyone show nothing.
+  let people = $state<Record<string, { name: string; count: number }>>({});
+  const asked = new SvelteSet<string>();
+  $effect(() => {
+    const rows = plan.timeline.flatMap((e) => (e.type === 'item' ? [e.item] : [])).filter((i) => !asked.has(i.id)).slice(0, 25);
+    if (rows.length === 0) return;
+    for (const i of rows) asked.add(i.id);
+    void (async () => {
+      const own = (shell.state.get().user?.email ?? '').toLowerCase();
+      const directory = rows.some((i) => i.source_app !== 'calendar' && personIdOf(i)) ? await shell.quickAddPeople().catch(() => []) : [];
+      const found: Record<string, { name: string; count: number }> = {};
+      for (const i of rows) {
+        if (i.source_app === 'calendar') {
+          const others = (await shell.calendars.attendees(i)).filter((a) => !own || a.email.toLowerCase() !== own);
+          if (others.length) found[i.id] = { name: others.length === 1 ? others[0]!.name || others[0]!.email : '', count: others.length };
+        } else {
+          const pid = personIdOf(i);
+          if (pid) found[i.id] = { name: directory.find((p) => p.id === pid)?.displayName ?? '', count: 1 };
+        }
+      }
+      if (Object.keys(found).length) people = { ...people, ...found };
+    })();
+  });
+  const withText = (p: { name: string; count: number }) => (p.count === 1 && p.name ? p.name : String(p.count));
+  const withSpoken = (p: { name: string; count: number }) => (p.count === 1 && p.name ? `With ${p.name}.` : `With ${p.count} ${p.count === 1 ? 'person' : 'people'}.`);
+
+  // CA-1: the Drive segment's words. Title is clipped at 36 characters; the accessible name has the whole title.
+  type DriveEntry = Extract<(typeof plan.timeline)[number], { type: 'drive' }>;
+  const clip = (s: string, n = 36) => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s);
+  const driveWhat = (e: DriveEntry) => (e.prepMin > 0 ? 'Get ready + drive to' : 'Drive to');
+  const driveRange = (e: DriveEntry) => `${fmtClock(e.startMin)} – ${fmtClock(e.endMin)}`;
+  const driveLength = (e: DriveEntry) => (e.prepMin > 0 ? describeTimes(e) : fmtMin(e.driveMin));
+  const driveNow = (e: DriveEntry) => plan.isToday && minutesOf($now) >= e.startMin;
+  const driveSpoken = (e: DriveEntry) => `${driveWhat(e)} ${e.item.title}, ${fmtClock(e.startMin)} to ${fmtClock(e.endMin)}, ${e.driveMin + e.prepMin} minutes, fixed estimate.${e.overlaps ? ` Overlaps ${e.overlaps}.` : ''} Opens event.`;
+
+  // CA-3: a meal slot's text, accessible name and target (planned → plan, logged → EatWell, else add).
+  type MealEntry = Extract<(typeof plan.timeline)[number], { type: 'meal' }>;
+  const mealSpoken = (e: MealEntry) =>
+    e.slot.state === 'planned'
+      ? `${e.label} at ${fmtClock(e.startMin)}, planned: ${e.slot.name}. Opens EatWell.`
+      : e.slot.state === 'logged'
+        ? `${e.label} at ${fmtClock(e.startMin)}, logged: ${e.slot.name}.`
+        : `${e.label} at ${fmtClock(e.startMin)}. Log or plan. Opens EatWell.`;
+  const mealLink = (e: MealEntry) => (e.slot.state === 'planned' ? `superapp://eatwell/add?meal=${e.meal}` : e.slot.state === 'logged' ? 'superapp://eatwell/' : `superapp://eatwell/add?meal=${e.meal}`);
+
   const until = (min: number) => fmtDuration(Math.max(0, min - minutesOf($now)));
   const windowLen = $derived(nn.focusWindow ? nn.focusWindow.endMin - nn.focusWindow.startMin : 0);
   const personLabel = (e: ReachEntry) => {
@@ -235,6 +429,27 @@
     return `Reach out to ${name}, ${when}`;
   };
 </script>
+
+{#snippet wxRow(m: WxMarker)}
+  <li class="wx-marker" class:past={wxPast(m)} data-kind={m.kind} data-testid={`wx-marker-${m.kind}`}>
+    {#if m.startMin !== null}<time class="time num">{fmtClock(m.startMin)}</time>{:else}<span class="time num" aria-hidden="true"></span>{/if}
+    <button type="button" class="wxbody" aria-label={m.spoken} onclick={() => shell.openLink(WEATHER_LINK)}>
+      <Glyph name={m.glyph} size={24} />
+      <span class="wxtext" aria-hidden="true">{m.text}</span>
+    </button>
+  </li>
+{/snippet}
+
+{#snippet mealRow(e: MealEntry)}
+  <li class="meal" data-state={e.slot.state} data-meal={e.meal} data-testid={`meal-${e.meal}`}>
+    <time class="time num">{fmtClock(e.startMin)}</time>
+    <button type="button" class="mbody" onclick={() => shell.openLink(mealLink(e))}>
+      {#if e.slot.state === 'logged'}<span class="ok" aria-hidden="true"><Glyph name="check" size={16} /></span>{:else}<Glyph name="meal" size={16} />{/if}
+      <!-- WCAG 2.5.3: visible text is part of the accessible name; extra context is visually hidden. -->
+      <span class="mtext">{#if e.slot.state === 'logged'}{e.label} ✓ <span class="mname">{e.slot.name}</span>{:else if e.slot.state === 'planned'}{e.label} · <span class="mname">{e.slot.name}</span>{:else}{e.label} · Log or plan{/if}</span><span class="visually-hidden">, {mealSpoken(e)}</span>
+    </button>
+  </li>
+{/snippet}
 
 <header class="top">
   <h1 class="title"><span class="visually-hidden">~Supra~, </span><time datetime={day}>{dateShort(day)}</time></h1>
@@ -250,26 +465,47 @@
   </button>
 </header>
 
-<nav class="week" aria-label="Week">
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+<nav class="week" aria-label="Week" onkeydown={weekKeys}>
   <button type="button" class="wnav" onclick={() => onDay(addDays(day, -7))} aria-label="Previous week"><span class="flip"><Glyph name="chevron" size={18} /></span></button>
-  <ol onpointerdown={swipeStart} onpointerup={swipeEnd}>
+  {#key week[0]?.day}
+  <ol class="wfade" class:anim={animated} onpointerdown={swipeStart} onpointerup={swipeEnd}>
     {#each week as w (w.day)}
       <li>
-        <button type="button" class="wday" class:today={w.isToday} aria-pressed={w.day === day} onclick={() => onDay(w.day)}>
+        <button type="button" class="wday" class:today={w.isToday} aria-pressed={w.day === day} data-day={w.day} onclick={() => onDay(w.day)}>
           <span class="wd" aria-hidden="true">{weekdayShort(w.day)}</span>
           <span class="dn num" aria-hidden="true">{dayNum(w.day)}</span>
-          <span class="visually-hidden">{dateLong(w.day)}, {w.count} item{w.count === 1 ? '' : 's'}</span>
+          <span class="visually-hidden">{dateLong(w.day)}, {w.count} item{w.count === 1 ? '' : 's'}{severeDays.includes(w.day) ? ', severe weather alert' : ''}</span>
+          {#if severeDays.includes(w.day)}<span class="wxdot" data-testid="week-severe" aria-hidden="true"><Glyph name="storm-warning" size={12} /></span>{/if}
           <span class="dots" aria-hidden="true">{#each Array(Math.min(w.count, 3)) as _, k (k)}<i></i>{/each}</span>
         </button>
       </li>
     {/each}
   </ol>
+  {/key}
   <button type="button" class="wnav" onclick={() => onDay(addDays(day, 7))} aria-label="Next week"><Glyph name="chevron" size={18} /></button>
 </nav>
+<p class="visually-hidden" role="status" aria-live="polite" data-testid="day-live">{announce}</p>
 
-<div class="zones">
+<div class="zones" use:daySwipe={{ onStep: (s) => onDay(addDays(day, s)) }}>
+ {#key day}
+ <div class="dayfade" class:anim={animated} style:--dir={dir} data-dir={dir === 0 ? undefined : dir > 0 ? 'forward' : 'back'} data-testid="day-fade">
   {#if $shellState.safeMode}
     <p class="banner" role="status">Safe mode is on. All subapps are disabled. Turn it off in Settings.</p>
+  {/if}
+
+  {#if wx.banner}
+    <!-- CA-18: not a live region and not dismissable; it is information, not a notification. -->
+    <button type="button" class="wx-banner" role="link" data-testid="wx-banner" onclick={() => shell.openLink(WEATHER_LINK)}>
+      <!-- WCAG 2.5.3: the visible text is the accessible name; extra context is visually hidden. -->
+      <span class="wxb-glyph" aria-hidden="true"><Glyph name="storm-warning" size={24} /></span>
+      <span class="wxb-text">
+        <span class="wxb-title">{wx.banner.title}</span>
+        <span class="wxb-line">{wx.banner.line}</span>
+      </span>
+      {#if wx.banner.more}<span class="wxb-more">{wx.banner.more}</span>{/if}
+      <span class="visually-hidden">. Opens Weather.</span>
+    </button>
   {/if}
 
   <!-- Zone 1: Now / Free time -->
@@ -300,7 +536,108 @@
     {/if}
   </section>
 
-  <!-- Zone 2: Exceptions -->
+  <!-- Zone 2: Agenda (P23-U1: before People to reach) -->
+  <section class="zone" aria-labelledby="agenda-h">
+    <div class="zhead">
+      <h2 id="agenda-h">Agenda</h2>
+      <button type="button" class="link" onclick={onQuickAdd}>Add</button>
+    </div>
+    {#if allDay.length}
+      <ul class="chips" aria-label="All day">
+        {#each allDay as i (i.id)}
+          <li>
+            <button type="button" class="chip kind-{i.kind}" class:done={!isOpen(i)} onclick={() => (checkable(i) ? toggle(i) : activate(i))}>
+              <span class="t">{i.title}</span><span class="src">{sourceName(i.source_app)}</span>
+            </button>
+          </li>
+        {/each}
+      </ul>
+    {/if}
+    {#if wx.allDay.length}
+      <ul class="wx-allday" aria-label="Today's sky and weather">
+        {#each wx.allDay as m (m.key)}{@render wxRow(m)}{/each}
+      </ul>
+    {/if}
+    {#if suggestions.length}
+      <ul class="suggest" aria-label="Suggested" data-testid="suggestions">
+        {#each suggestions as sg (sg.key)}
+          <li class="sg swipeable" use:swipeResolve={{ enabled: true, onResolve: () => void dismiss(sg), onArm: () => shell.tick() }} data-testid={`suggest-${sg.key}`}>
+            <time class="time num">{fmtClock(sg.startMin)}</time>
+            <div class="sgbody">
+              <span class="t">{sg.title}</span>
+              <span class="meta">Suggested · {sg.reason}</span>
+            </div>
+            <button type="button" class="sgadd" onclick={() => accept(sg)} aria-label={`Add ${sg.title} at ${fmtClock(sg.startMin)}`}>Add</button>
+            <button type="button" class="link" onclick={() => void dismiss(sg)} aria-label={`Not today: ${sg.title}`}>Not today</button>
+          </li>
+        {/each}
+      </ul>
+    {/if}
+    <ol class="timeline" data-testid="timeline">
+      {#if hasTimed}
+        {#each rows as e, k (k)}
+          {#if e.type === 'wx'}
+            {@render wxRow(e.marker)}
+          {:else if e.type === 'now'}
+            <li class="nowline" aria-label={`Now, ${fmtClock(e.min)}`}><time class="num">{fmtClock(e.min)}</time><span class="needle" aria-hidden="true"></span></li>
+          {:else if e.type === 'free'}
+            <li class="free"><span class="freebar num">Free · {fmtDuration(e.endMin - e.startMin)}</span></li>
+          {:else if e.type === 'drive'}
+            <li class="drive" data-testid={`drive-${e.item.id}`}>
+              <time class="time num">{fmtClock(e.startMin)}</time>
+              <span class="dbar" aria-hidden="true"></span>
+              <button type="button" class="dbody" onclick={() => shell.eventSheet.set(e.item)}>
+                <!-- WCAG 2.5.3: visible text is part of the accessible name; extra context is visually hidden. -->
+                <span class="dtitle"><Glyph name="drive" size={16} /><span class="t">{clip(`${driveWhat(e)} ${e.item.title}`)}</span><span class="visually-hidden">, {driveSpoken(e)}</span></span>
+                <span class="meta num" aria-hidden="true">{#if driveNow(e)}<strong>Leave now</strong> · until {fmtClock(e.endMin)}{:else}{driveRange(e)} · {driveLength(e)} (fixed){/if}</span>
+                {#if e.overlaps}<span class="doverlap" aria-hidden="true"><Glyph name="warning" size={14} /> Overlaps {e.overlaps}</span>{/if}
+              </button>
+            </li>
+          {:else if e.type === 'meal'}
+            {@render mealRow(e)}
+          {:else}
+            {@const wx = wxOf(e.item)}
+            {@const who = people[e.item.id]}
+            {@const lv = leaveOf(e.item)}
+            {@const verdict = lv && wx?.warn && wx.verdict ? formatDriveVerdict(wx.verdict) : null}
+            <li class="item cat-{categoryOf(e.item)}" class:fyi={isFyi(e.item)} class:done={!isOpen(e.item)} class:swipeable={checkable(e.item)} use:swipeResolve={swipeOpts(e.item)} data-testid={`agenda-${e.item.id}`}>
+              <time class="time num">{fmtClock(e.startMin)}</time>
+              <span class="bar" aria-hidden="true"></span>
+              <div class="body">
+                {#if checkable(e.item)}
+                  <input type="checkbox" id={`done-${e.item.id}`} checked={!isOpen(e.item)} onchange={() => toggle(e.item)} aria-label={`Done: ${e.item.title}`} />
+                {/if}
+                <button type="button" class="ititle" onclick={() => activate(e.item)}>
+                  <span class="t">{e.item.title}</span>
+                  <span class="meta num">
+                    {e.endMin > e.startMin ? `${fmtClock(e.startMin)}–${fmtClock(e.endMin)}` : fmtClock(e.startMin)} ·
+                    {#if categoryOf(e.item) === 'you' && categoriesOf(e.item).length === 1}{sourceName(e.item.source_app)}{:else}<i class="cdot" aria-hidden="true"></i><span data-testid="cat-badges">{categoriesOf(e.item).map(catLabel).join(' + ')}</span>{/if}
+                    {#if who}<span class="ppl" data-testid="people-indicator">· <Glyph name="user" size={14} /> {withText(who)}</span>{/if}
+                  </span>
+                  {#if lv}
+                    <span class="leave num" data-testid="leave-line" aria-hidden="true"><Glyph name="drive" size={14} /><span class="lt" class:now={lv.now}>{lv.line}</span></span>
+                  {/if}
+                  {#if wx}
+                    <span class="wx num" class:warn={wx.warn} data-testid="wx-line" aria-hidden="true"><Glyph name={wx.glyph} size={16} /><span class="wxt">{verdict ?? wx.text}</span></span>
+                  {/if}
+                  {#if who || wx || lv}<span class="visually-hidden">. {who ? withSpoken(who) : ''} {lv ? lv.spoken : ''} {wx ? (verdict ? `Drive warning: ${verdict.replace(': ', ', ')}.` : wx.a11y) : ''}</span>{/if}
+                </button>
+              </div>
+            </li>
+          {/if}
+        {/each}
+      {:else if open}
+        <li class="free open" data-testid="open-summary"><span class="freebar num">{fmtClock(open.startMin)}–{fmtClock(open.endMin)} · {fmtDuration(open.minutes)} open</span></li>
+      {/if}
+      {#if !hasTimed}
+        {#each rows as e, k (k)}
+          {#if e.type === 'meal'}{@render mealRow(e)}{:else if e.type === 'wx'}{@render wxRow(e.marker)}{/if}
+        {/each}
+      {/if}
+    </ol>
+  </section>
+
+  <!-- Zone 3: Exceptions (after the agenda, P23-U1) -->
   {#if plan.isToday}
     <section class="zone" aria-labelledby="reach-h" data-testid="reach">
       {#if dueCount > 0}
@@ -312,9 +649,9 @@
           <ul class="strip" aria-label="Aging" data-testid="reach-aging">
             {#each piles.aging.slice(0, PILE_CAP) as e (e.item.id)}
               <li>
-                <button type="button" class="person" class:fresh={e.neverTouched} onclick={() => reach(e)}>
+                <button type="button" class="person" class:fresh={e.neverTouched} title={nameOf(e)} onclick={() => reach(e)}>
                   <span class="avatar" aria-hidden="true">{initialsOf(e.item.title)}</span>
-                  <span class="pname">{shortName(e.item.title)}</span><span class="visually-hidden">: {personLabel(e)}</span>
+                  <span class="pname" use:fitName={nameOf(e)} data-testid="pname"></span><span class="visually-hidden">: {personLabel(e)}</span>
                 </button>
               </li>
             {/each}
@@ -323,31 +660,6 @@
                 <button type="button" class="person more" onclick={() => onOpen('contacts')} data-testid="aging-more">
                   <span class="avatar" aria-hidden="true">+</span>
                   <span class="pname"><span class="num">{piles.aging.length - PILE_CAP}</span> more</span><span class="visually-hidden"> in Contacts</span>
-                </button>
-              </li>
-            {/if}
-          </ul>
-        {/if}
-        {#if piles.stale.length}
-          <button type="button" class="pile" aria-expanded={showStale} aria-controls="reach-stale" onclick={() => (showStale = !showStale)} data-testid="stale-toggle">
-            <span>Stale</span><span class="badge num">{piles.stale.length}</span>
-            <span class="pile-hint">over a week</span>
-            <span class="chev" class:open={showStale}><Glyph name="chevron" size={16} /></span>
-          </button>
-          <ul id="reach-stale" class="strip" aria-label="Stale" hidden={!showStale} data-testid="reach-stale">
-            {#each piles.stale.slice(0, PILE_CAP) as e (e.item.id)}
-              <li>
-                <button type="button" class="person stale" onclick={() => reach(e)}>
-                  <span class="avatar" aria-hidden="true">{initialsOf(e.item.title)}</span>
-                  <span class="pname">{shortName(e.item.title)}</span><span class="visually-hidden">: {personLabel(e)}</span>
-                </button>
-              </li>
-            {/each}
-            {#if piles.stale.length > PILE_CAP}
-              <li>
-                <button type="button" class="person more" onclick={() => onOpen('contacts')} data-testid="stale-more">
-                  <span class="avatar" aria-hidden="true">+</span>
-                  <span class="pname"><span class="num">{piles.stale.length - PILE_CAP}</span> more</span><span class="visually-hidden"> in Contacts</span>
                 </button>
               </li>
             {/if}
@@ -379,99 +691,15 @@
     {/if}
   {/if}
 
-  <!-- Zone 3: Agenda -->
-  <section class="zone" aria-labelledby="agenda-h">
-    <div class="zhead">
-      <h2 id="agenda-h">Agenda</h2>
-      <button type="button" class="link" onclick={onQuickAdd}>Add</button>
-    </div>
-    {#if allDay.length}
-      <ul class="chips" aria-label="All day">
-        {#each allDay as i (i.id)}
-          <li>
-            <button type="button" class="chip kind-{i.kind}" class:done={!isOpen(i)} onclick={() => (checkable(i) ? toggle(i) : activate(i))}>
-              <span class="t">{i.title}</span><span class="src">{sourceName(i.source_app)}</span>
-            </button>
-          </li>
-        {/each}
-      </ul>
-    {/if}
-    {#if suggestions.length}
-      <ul class="suggest" aria-label="Suggested" data-testid="suggestions">
-        {#each suggestions as sg (sg.key)}
-          <li class="sg" data-testid={`suggest-${sg.key}`}>
-            <time class="time num">{fmtClock(sg.startMin)}</time>
-            <div class="sgbody">
-              <span class="t">{sg.title}</span>
-              <span class="meta">Suggested · {sg.reason}</span>
-            </div>
-            <button type="button" class="sgadd" onclick={() => accept(sg)} aria-label={`Add ${sg.title} at ${fmtClock(sg.startMin)}`}>Add</button>
-            <button type="button" class="link" onclick={() => shell.today.dismissSuggestion(sg.key)} aria-label={`Not today: ${sg.title}`}>Not today</button>
-          </li>
-        {/each}
-      </ul>
-    {/if}
-    <ol class="timeline" data-testid="timeline">
-      {#if hasTimed}
-        {#each plan.timeline as e, k (k)}
-          {#if e.type === 'now'}
-            <li class="nowline" aria-label={`Now, ${fmtClock(e.min)}`}><time class="num">{fmtClock(e.min)}</time><span class="needle" aria-hidden="true"></span></li>
-          {:else if e.type === 'free'}
-            <li class="free"><span class="freebar num">Free · {fmtDuration(e.endMin - e.startMin)}</span></li>
-          {:else}
-            <li class="item cat-{categoryOf(e.item)}" class:fyi={isFyi(e.item)} class:done={!isOpen(e.item)} class:swipeable={checkable(e.item)} use:swipeResolve={swipeOpts(e.item)} data-testid={`agenda-${e.item.id}`}>
-              <time class="time num">{fmtClock(e.startMin)}</time>
-              <span class="bar" aria-hidden="true"></span>
-              <div class="body">
-                {#if checkable(e.item)}
-                  <input type="checkbox" id={`done-${e.item.id}`} checked={!isOpen(e.item)} onchange={() => toggle(e.item)} aria-label={`Done: ${e.item.title}`} />
-                {/if}
-                <button type="button" class="ititle" onclick={() => activate(e.item)}>
-                  <span class="t">{e.item.title}</span>
-                  <span class="meta num">{e.endMin > e.startMin ? `${fmtClock(e.startMin)}–${fmtClock(e.endMin)}` : fmtClock(e.startMin)} · {categoryOf(e.item) === 'you' ? sourceName(e.item.source_app) : catLabel(categoryOf(e.item))}</span>
-                </button>
-              </div>
-            </li>
-          {/if}
-        {/each}
-      {:else if open}
-        <li class="free open" data-testid="open-summary"><span class="freebar num">{fmtClock(open.startMin)}–{fmtClock(open.endMin)} · {fmtDuration(open.minutes)} open</span></li>
-      {/if}
-    </ol>
-  </section>
-
-  <!-- Zone 4a: Local news digest (ADR-014) -->
-  {#if plan.isToday && news.length}
-    <section class="zone" aria-labelledby="news-h" data-testid="news">
-      <div class="zhead"><h2 id="news-h">Local news</h2></div>
-      <ul class="rows">
-        {#each news as g (g.id)}
-          <li class="headline">
-            {#if g.link}
-              <button type="button" class="hl" onclick={() => openHeadline(g)}>
-                <span class="hsrc">{g.title}</span>
-                <span class="htext">{g.detail}</span>
-              </button>
-            {:else}
-              <p class="clear">{g.detail}</p>
-            {/if}
-          </li>
-        {/each}
-      </ul>
-    </section>
-  {/if}
-
-  <!-- Zone 4: Apps dock with live metrics -->
-  <section class="zone" aria-labelledby="apps-heading">
-    <h2 id="apps-heading" class="visually-hidden">Apps</h2>
-    {#if apps.length === 0 && orphanGlances.length === 0 && !$health}
-      <p class="muted">No apps installed yet.</p>
-    {:else}
+  <!-- Zone 4: Apps Launcher (CA-7): its own bounded container, after the agenda and before the footer (news). -->
+  {#if apps.length > 0 || orphanGlances.length > 0 || $health}
+  <section class="launcher" aria-labelledby="launcher-h" data-testid="launcher">
+    <h2 id="launcher-h">Apps</h2>
       <ul class="dock">
         {#each apps as { status, bundle } (status.appId)}
           {@const m = metric(status.appId)}
           <li>
-            <button type="button" class="tile dom-{domainOf(status.appId)}" data-testid={`tile-${status.appId}`} data-state={status.state} disabled={status.state === 'disabled'} onclick={() => onOpen(status.appId)}>
+            <button type="button" class="tile dom-{domainOf(status.appId)}" data-testid={`tile-${status.appId}`} data-state={status.state} disabled={status.state === 'disabled'} onclick={() => onOpen(status.appId, glanceRoute(status.appId))}>
               <span class="well" aria-hidden="true"><Glyph name={status.appId} /></span>
               <span class="tname">{bundle!.manifest.name}</span>
               <span class="tmetric num" class:alert={m.alert} data-testid={m.testid}>{m.text}</span>
@@ -502,8 +730,61 @@
           </li>
         {/if}
       </ul>
-    {/if}
   </section>
+  {/if}
+
+  <!-- CA-14: Stale contacts sit below the calendar, next to News. -->
+  {#if plan.isToday && piles.stale.length}
+    <section class="zone" aria-labelledby="stale-h" data-testid="stale-zone">
+      <h2 id="stale-h" class="visually-hidden">Stale contacts</h2>
+      <button type="button" class="pile" aria-expanded={showStale} aria-controls="reach-stale" onclick={() => (showStale = !showStale)} data-testid="stale-toggle">
+        <span>Stale</span><span class="badge num">{piles.stale.length}</span>
+        <span class="pile-hint">over a week</span>
+        <span class="chev" class:open={showStale}><Glyph name="chevron" size={16} /></span>
+      </button>
+      <ul id="reach-stale" class="strip" aria-label="Stale" hidden={!showStale} data-testid="reach-stale">
+        {#each piles.stale.slice(0, PILE_CAP) as e (e.item.id)}
+          <li>
+            <button type="button" class="person stale" title={nameOf(e)} onclick={() => reach(e)}>
+              <span class="avatar" aria-hidden="true">{initialsOf(e.item.title)}</span>
+              <span class="pname" use:fitName={nameOf(e)} data-testid="pname"></span><span class="visually-hidden">: {personLabel(e)}</span>
+            </button>
+          </li>
+        {/each}
+        {#if piles.stale.length > PILE_CAP}
+          <li>
+            <button type="button" class="person more" onclick={() => onOpen('contacts')} data-testid="stale-more">
+              <span class="avatar" aria-hidden="true">+</span>
+              <span class="pname"><span class="num">{piles.stale.length - PILE_CAP}</span> more</span><span class="visually-hidden"> in Contacts</span>
+            </button>
+          </li>
+        {/if}
+      </ul>
+    </section>
+  {/if}
+
+  <!-- Footer: local news digest (ADR-014) -->
+  {#if plan.isToday && news.length}
+    <section class="zone" aria-labelledby="news-h" data-testid="news">
+      <div class="zhead"><h2 id="news-h">Local news</h2></div>
+      <ul class="rows">
+        {#each news as g (g.id)}
+          <li class="headline">
+            {#if g.link}
+              <button type="button" class="hl" onclick={() => openHeadline(g)}>
+                <span class="hsrc">{g.title}</span>
+                <span class="htext">{g.detail}</span>
+              </button>
+            {:else}
+              <p class="clear">{g.detail}</p>
+            {/if}
+          </li>
+        {/each}
+      </ul>
+    </section>
+  {/if}
+ </div>
+ {/key}
 </div>
 
 <style>
@@ -648,10 +929,45 @@
   }
 
   .zones {
+    padding: var(--space-4) var(--space-4) var(--space-8);
+    touch-action: pan-y; /* vertical scroll stays native; the day swipe takes sideways drags (D03 §C.4) */
+  }
+  .dayfade {
     display: flex;
     flex-direction: column;
     gap: var(--space-5);
-    padding: var(--space-4) var(--space-4) var(--space-8);
+  }
+  /* CA-4 card slide: the new day enters from the direction of travel (transform only, no fade). 0s under reduced motion. */
+  .dayfade.anim {
+    animation: day-in var(--motion-duration-slide, 180ms) var(--motion-ease-slide, cubic-bezier(0.22, 1, 0.36, 1)) both;
+  }
+  .zones {
+    overflow-x: clip;
+  }
+  .wfade.anim {
+    animation: week-in var(--motion-duration) var(--motion-ease) both;
+  }
+  @keyframes day-in {
+    from {
+      transform: translateX(calc(var(--dir, 0) * 100%));
+    }
+    to {
+      transform: translateX(0);
+    }
+  }
+  @keyframes week-in {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .dayfade.anim {
+      animation: none;
+      animation-duration: 0s; /* instant swap; direction classes keep applying but have no visual effect */
+    }
   }
   .card {
     background: var(--color-surface);
@@ -782,7 +1098,10 @@
     flex-direction: column;
     align-items: center;
     gap: var(--space-2);
-    width: 76px;
+    box-sizing: border-box;
+    width: auto;
+    min-width: 76px;
+    max-width: 120px;
     padding: var(--space-3) var(--space-1);
     background: var(--color-surface);
     border: 1px solid var(--color-border);
@@ -809,9 +1128,20 @@
     box-shadow: none;
   }
   .pname {
+    display: block;
+    max-width: 100%;
     font-size: var(--font-size-xs);
     font-weight: var(--weight-medium);
     white-space: nowrap;
+    overflow: hidden;
+    text-overflow: clip;
+    text-align: center;
+  }
+  .person:focus-visible {
+    outline-offset: -2px;
+  }
+  .person.more {
+    width: 76px;
   }
   .pile {
     display: flex;
@@ -1074,6 +1404,271 @@
   .meta {
     font-size: var(--font-size-xs);
     color: var(--color-text-muted);
+  }
+  .cdot {
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    margin-inline-end: var(--space-1);
+    border-radius: 50%;
+    background: var(--cat, var(--color-cat-you));
+  }
+  .ppl {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+    vertical-align: bottom;
+  }
+  /* Leave-by line (D03 §A.1): inside the title button (no new tap target), after the meta line and before the weather line. */
+  .leave {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--space-1);
+    font-size: var(--font-size-xs);
+    line-height: var(--line-height-body);
+    color: var(--color-text);
+    font-weight: var(--weight-semibold);
+  }
+  .leave :global(svg) {
+    flex: none;
+    margin-top: 2px;
+    color: var(--color-accent);
+  }
+  .lt {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .lt.now {
+    color: var(--color-accent);
+  }
+  /* S2 weather line (D03 §C.1): inside the title button, so no new tap target. */
+  .wx {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--space-1);
+    font-size: var(--font-size-xs);
+    line-height: var(--line-height-body);
+    color: var(--color-text-muted);
+  }
+  .wx :global(svg) {
+    flex: none;
+    color: var(--color-domain-news);
+  }
+  .wxt {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .wx.warn {
+    padding-left: var(--space-1);
+    border-left: 1px solid var(--color-warning);
+    color: var(--color-text);
+    font-weight: var(--weight-semibold);
+  }
+  .wx.warn :global(svg) {
+    color: var(--color-warning);
+  }
+  /* CA-1 Drive segment: compact blocked row, dashed bar (shape, not colour, tells it from an event). */
+  .drive {
+    display: grid;
+    grid-template-columns: 3rem 3px 1fr;
+    align-items: stretch;
+    gap: var(--space-3);
+    min-height: 40px;
+  }
+  .dbar {
+    width: 3px;
+    margin: var(--space-1) 0;
+    background: repeating-linear-gradient(to bottom, var(--color-text-muted) 0 4px, transparent 4px 7px);
+  }
+  .dbody {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: center;
+    gap: 2px;
+    min-height: var(--tap-target);
+    margin: var(--space-1) 0;
+    padding: var(--space-1) var(--space-3);
+    text-align: left;
+    background: var(--color-drive-fill);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-md);
+    box-shadow: none;
+  }
+  .dtitle {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    color: var(--color-text);
+    font-size: var(--font-size-md);
+    font-weight: var(--weight-medium);
+  }
+  .dtitle :global(svg) {
+    flex: none;
+    color: var(--color-text-muted);
+  }
+  .dbody .meta strong {
+    color: var(--color-text);
+    font-weight: var(--weight-semibold);
+  }
+  .doverlap {
+    display: flex;
+    align-items: center;
+    gap: var(--space-1);
+    padding-left: var(--space-1);
+    border-left: 3px solid var(--color-warning);
+    font-size: var(--font-size-xs);
+    color: var(--color-text);
+  }
+  .doverlap :global(svg) {
+    color: var(--color-warning);
+  }
+  .dbody:focus-visible,
+  .mbody:focus-visible {
+    outline-offset: 2px;
+  }
+  /* CA-3 meal anchors: one calm line each; Suggested stays muted, never guilt-coloured. */
+  .meal {
+    display: grid;
+    grid-template-columns: 3rem 1fr;
+    align-items: center;
+    gap: var(--space-3);
+    min-height: var(--tap-target);
+  }
+  .mbody {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-height: var(--tap-target);
+    padding: 0;
+    border: 0;
+    background: none;
+    text-align: left;
+    color: var(--color-text-muted);
+    font-size: var(--font-size-md);
+    border-radius: 0;
+  }
+  .mbody :global(svg) {
+    flex: none;
+  }
+  .mtext {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .meal[data-state='planned'] .mname,
+  .meal[data-state='logged'] .mname {
+    color: var(--color-text);
+    font-weight: var(--weight-medium);
+  }
+  .meal .ok {
+    display: inline-flex;
+    color: var(--color-success);
+  }
+  /* CA-17/CA-19 markers: lighter than events and meals (no card, no fill); a dotted bar, never a time range. */
+  .wx-allday {
+    list-style: none;
+    margin: 0 0 var(--space-2);
+    padding: 0;
+  }
+  .wx-marker {
+    display: grid;
+    grid-template-columns: 3rem 1fr;
+    align-items: center;
+    gap: var(--space-3);
+    min-height: var(--tap-target);
+    border-left: 1px dotted var(--color-border);
+    padding-left: var(--space-2);
+  }
+  .wx-marker .time {
+    font-size: var(--font-size-sm);
+  }
+  .wxbody {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-height: var(--tap-target);
+    padding: 0;
+    border: 0;
+    background: none;
+    text-align: left;
+    color: var(--color-text);
+    font-size: var(--font-size-md);
+    font-weight: var(--weight-regular);
+  }
+  .wxbody :global(svg) {
+    flex: none;
+    color: var(--color-text-muted);
+  }
+  .wxbody:focus-visible {
+    outline-offset: 2px;
+  }
+  .wx-marker.past .wxbody {
+    color: var(--color-text-muted);
+  }
+  /* CA-18 Severe Weather banner: warning colour is decorative (3 px left border and glyph), never the text. */
+  .wx-banner {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    width: 100%;
+    min-height: 56px;
+    margin: 0 0 var(--space-3);
+    padding: var(--space-2) var(--space-3);
+    text-align: left;
+    background: var(--color-surface-raised);
+    color: var(--color-text);
+    border: 1px solid var(--color-border);
+    border-left: 3px solid var(--color-warning);
+    border-radius: var(--radius-md);
+  }
+  .wxb-glyph {
+    display: inline-flex;
+    flex: none;
+    color: var(--color-warning);
+  }
+  .wxb-text {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .wxb-title {
+    font-size: var(--font-size-md);
+    font-weight: var(--weight-semibold);
+  }
+  .wxb-line,
+  .wxb-more {
+    font-size: var(--font-size-sm);
+    color: var(--color-text-muted);
+  }
+  .wxb-more {
+    flex: none;
+  }
+  .wday {
+    position: relative;
+  }
+  .wxdot {
+    position: absolute;
+    top: 2px;
+    right: 2px;
+    display: inline-flex;
+    color: var(--color-warning);
+  }
+  /* CA-7 Apps Launcher: a bounded container, separate from the agenda and the footer. */
+  .launcher {
+    margin-block: var(--space-4);
+    padding: var(--space-3);
+    background: var(--color-surface-raised);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-lg);
+    box-shadow: none;
+  }
+  .launcher h2 {
+    margin: 0 0 var(--space-3);
+    font-size: var(--font-size-md);
+    font-weight: var(--weight-semibold);
+    color: var(--color-text);
   }
   .free {
     padding: var(--space-1) 0 var(--space-1) calc(3rem + 3px + 2 * var(--space-3));

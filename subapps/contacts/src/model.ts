@@ -18,6 +18,8 @@ export const COLLECTIONS = {
   identities: 'contacts_identities',
   contexts: 'contacts_contexts',
   memberships: 'contacts_memberships',
+  enrichment: 'contacts_enrichment',
+  orgNews: 'contacts_org_news',
 } as const;
 export type CollectionKey = keyof typeof COLLECTIONS;
 
@@ -63,6 +65,10 @@ export interface Person extends Base {
   no_reach_out?: boolean;
   how_met?: string;
   met_on?: string;
+  /** C21-2 (migration 1766650000): former organizations, as organization entity ids. */
+  prior_orgs?: string[] | null;
+  /** C21-4 (migration 1766650000): normalized interest tags. Never feeds sharedBackground(). */
+  interests?: string[] | null;
 }
 export interface Organization extends Base {
   entity: string;
@@ -74,6 +80,36 @@ export interface Organization extends Base {
   relationship_tier?: string;
   /** Departments of this organization with their people's entity ids (migration 1765152000). */
   departments?: Department[] | null;
+  /** S4 (migration 1766600000): Mini PC enrichment and the company news switch. */
+  description?: string;
+  rss_url?: string;
+  enriched_at?: string;
+  enrich_requested_at?: string;
+  news_enabled?: boolean;
+}
+/** A fact the Mini PC proposed for an organization (contacts_enrichment); the owner accepts or rejects it. */
+export interface EnrichmentProposal extends Base {
+  entity: string;
+  field: string;
+  value: string;
+  mode?: string;
+  source: string;
+  confidence?: number;
+  observed_at?: string;
+  status: string;
+  deleted?: boolean;
+}
+/** A company headline (contacts_org_news): server-derived, read-only on the phone. All text is untrusted. */
+export interface OrgNewsItem extends Base {
+  org_entity: string;
+  title: string;
+  url: string;
+  source?: string;
+  via?: string;
+  published_at: string;
+  /** Display host (`www.` stripped, ≤ 30 chars); '' when the URL is not a valid https: URL. */
+  host?: string;
+  deleted?: boolean;
 }
 export interface Department {
   name: string;
@@ -180,9 +216,11 @@ export interface Raw {
   identities: Identity[];
   contexts: Context[];
   memberships: Membership[];
+  enrichment: EnrichmentProposal[];
+  orgNews: OrgNewsItem[];
 }
 
-export const emptyRaw = (): Raw => ({ entities: [], people: [], organizations: [], nodes: [], points: [], dates: [], interactions: [], edges: [], mentions: [], imports: [], identities: [], contexts: [], memberships: [] });
+export const emptyRaw = (): Raw => ({ entities: [], people: [], organizations: [], nodes: [], points: [], dates: [], interactions: [], edges: [], mentions: [], imports: [], identities: [], contexts: [], memberships: [], enrichment: [], orgNews: [] });
 
 export type Health = 'overdue' | 'due' | 'soon' | 'ok' | 'none';
 
@@ -215,6 +253,8 @@ export interface Model {
   contexts: Context[];
   /** Person entity id → memberships, primary first. */
   memberships: Map<string, Membership[]>;
+  enrichment: EnrichmentProposal[];
+  orgNews: OrgNewsItem[];
 }
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -282,6 +322,8 @@ export function buildModel(raw: Raw, today: string): Model {
       for (const l of g.values()) l.sort((a, b) => Number(!!b.primary) - Number(!!a.primary));
       return g;
     })(),
+    enrichment: raw.enrichment ?? [],
+    orgNews: raw.orgNews ?? [],
     identities: [...(raw.identities ?? [])].sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0) || a.label.localeCompare(b.label)),
   };
   for (const p of raw.people) {
@@ -301,6 +343,22 @@ function reachOut(m: Model, person: Person, entity: Entity): ReachOut {
   const days = due ? daysBetween(m.today, due) : null;
   const org = person.current_org ? (m.entities.get(person.current_org)?.title ?? null) : null;
   return { person, entity, org, lastTouch, due, days, health: healthOf(days) };
+}
+
+/**
+ * CA-14c: `Scheduled · Tue` when a future `next_touch` (a planned reach-out) exists, or `Scheduled · Tue 2:30 PM`
+ * when `meetingAt` (epoch ms of an upcoming meeting) is given. Read-only: `last_touch` is never rewritten, so a
+ * cancelled meeting reverts to the cadence health by itself. Null when nothing is scheduled.
+ */
+export function scheduledLabel(person: Pick<Person, 'next_touch'>, today: string, meetingAt: number | null = null): string | null {
+  const wd = (d: Date) => d.toLocaleDateString('en-US', { weekday: 'short' });
+  if (meetingAt !== null && meetingAt > Date.parse(`${today}T00:00:00`)) {
+    const d = new Date(meetingAt);
+    const h = d.getHours();
+    return `Scheduled · ${wd(d)} ${h % 12 || 12}:${String(d.getMinutes()).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`;
+  }
+  if (isDate(person.next_touch) && person.next_touch > today) return `Scheduled · ${wd(new Date(`${person.next_touch}T12:00:00`))}`;
+  return null;
 }
 
 /** Today screen: overdue and due within `horizon` days, most overdue first. */
@@ -501,6 +559,11 @@ export interface GraphNode {
   due?: string;
   /** Profile rows for the side panel (0.7.0): the card's YAML fields with live values. */
   info?: [string, string][];
+  /** Discovery Graph v2 (P25-C6): circle, trusted bridge (Inner / Acolyte), health state and hub silhouette. */
+  circle?: Circle | null;
+  trusted?: boolean;
+  health?: HealthState;
+  hub?: boolean;
 }
 export interface GraphLink {
   s: number;
@@ -512,7 +575,11 @@ export interface GraphData {
   generated: string;
   nodes: GraphNode[];
   links: GraphLink[];
+  /** Catch-all hubs (LinkedIn, Baypath) left out of this graph; 0 when `hideCatchAll` is off. */
+  hiddenHubCount: number;
 }
+/** Kinds drawn as a hub (rounded square): places and groups rather than people. Schools are organizations. */
+export const HUB_KINDS: readonly string[] = ['organization', 'role', 'project', 'event', 'group'];
 
 function primaryPoint(m: Model, entityId: string, channels: string[]): string | undefined {
   const list = (m.points.get(entityId) ?? []).filter((c) => channels.includes(c.channel) && c.is_valid !== false);
@@ -521,13 +588,17 @@ function primaryPoint(m: Model, entityId: string, channels: string[]): string | 
 }
 const mentionKey = (s: string) => fold(s).replace(/\s+/g, ' ').trim();
 
-export function graphData(m: Model, opts: { contactInfo?: boolean } = {}): GraphData {
+export function graphData(m: Model, opts: { contactInfo?: boolean; hideCatchAll?: boolean } = {}): GraphData {
   const contactInfo = opts.contactInfo ?? true;
+  // Catch-all hubs (LinkedIn / Baypath) leave the graph only: people and explicit edges stay in the data and on cards.
+  const hidden = new Set<string>();
+  if (opts.hideCatchAll ?? true) for (const e of m.entities.values()) if (isExcludedHub(e.title)) hidden.add(e.id);
   const degree = new Map<string, Set<string>>();
   const pairs = new Map<string, { a: string; b: string; w: number; r: Set<string> }>();
   for (const list of m.out.values()) {
     for (const e of list) {
       if (e.source === e.target || !m.entities.has(e.source) || !m.entities.has(e.target)) continue;
+      if (hidden.has(e.source) || hidden.has(e.target)) continue;
       const [a, b] = e.source < e.target ? [e.source, e.target] : [e.target, e.source];
       const k = `${a}|${b}`;
       const p = pairs.get(k);
@@ -542,7 +613,7 @@ export function graphData(m: Model, opts: { contactInfo?: boolean } = {}): Graph
       }
     }
   }
-  const ents = [...m.entities.values()].map((e) => ({ e, d: degree.get(e.id)?.size ?? 0 }));
+  const ents = [...m.entities.values()].filter((e) => !hidden.has(e.id)).map((e) => ({ e, d: degree.get(e.id)?.size ?? 0 }));
   ents.sort((x, y) => y.d - x.d || x.e.title.localeCompare(y.e.title));
   const nodes: GraphNode[] = [];
   const index = new Map<string, number>();
@@ -550,7 +621,14 @@ export function graphData(m: Model, opts: { contactInfo?: boolean } = {}): Graph
     const n: GraphNode = { id: e.id, t: e.title, k: e.kind, g: e.is_ghost ? 1 : 0, d };
     if (e.seniority) n.sen = e.seniority;
     if (e.relationship) n.rel = e.relationship;
+    if (HUB_KINDS.includes(e.kind)) n.hub = true;
+    const circle = e.kind === 'person' ? circleOf(e) : null;
+    if (circle) {
+      n.circle = circle;
+      n.trusted = circle === 'inner' || circle === 'acolyte';
+    }
     const r = m.reach.get(e.id);
+    if (r && e.kind === 'person') n.health = healthModel(r, m.today).state;
     if (r) {
       if (r.org) n.org = r.org;
       if (r.person.job_title) n.job = r.person.job_title;
@@ -588,7 +666,7 @@ export function graphData(m: Model, opts: { contactInfo?: boolean } = {}): Graph
   for (const p of pairs.values()) link(index.get(p.a)!, index.get(p.b)!, p.w, [...p.r].sort());
 
   // Unlinked names as lightweight nodes, as in the desktop export (hidden in the viewer until enabled).
-  const byTitle = new Map([...m.entities.values()].map((e) => [mentionKey(e.title), e.id]));
+  const byTitle = new Map([...m.entities.values()].filter((e) => !hidden.has(e.id)).map((e) => [mentionKey(e.title), e.id]));
   const mentionDeg = new Map<number, number>();
   for (const mn of [...m.mentions].sort((a, b) => a.entity.localeCompare(b.entity) || a.text.localeCompare(b.text))) {
     const host = index.get(mn.parent ?? mn.entity) ?? index.get(mn.entity);
@@ -610,7 +688,37 @@ export function graphData(m: Model, opts: { contactInfo?: boolean } = {}): Graph
   }
   for (const l of links) for (const i of [l.s, l.t]) if (nodes[i]!.k === 'mention') mentionDeg.set(i, (mentionDeg.get(i) ?? 0) + 1);
   for (const [i, d] of mentionDeg) nodes[i]!.d = d;
-  return { generated: new Date().toISOString(), nodes, links };
+  return { generated: new Date().toISOString(), nodes, links, hiddenHubCount: hidden.size };
+}
+
+/** Node indexes within `hops` steps of `centerIdx` (1 or 2), the centre included: the focus set for the drawer. */
+export function neighborhood(data: GraphData, centerIdx: number, hops: 1 | 2): Set<number> {
+  const out = new Set<number>();
+  if (centerIdx < 0 || centerIdx >= data.nodes.length) return out;
+  const adj = new Map<number, number[]>();
+  const push = (a: number, b: number) => {
+    const list = adj.get(a);
+    if (list) list.push(b);
+    else adj.set(a, [b]);
+  };
+  for (const l of data.links) {
+    push(l.s, l.t);
+    push(l.t, l.s);
+  }
+  out.add(centerIdx);
+  let frontier = [centerIdx];
+  for (let d = 0; d < hops; d++) {
+    const next: number[] = [];
+    for (const a of frontier) {
+      for (const b of adj.get(a) ?? []) {
+        if (out.has(b)) continue;
+        out.add(b);
+        next.push(b);
+      }
+    }
+    frontier = next;
+  }
+  return out;
 }
 
 // ------------------------------------------------------------------ edits (validated before they reach data.*)
@@ -712,6 +820,12 @@ export function consolidatedLinks(m: Model, id: string): LinkRow[] {
   const p = m.personByEntity.get(id);
   if (p?.current_org) add(p.current_org, 'current');
   if (p?.alma_mater) add(p.alma_mater, 'alumni');
+  // C21-2: prior_orgs are former organizations; C21-1: an organization note that names a person.
+  for (const o of asStrings(p?.prior_orgs)) add(o, 'former');
+  const idx = linkIndex(m);
+  for (const o of idx.priorByOrg.get(id) ?? []) add(o, 'former');
+  for (const o of idx.mentionsOf.get(id) ?? []) add(o, 'mentioned');
+  for (const o of idx.mentionedBy.get(id) ?? []) add(o, 'mentioned');
   const out: LinkRow[] = [];
   for (const [other, r] of rows) {
     const strong = [...r.labels].filter((l) => l !== 'mentioned' && l !== 'listed');
@@ -909,6 +1023,7 @@ export function sharedBackground(m: Model, personId: string, limit = 30): Shared
   for (const link of myLinks) {
     const v = link.entity;
     if (v.kind === 'role' || v.kind === 'person' || v.kind === 'note') continue;
+    if (isExcludedHub(v.title)) continue; // LinkedIn / Baypath catch-all hubs (P25-C3)
     const others = consolidatedLinks(m, v.id).filter((r) => r.entity.kind === 'person' && r.entity.id !== personId);
     if (v.kind === 'organization') {
       const myDept = departmentOf(m, v.id, personId);
@@ -1582,7 +1697,8 @@ export function similarPeople(m: Model, name: string, email: string, limit = 5):
 
 /** `/person/<id>?add_email=…` (calendar: an attendee matched by name). */
 export function parsePersonRoute(route: string): { id: string; addEmail: string } | null {
-  const r = /^\/person\/([A-Za-z0-9_-]{1,40})(?:\?(.*))?$/.exec(route);
+  // `/org/<id>` (CA-14) opens an organisation's card the same way: both ids are entity (or person) ids.
+  const r = /^\/(?:person|org)\/([A-Za-z0-9_-]{1,40})(?:\?(.*))?$/.exec(route);
   if (!r) return null;
   const email = (new URLSearchParams(r[2] ?? '').get('add_email') ?? '').trim().toLowerCase().slice(0, 254);
   return { id: r[1]!, addEmail: EMAIL_OK.test(email) ? email : '' };
@@ -1595,4 +1711,829 @@ export function addEmailWrite(m: Model, entityId: string, email: string): Record
   const pts = m.points.get(entityId) ?? [];
   if (pts.some((p) => p.channel === 'email' && (p.value_norm || p.value).toLowerCase() === e)) return null;
   return { entity: entityId, channel: 'email', value: e, value_norm: e, is_primary: !pts.some((p) => p.channel === 'email'), is_valid: true, source: 'calendar' };
+}
+
+// ------------------------------------------------------------------ Model C relationship health (P2-5 S1, P25-C1/C2)
+export type Circle = 'inner' | 'acolyte' | 'active' | 'warm' | 'network' | 'dormant';
+export const CIRCLES: readonly Circle[] = ['inner', 'acolyte', 'active', 'warm', 'network', 'dormant'];
+/** Default rhythm per circle in days; `dormant` is exempt from decay pressure. */
+export const CIRCLE_CADENCE: Record<Circle, number | null> = { inner: 21, acolyte: 180, active: 45, warm: 120, network: 365, dormant: null };
+/** Slow-decay ceiling: an Acolyte stays "Cooling" until 1.50 x its rhythm; everyone else until 1.15. */
+export const COOLING_CEILING: Record<Circle, number> = { inner: 1.15, acolyte: 1.5, active: 1.15, warm: 1.15, network: 1.15, dormant: 1.15 };
+export const CIRCLE_LABEL: Record<Circle, string> = { inner: 'Inner', acolyte: 'Acolyte', active: 'Active', warm: 'Warm', network: 'Network', dormant: 'Dormant' };
+
+/** The entity's circle from its `relationship` value (case, spacing and a trailing "circle" ignored), else null. */
+export function circleOf(e: Entity): Circle | null {
+  const v = (e.relationship ?? '').trim().toLowerCase().replace(/[\s_-]+/g, ' ').replace(/ circle$/, '');
+  return (CIRCLES as readonly string[]).includes(v) ? (v as Circle) : null;
+}
+
+export type HealthState = 'strong' | 'cooling' | 'at-risk' | 'unscheduled' | 'dormant';
+export interface HealthModel {
+  state: HealthState;
+  circle: Circle | null;
+  cadenceDays: number | null;
+  daysSinceTouch: number | null;
+  ratio: number | null;
+  overdueDays: number;
+  label: string;
+  detail: string;
+  isTrusted: boolean;
+}
+const HEALTH_LABEL: Record<HealthState, string> = { strong: 'Strong', cooling: 'Cooling', 'at-risk': 'At Risk', unscheduled: 'Unscheduled', dormant: 'Dormant' };
+
+/** Model C: how far the time since the last touch is through the person's rhythm (their cadence, else the circle's default). */
+export function healthModel(r: ReachOut, today: string): HealthModel {
+  const circle = circleOf(r.entity);
+  const own = typeof r.person.cadence_days === 'number' && r.person.cadence_days > 0 ? r.person.cadence_days : null;
+  const cadenceDays = own ?? (circle ? CIRCLE_CADENCE[circle] : null);
+  const isTrusted = circle === 'inner' || circle === 'acolyte';
+  const days = r.lastTouch && isDate(r.lastTouch) ? Math.max(0, daysBetween(r.lastTouch, today)) : null;
+  const base = { circle, cadenceDays, daysSinceTouch: days, isTrusted };
+  if (circle === 'dormant') return { ...base, state: 'dormant', ratio: null, overdueDays: 0, label: HEALTH_LABEL.dormant, detail: 'dormant, no reminders' };
+  if (r.person.no_reach_out || days === null || !cadenceDays) {
+    const detail = r.person.no_reach_out ? 'reach-out is off' : days === null ? 'no touch logged yet' : 'no rhythm set';
+    return { ...base, state: 'unscheduled', ratio: null, overdueDays: 0, label: HEALTH_LABEL.unscheduled, detail };
+  }
+  const ratio = days / cadenceDays;
+  const overdueDays = Math.max(0, days - cadenceDays);
+  const ceiling = circle ? COOLING_CEILING[circle] : 1.15;
+  if (ratio <= 0.8) return { ...base, state: 'strong', ratio, overdueDays, label: HEALTH_LABEL.strong, detail: 'on track' };
+  if (ratio <= ceiling) return { ...base, state: 'cooling', ratio, overdueDays, label: HEALTH_LABEL.cooling, detail: circle === 'acolyte' ? 'check-in due, no rush' : 'check in soon' };
+  return { ...base, state: 'at-risk', ratio, overdueDays, label: HEALTH_LABEL['at-risk'], detail: `overdue by ${overdueDays} ${overdueDays === 1 ? 'day' : 'days'}` };
+}
+
+/** "Every 180 days, from Acolyte" / "Every 30 days, set by you" for the card header. */
+export function cadenceNote(h: HealthModel, r: ReachOut): string | null {
+  if (!h.cadenceDays) return null;
+  const own = typeof r.person.cadence_days === 'number' && r.person.cadence_days > 0;
+  return `Every ${h.cadenceDays} days, ${own || !h.circle ? 'set by you' : `from ${CIRCLE_LABEL[h.circle]}`}`;
+}
+
+/** Time since last contact for a row: "Today", "12d ago", "4mo ago", "1y ago", "Never"; future dates read as today. */
+export function formatRecency(lastTouch: string | null, today: string): { text: string; sr: string } {
+  if (!lastTouch || !isDate(lastTouch)) return { text: 'Never', sr: 'Never contacted' };
+  const d = daysBetween(lastTouch, today);
+  if (d <= 0) return { text: 'Today', sr: 'Last contact today' };
+  if (d < 60) return { text: `${d}d ago`, sr: `Last contact ${d} ${d === 1 ? 'day' : 'days'} ago` };
+  if (d < 365) {
+    const n = Math.min(11, Math.floor(d / 30));
+    return { text: `${n}mo ago`, sr: `Last contact ${n} months ago` };
+  }
+  const y = Math.floor(d / 365);
+  return { text: `${y}y ago`, sr: `Last contact ${y} ${y === 1 ? 'year' : 'years'} ago` };
+}
+
+/** The three seniority levels that get a badge on rows and cards. */
+export function executiveBadge(e: Entity): 'C-Suite' | 'VP' | 'Director' | null {
+  const s = seniorityOf(e);
+  return s === 'C-Suite' || s === 'VP' || s === 'Director' ? s : null;
+}
+
+// ------------------------------------------------------------------ org enrichment and news (P25-C8)
+/** Proposed (not yet decided) facts for an organization. */
+export function proposedFactsFor(m: Model, orgEntityId: string): EnrichmentProposal[] {
+  return m.enrichment.filter((x) => x.entity === orgEntityId && x.status === 'proposed' && !x.deleted);
+}
+
+/** Display host of an https: URL (`www.` stripped, ≤ 30 chars), or '' when the URL is not https. */
+export function newsHost(url: string): string {
+  try {
+    const u = new URL(url);
+    return u.protocol === 'https:' && !u.username && !u.password ? u.hostname.replace(/^www\./, '').slice(0, 30) : '';
+  } catch {
+    return '';
+  }
+}
+
+/** An organization's headlines, newest first. Only items with an https: URL get a host (and so a tap target). */
+export function orgNewsFor(m: Model, orgEntityId: string): OrgNewsItem[] {
+  return m.orgNews
+    .filter((n) => n.org_entity === orgEntityId && !n.deleted && typeof n.title === 'string' && n.title.trim())
+    .map((n) => ({ ...n, host: newsHost(String(n.url ?? '')) }))
+    .sort((a, b) => (a.published_at < b.published_at ? 1 : a.published_at > b.published_at ? -1 : 0));
+}
+
+export interface NewsSinceTouch {
+  items: OrgNewsItem[];
+  /** Fallback headlines (up to 5) for "Show latest headlines" when nothing is newer than the last touch. */
+  latest: OrgNewsItem[];
+  mode: 'since_touch' | 'latest' | 'caught_up' | 'disabled' | 'no_org';
+  lastTouch: string | null;
+  orgEntityId: string | null;
+  orgTitle: string | null;
+}
+
+/**
+ * "News since last touch" (D03 §D.2): every headline of the person's current org published strictly
+ * after their last touch (date granularity), or the latest 5 when no touch was ever logged.
+ */
+export function orgNewsSinceTouch(m: Model, personEntityId: string): NewsSinceTouch {
+  const lastTouch = m.reach.get(personEntityId)?.lastTouch ?? null;
+  const orgEntityId = m.personByEntity.get(personEntityId)?.current_org || null;
+  if (!orgEntityId) return { items: [], latest: [], mode: 'no_org', lastTouch, orgEntityId: null, orgTitle: null };
+  const orgTitle = m.entities.get(orgEntityId)?.title ?? m.orgByEntity.get(orgEntityId)?.name ?? null;
+  if (!m.orgByEntity.get(orgEntityId)?.news_enabled) return { items: [], latest: [], mode: 'disabled', lastTouch, orgEntityId, orgTitle };
+  const all = orgNewsFor(m, orgEntityId);
+  const latest = all.slice(0, 5);
+  if (!lastTouch) return { items: latest, latest, mode: latest.length ? 'latest' : 'caught_up', lastTouch, orgEntityId, orgTitle };
+  const items = all.filter((n) => String(n.published_at).slice(0, 10) > lastTouch);
+  return { items, latest, mode: items.length ? 'since_touch' : 'caught_up', lastTouch, orgEntityId, orgTitle };
+}
+
+// ------------------------------------------------------------------ catch-all hubs (P25-C3)
+const EXCLUDED_HUBS = new Set(['linkedin', 'linkedin network', 'linkedin content', 'baypath', 'baypath content', 'baypath humane society']);
+/** LinkedIn and Baypath catch-all hubs: everyone is "connected" through them, so they never count as shared background. */
+export const isExcludedHub = (title: string): boolean => EXCLUDED_HUBS.has(title.trim().replace(/\s+/g, ' ').toLowerCase());
+
+// ------------------------------------------------------------------ cleanup candidates (P25-C4)
+export interface DuplicatePair {
+  key: string;
+  kind: 'person' | 'organization';
+  a: Entity;
+  b: Entity;
+  reason: string;
+}
+export const pairKey = (a: string, b: string): string => (a < b ? `${a}|${b}` : `${b}|${a}`);
+
+const ORG_SUFFIX = /\b(incorporated|inc|llc|llp|ltd|limited|corp|corporation|co|company|plc|gmbh)\b/g;
+const orgKey = (s: string) => fold(s).replace(/&/g, ' and ').replace(ORG_SUFFIX, ' ').replace(/[^a-z0-9]+/g, ' ').trim();
+const emailsOf = (m: Model, id: string) => (m.points.get(id) ?? []).filter((p) => p.channel === 'email').map((p) => (p.value_norm || p.value).trim().toLowerCase()).filter(Boolean);
+
+/** Possible duplicate people (same email, same or similar name) and organizations (same name key or domain). */
+export function findDuplicatePairs(m: Model, dismissed: Set<string> = new Set()): DuplicatePair[] {
+  const found = new Map<string, DuplicatePair>();
+  const add = (kind: DuplicatePair['kind'], x: string, y: string, reason: string) => {
+    const a = m.entities.get(x), b = m.entities.get(y);
+    const key = pairKey(x, y);
+    if (!a || !b || x === y || dismissed.has(key) || found.has(key)) return;
+    found.set(key, a.title.localeCompare(b.title) <= 0 ? { key, kind, a, b, reason } : { key, kind, a: b, b: a, reason });
+  };
+  const people = [...m.personByEntity.values()].filter((p) => m.entities.get(p.entity) && !m.entities.get(p.entity)!.is_ghost);
+  const byEmail = new Map<string, string[]>();
+  for (const p of people) for (const em of new Set(emailsOf(m, p.entity))) byEmail.set(em, [...(byEmail.get(em) ?? []), p.entity]);
+  for (const ids of byEmail.values()) for (let i = 0; i < ids.length; i++) for (let j = i + 1; j < ids.length; j++) add('person', ids[i]!, ids[j]!, 'Same email');
+  // Names: bucket by surname so this stays cheap on a few thousand people.
+  const bySurname = new Map<string, { id: string; words: string[]; org?: string }[]>();
+  for (const p of people) {
+    const words = personNameKey(p.display_name || m.entities.get(p.entity)!.title).split(' ').filter(Boolean);
+    if (!words.length) continue;
+    const last = words[words.length - 1]!;
+    bySurname.set(last, [...(bySurname.get(last) ?? []), { id: p.entity, words, org: p.current_org }]);
+  }
+  for (const list of bySurname.values()) {
+    for (let i = 0; i < list.length; i++) {
+      for (let j = i + 1; j < list.length; j++) {
+        const x = list[i]!, y = list[j]!;
+        if (x.words.join(' ') === y.words.join(' ')) add('person', x.id, y.id, 'Same name');
+        else if (x.words.length > 1 && y.words.length > 1 && x.words[0] === y.words[0]) add('person', x.id, y.id, 'Same first and last name');
+        else if (x.words.length > 1 && y.words.length > 1 && x.words[0]![0] === y.words[0]![0] && x.org && x.org === y.org) add('person', x.id, y.id, 'Similar name, same org');
+      }
+    }
+  }
+  const orgs = [...m.entities.values()].filter((e) => e.kind === 'organization' && !e.is_ghost);
+  const byName = new Map<string, string[]>();
+  const byDomain = new Map<string, string[]>();
+  for (const e of orgs) {
+    const k = orgKey(e.title);
+    if (k) byName.set(k, [...(byName.get(k) ?? []), e.id]);
+    const d = m.orgByEntity.get(e.id)?.domain?.trim().toLowerCase().replace(/^www\./, '');
+    if (d) byDomain.set(d, [...(byDomain.get(d) ?? []), e.id]);
+  }
+  for (const [map, why] of [[byName, 'Same name'], [byDomain, 'Same website']] as const) {
+    for (const ids of map.values()) for (let i = 0; i < ids.length; i++) for (let j = i + 1; j < ids.length; j++) add('organization', ids[i]!, ids[j]!, why);
+  }
+  return [...found.values()].sort((p, q) => p.a.title.localeCompare(q.a.title) || p.b.title.localeCompare(q.b.title));
+}
+
+/** People with no email or phone, or no organization (ghosts included: they are stubs by definition). */
+export function findMissingDetails(m: Model): { entity: Entity; reason: string }[] {
+  const out: { entity: Entity; reason: string }[] = [];
+  for (const e of m.entities.values()) {
+    if (e.kind !== 'person') continue;
+    const p = m.personByEntity.get(e.id);
+    const missing: string[] = [];
+    if (!(m.points.get(e.id) ?? []).some((c) => ['email', 'phone', 'google_voice', 'whatsapp'].includes(c.channel))) missing.push('No email or phone');
+    if (!p?.current_org || !m.entities.has(p.current_org)) missing.push('no org');
+    if (missing.length) out.push({ entity: e, reason: missing.join(', ').replace(/^./, (c) => c.toUpperCase()) });
+  }
+  return out.sort((a, b) => a.entity.title.localeCompare(b.entity.title));
+}
+
+/** Organizations nobody works at or is linked to: no people, no edges. */
+export function findOrphanedOrgs(m: Model): Entity[] {
+  const used = new Set<string>();
+  for (const p of m.personByEntity.values()) {
+    if (p.current_org) used.add(p.current_org);
+    if (p.alma_mater) used.add(p.alma_mater);
+  }
+  for (const n of m.nodeByEntity.values()) if (n.org) used.add(n.org);
+  return [...m.entities.values()].filter((e) => e.kind === 'organization' && !used.has(e.id) && !(m.out.get(e.id)?.length) && !(m.in.get(e.id)?.length)).sort((a, b) => a.title.localeCompare(b.title));
+}
+
+// ------------------------------------------------------------------ lossless merge (P25-C4, T-95)
+export type MergeFieldKey = 'name' | 'job_title' | 'org' | 'alma_mater' | 'location' | 'preferred_channel' | 'how_met' | 'met_on' | 'department' | 'last_touch' | 'next_touch' | 'cadence' | 'circle' | 'seniority' | 'status' | 'industry' | 'website' | 'domain' | 'hq_location' | 'relationship_tier';
+/** `true` takes the absorbed record's value for that field ("Use B's value"). */
+export type MergeOverrides = Record<MergeFieldKey, boolean>;
+
+/** Collection names as the bridge knows them (`contacts_entities`…). */
+export type CollectionName = (typeof COLLECTIONS)[CollectionKey];
+export type MergeWrite =
+  | { op: 'update'; collection: CollectionName; id: string; data: Record<string, unknown> }
+  | { op: 'create'; collection: CollectionName; id: string; data: Record<string, unknown> }
+  | { op: 'delete'; collection: CollectionName; id: string };
+
+export interface MergeFieldDiff {
+  key: MergeFieldKey;
+  label: string;
+  /** What each side shows (names for references, text for the rest). */
+  a: string;
+  b: string;
+  result: string;
+  /** 'same' (equal or B empty), 'added' (A empty, B fills it), 'kept' (A wins a conflict), 'b' (B's value chosen), 'newer' (last touch). */
+  outcome: 'same' | 'added' | 'kept' | 'b' | 'newer';
+  conflict: boolean;
+}
+export interface MergePlan {
+  kind: 'person' | 'organization';
+  survivor: Entity;
+  absorbed: Entity;
+  fields: MergeFieldDiff[];
+  counts: { interactions: number; edges: number; points: number; dates: number; memberships: number; mentions: number; selfLoopsRemoved: number; peopleMoved: number };
+  /** Identical records dropped instead of moved. */
+  dropped: { points: number; edges: number; memberships: number };
+  peopleMoving: string[];
+  aliasesAdded: string[];
+  tagsAdded: string[];
+  /** The survivor's note after the merge, or null when the absorbed note is empty. */
+  notesPreview: string | null;
+  writes: MergeWrite[];
+  /** Reverses `writes` (8 s Undo): re-creates the absorbed records with their ids, then restores earlier values. */
+  undoWrites: MergeWrite[];
+}
+
+const strippable = (c: number) => c <= 8 || c === 0x0b || c === 0x0c || (c >= 0x0e && c <= 0x1f) || (c >= 0x7f && c <= 0x9f) || (c >= 0x200b && c <= 0x200f) || (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069) || c === 0xfeff;
+/** Control and bidi characters removed (T-95): merged text stays inert and readable. */
+const clean = (s: string) => [...s].filter((ch) => !strippable(ch.charCodeAt(0))).join('');
+const str = (v: unknown) => (v === null || v === undefined ? '' : String(v)).trim();
+
+function stripVersion(rec: Base): Record<string, unknown> {
+  const { id: _id, version: _v, ...rest } = rec as unknown as Record<string, unknown>;
+  return rest;
+}
+
+/** Which of two records to keep by default: the later last touch, then the one with more filled-in details. Returns [survivor, absorbed]. */
+export function defaultSurvivor(m: Model, x: string, y: string): [string, string] {
+  const filled = (id: string) => {
+    const p = m.personByEntity.get(id), o = m.orgByEntity.get(id), e = m.entities.get(id);
+    const vals = [...Object.values(p ?? {}), ...Object.values(o ?? {}), e?.body, e?.seniority, e?.relationship];
+    return vals.filter((v) => v !== undefined && v !== null && v !== '').length + (m.points.get(id)?.length ?? 0) + (m.interactions.get(id)?.length ?? 0);
+  };
+  const lx = m.reach.get(x)?.lastTouch ?? '', ly = m.reach.get(y)?.lastTouch ?? '';
+  if (lx !== ly) return lx > ly ? [x, y] : [y, x];
+  return filled(y) > filled(x) ? [y, x] : [x, y];
+}
+
+export function planMerge(m: Model, survivorId: string, absorbedId: string, today: string, overrides: Partial<MergeOverrides> = {}): { ok: true; plan: MergePlan } | { ok: false; error: string } {
+  const A = m.entities.get(survivorId);
+  const B = m.entities.get(absorbedId);
+  if (!A || !B) return { ok: false, error: 'One of these records is no longer in Contacts.' };
+  if (survivorId === absorbedId) return { ok: false, error: 'Pick two different records.' };
+  if (A.kind !== B.kind || (A.kind !== 'person' && A.kind !== 'organization')) return { ok: false, error: 'Only two people or two organizations can be merged.' };
+  const kind = A.kind;
+  const pA = m.personByEntity.get(survivorId), pB = m.personByEntity.get(absorbedId);
+  const oA = m.orgByEntity.get(survivorId), oB = m.orgByEntity.get(absorbedId);
+  const titleOf = (id: string) => (id ? (m.entities.get(id)?.title ?? '') : '');
+
+  const writes: MergeWrite[] = [];
+  const restores: MergeWrite[] = [];
+  const recreates: MergeWrite[] = [];
+  const update = (collection: CollectionName, rec: Base, data: Record<string, unknown>) => {
+    if (!Object.keys(data).length) return;
+    writes.push({ op: 'update', collection, id: rec.id, data });
+    const before: Record<string, unknown> = {};
+    for (const k of Object.keys(data)) before[k] = (rec as unknown as Record<string, unknown>)[k] ?? (Array.isArray(data[k]) ? [] : '');
+    restores.push({ op: 'update', collection, id: rec.id, data: before });
+  };
+  const remove = (collection: CollectionName, rec: Base) => {
+    writes.push({ op: 'delete', collection, id: rec.id });
+    recreates.push({ op: 'create', collection, id: rec.id, data: stripVersion(rec) });
+  };
+
+  // ---- scalar fields
+  const fields: MergeFieldDiff[] = [];
+  const entityPatch: Record<string, unknown> = {};
+  const recPatch: Record<string, unknown> = {}; // on the survivor's person / organization record
+  const scalar = (key: MergeFieldKey, label: string, a: string, b: string, show: (v: string) => string, apply: (v: string) => void, newer = false) => {
+    const conflict = !!a && !!b && a !== b;
+    let take = a;
+    let outcome: MergeFieldDiff['outcome'] = 'same';
+    if (!b || a === b) take = a;
+    else if (!a) [take, outcome] = [b, 'added'];
+    else if (overrides[key]) [take, outcome] = [b, 'b'];
+    else if (newer) [take, outcome] = [b > a ? b : a, 'newer'];
+    else outcome = 'kept';
+    if (take !== a) apply(take);
+    if (a || b) fields.push({ key, label, a: show(a), b: show(b), result: show(take), outcome, conflict });
+  };
+  const same = (v: string) => v;
+  if (kind === 'person') {
+    scalar('name', 'Name', A.title, B.title, same, (v) => {
+      Object.assign(entityPatch, { title: v, title_key: v.toLowerCase() });
+      recPatch.display_name = v;
+    });
+    const pf = (key: MergeFieldKey, label: string, field: 'job_title' | 'current_org' | 'alma_mater' | 'department' | 'location' | 'preferred_channel' | 'how_met' | 'met_on' | 'next_touch', show: (v: string) => string = same) =>
+      scalar(key, label, str(pA?.[field]), str(pB?.[field]), show, (v) => (recPatch[field] = v));
+    pf('job_title', 'Job title', 'job_title');
+    pf('org', 'Organization', 'current_org', titleOf);
+    pf('alma_mater', 'School', 'alma_mater', titleOf);
+    pf('department', 'Department', 'department');
+    pf('location', 'Location', 'location');
+    pf('preferred_channel', 'Preferred channel', 'preferred_channel');
+    pf('how_met', 'How met', 'how_met');
+    pf('met_on', 'Met on', 'met_on');
+    const lastA = m.reach.get(survivorId)?.lastTouch ?? '', lastB = m.reach.get(absorbedId)?.lastTouch ?? '';
+    scalar('last_touch', 'Last contact', lastA, lastB, (v) => (v ? formatRecency(v, today).text : ''), (v) => (recPatch.last_touch = v), true);
+    pf('next_touch', 'Next touch', 'next_touch');
+    scalar('cadence', 'Cadence', pA?.cadence_days ? String(pA.cadence_days) : '', pB?.cadence_days ? String(pB.cadence_days) : '', (v) => (v ? `${v} days` : ''), (v) => (recPatch.cadence_days = Number(v)));
+    scalar('circle', 'Circle', str(A.relationship), str(B.relationship), same, (v) => (entityPatch.relationship = v));
+    scalar('seniority', 'Seniority', str(A.seniority), str(B.seniority), (v) => (v ? (seniorityOf({ ...A, seniority: v }) ?? v) : ''), (v) => (entityPatch.seniority = v));
+    scalar('status', 'Status', str(A.status), str(B.status), same, (v) => (entityPatch.status = v));
+    if (pA?.no_reach_out && pB && !pB.no_reach_out && recPatch.cadence_days) recPatch.no_reach_out = false;
+  } else {
+    scalar('name', 'Name', A.title, B.title, same, (v) => {
+      Object.assign(entityPatch, { title: v, title_key: v.toLowerCase() });
+      recPatch.name = v;
+    });
+    const of = (key: MergeFieldKey, label: string, field: 'industry' | 'website' | 'domain' | 'hq_location' | 'relationship_tier') => scalar(key, label, str(oA?.[field]), str(oB?.[field]), same, (v) => (recPatch[field] = v));
+    of('industry', 'Industry', 'industry');
+    of('website', 'Website', 'website');
+    of('domain', 'Domain', 'domain');
+    of('hq_location', 'HQ', 'hq_location');
+    of('relationship_tier', 'Relationship', 'relationship_tier');
+    scalar('circle', 'Circle', str(A.relationship), str(B.relationship), same, (v) => (entityPatch.relationship = v));
+  }
+
+  // ---- lists: aliases, tags, attributes, front matter, note
+  const uniqCI = (xs: string[]) => {
+    const seen = new Set<string>();
+    return xs.filter((x) => x && !seen.has(x.toLowerCase()) && !!seen.add(x.toLowerCase()));
+  };
+  const finalTitle = str(entityPatch.title ?? A.title).toLowerCase();
+  const aliasesA = uniqCI(asStrings(A.aliases));
+  const aliasesAll = uniqCI([...aliasesA, ...asStrings(B.aliases), B.title]).filter((x) => x.toLowerCase() !== finalTitle || aliasesA.includes(x));
+  const aliasesAdded = aliasesAll.filter((x) => !aliasesA.some((y) => y.toLowerCase() === x.toLowerCase()));
+  if (aliasesAdded.length) entityPatch.aliases = aliasesAll;
+  const tagsA = uniqCI(asStrings(A.tags));
+  const tagsAll = uniqCI([...tagsA, ...asStrings(B.tags)]);
+  const tagsAdded = tagsAll.filter((x) => !tagsA.some((y) => y.toLowerCase() === x.toLowerCase()));
+  if (tagsAdded.length) entityPatch.tags = tagsAll;
+  const attrs = (e: Entity) => (Array.isArray(e.attributes) ? (e.attributes as { key?: unknown; ordinal?: unknown; value?: unknown }[]) : []);
+  const attrA = attrs(A);
+  const attrNew = attrs(B).filter((b) => !attrA.some((a) => a.key === b.key && str(a.value) === str(b.value)));
+  if (attrNew.length) {
+    const base = attrA.reduce((mx, a) => Math.max(mx, Number(a.ordinal ?? 0)), -1) + 1;
+    entityPatch.attributes = [...attrA, ...attrNew.map((b, i) => ({ ...b, ordinal: base + i }))];
+  }
+  const fmA = frontmatterOf(A), fmB = frontmatterOf(B);
+  const fmNew = Object.keys(fmB).filter((k) => !(k in fmA));
+  if (fmNew.length) entityPatch.frontmatter = { ...fmA, ...Object.fromEntries(fmNew.map((k) => [k, fmB[k]])) };
+  const bodyB = clean(B.body ?? '').trim();
+  let notesPreview: string | null = null;
+  if (bodyB) {
+    const bodyA = clean(A.body ?? '').replace(/\s+$/, '');
+    notesPreview = `${bodyA}\n\n--- Merged from ${clean(B.title)}, ${today} ---\n\n${bodyB}`;
+    entityPatch.body = notesPreview;
+  }
+  update(COLLECTIONS.entities, A, entityPatch);
+  if (kind === 'person' && pA) update(COLLECTIONS.people, pA, recPatch);
+  else if (kind === 'organization' && oA) update(COLLECTIONS.organizations, oA, recPatch);
+
+  // ---- re-pointing
+  const counts = { interactions: 0, edges: 0, points: 0, dates: 0, memberships: 0, mentions: 0, selfLoopsRemoved: 0, peopleMoved: 0 };
+  const dropped = { points: 0, edges: 0, memberships: 0 };
+  for (const i of m.interactions.get(absorbedId) ?? []) {
+    update(COLLECTIONS.interactions, i, { entity: survivorId });
+    counts.interactions++;
+  }
+  for (const d of m.dates.get(absorbedId) ?? []) {
+    update(COLLECTIONS.dates, d, { entity: survivorId });
+    counts.dates++;
+  }
+  const ptKey = (c: ContactPoint) => `${c.channel}|${(c.value_norm || c.value).trim().toLowerCase()}`;
+  const have = new Set((m.points.get(survivorId) ?? []).map(ptKey));
+  const primaryChannels = new Set((m.points.get(survivorId) ?? []).filter((c) => c.is_primary).map((c) => c.channel));
+  for (const c of m.points.get(absorbedId) ?? []) {
+    const k = ptKey(c);
+    if (have.has(k)) {
+      remove(COLLECTIONS.points, c);
+      dropped.points++;
+      continue;
+    }
+    have.add(k);
+    update(COLLECTIONS.points, c, { entity: survivorId, ...(c.is_primary && primaryChannels.has(c.channel) ? { is_primary: false } : {}) });
+    counts.points++;
+  }
+  for (const mn of m.mentions) {
+    const data: Record<string, unknown> = {};
+    if (mn.entity === absorbedId) data.entity = survivorId;
+    if (mn.parent === absorbedId) data.parent = survivorId;
+    if (Object.keys(data).length) {
+      update(COLLECTIONS.mentions, mn, data);
+      counts.mentions++;
+    }
+  }
+  if (kind === 'person') {
+    const haveCtx = new Set((m.memberships.get(survivorId) ?? []).map((x) => x.context));
+    const havePrimary = (m.memberships.get(survivorId) ?? []).some((x) => x.primary);
+    for (const ms of m.memberships.get(absorbedId) ?? []) {
+      if (haveCtx.has(ms.context)) {
+        remove(COLLECTIONS.memberships, ms);
+        dropped.memberships++;
+      } else {
+        haveCtx.add(ms.context);
+        update(COLLECTIONS.memberships, ms, { person: survivorId, ...(ms.primary && havePrimary ? { primary: false } : {}) });
+        counts.memberships++;
+      }
+    }
+  }
+  // Edges: every edge touching the absorbed record moves; self-loops and exact duplicates are dropped.
+  const touching = new Map<string, Edge>();
+  for (const e of [...(m.out.get(absorbedId) ?? []), ...(m.in.get(absorbedId) ?? [])]) touching.set(e.id, e);
+  const sig = (s: string, t: string, r: string) => `${s}|${t}|${r}`;
+  const edgeSeen = new Set<string>();
+  for (const list of m.out.values()) for (const e of list) if (!touching.has(e.id)) edgeSeen.add(sig(e.source, e.target, e.relation));
+  for (const e of [...touching.values()].sort((x, y) => x.id.localeCompare(y.id))) {
+    const s = e.source === absorbedId ? survivorId : e.source;
+    const t = e.target === absorbedId ? survivorId : e.target;
+    if (s === t) {
+      remove(COLLECTIONS.edges, e);
+      counts.selfLoopsRemoved++;
+    } else if (edgeSeen.has(sig(s, t, e.relation))) {
+      remove(COLLECTIONS.edges, e);
+      dropped.edges++;
+    } else {
+      edgeSeen.add(sig(s, t, e.relation));
+      update(COLLECTIONS.edges, e, { source: s, target: t });
+      counts.edges++;
+    }
+  }
+  // References from other records.
+  const peopleMoving: string[] = [];
+  for (const p of m.personByEntity.values()) {
+    if (p === pA || p === pB) continue;
+    const data: Record<string, unknown> = {};
+    if (p.current_org === absorbedId) {
+      data.current_org = survivorId;
+      counts.peopleMoved++;
+      peopleMoving.push(titleOf(p.entity));
+    }
+    if (p.alma_mater === absorbedId) data.alma_mater = survivorId;
+    update(COLLECTIONS.people, p, data);
+  }
+  peopleMoving.sort((x, y) => x.localeCompare(y));
+  const swap = (ids: string[]) => [...new Set(ids.map((x) => (x === absorbedId ? survivorId : x)))];
+  for (const o of m.orgByEntity.values()) {
+    if (o === oA || o === oB || !(o.departments ?? []).some((d) => d.people.includes(absorbedId))) continue;
+    update(COLLECTIONS.organizations, o, { departments: (o.departments ?? []).map((d) => ({ name: d.name, people: swap(d.people) })) });
+  }
+  if (kind === 'organization') {
+    for (const n of m.nodeByEntity.values()) if (n.org === absorbedId) update(COLLECTIONS.nodes, n, { org: survivorId });
+    for (const c of m.contexts) if ((c.orgs ?? []).includes(absorbedId)) update(COLLECTIONS.contexts, c, { orgs: swap(c.orgs ?? []) });
+    const dB = oB?.departments ?? [];
+    if (dB.length && oA) {
+      const merged = (oA.departments ?? []).map((d) => ({ name: d.name, people: [...d.people] }));
+      for (const d of dB) {
+        const into = merged.find((x) => x.name.toLowerCase() === d.name.toLowerCase());
+        if (into) into.people = [...new Set([...into.people, ...d.people])];
+        else merged.push({ name: d.name, people: [...d.people] });
+      }
+      update(COLLECTIONS.organizations, oA, { departments: merged });
+    }
+  }
+
+  // ---- soft-delete the absorbed record (ADR-005: restorable for 14 days)
+  if (pB) remove(COLLECTIONS.people, pB);
+  if (oB) remove(COLLECTIONS.organizations, oB);
+  remove(COLLECTIONS.entities, B);
+
+  // Undo: bring the absorbed records back first (entity before its person / org), then put every earlier value back.
+  const entityFirst = (w: MergeWrite) => (w.collection === COLLECTIONS.entities ? 0 : 1);
+  const undoWrites = [...recreates.slice().sort((x, y) => entityFirst(x) - entityFirst(y)), ...restores.reverse()];
+  return { ok: true, plan: { kind, survivor: A, absorbed: B, fields, counts, dropped, peopleMoving, aliasesAdded, tagsAdded, notesPreview, writes, undoWrites } };
+}
+
+// ------------------------------------------------------------------ Obsidian-style editing (P2-5 S2, T-94)
+/**
+ * Note text is plain text only: C0/C1 control characters (except newline and tab) and Unicode
+ * bidirectional overrides/marks are removed before it is saved or shown (T-94).
+ */
+export function sanitizeNoteText(raw: string): string {
+  // eslint-disable-next-line no-control-regex
+  return String(raw ?? '').replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F‎‏‪-‮⁦-⁩]/g, '');
+}
+
+const WIKILINK_NAME_MAX = 200;
+const normName = (s: string) => s.trim().replace(/\s+/g, ' ');
+/** `[[Target]]` and `[[Target|Alias]]` targets, unique (case and spacing ignored), in order of first use. */
+export function extractWikilinks(body: string): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const match of sanitizeNoteText(body).matchAll(/\[\[([^[\]\n]*)\]\]/g)) {
+    const name = normName((match[1] ?? '').split('|')[0] ?? '').slice(0, WIKILINK_NAME_MAX);
+    if (!name) continue;
+    const key = name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(name);
+  }
+  return out;
+}
+
+export interface WikilinkPlan {
+  resolved: { name: string; targetId: string; kind: string }[];
+  unresolved: string[];
+  /** Edges to create to entities that already exist (stub edges are made after their stub exists). */
+  addEdges: { source: string; target: string; relation: 'mentions'; origin: 'body' }[];
+  createStubs: { name: string; kind: 'person'; title: string; title_key: string; is_ghost: true }[];
+  /** Only `origin: 'body'` edges that the note no longer references. */
+  removeEdgeIds: string[];
+}
+/** What saving this note body does to `contacts_edges` and to stub entities. */
+export function planWikilinkSync(m: Model, entityId: string, body: string): WikilinkPlan {
+  const names = extractWikilinks(body);
+  const resolved: WikilinkPlan['resolved'] = [];
+  const unresolved: string[] = [];
+  for (const name of names) {
+    const id = findByTitle(m, name);
+    const e = id ? m.entities.get(id) : undefined;
+    if (id && e) resolved.push({ name, targetId: id, kind: e.kind });
+    else unresolved.push(name);
+  }
+  const existing = m.out.get(entityId) ?? [];
+  const wanted = new Set(resolved.map((r) => r.targetId));
+  const addEdges: WikilinkPlan['addEdges'] = [];
+  for (const r of resolved) {
+    if (r.targetId === entityId) continue;
+    if (existing.some((x) => x.target === r.targetId && x.relation === 'mentions')) continue;
+    addEdges.push({ source: entityId, target: r.targetId, relation: 'mentions', origin: 'body' });
+  }
+  const createStubs = unresolved.map((name) => ({ name, kind: 'person' as const, title: name, title_key: name.toLowerCase(), is_ghost: true as const }));
+  const removeEdgeIds = existing.filter((x) => x.origin === 'body' && !wanted.has(x.target)).map((x) => x.id);
+  return { resolved, unresolved, addEdges, createStubs, removeEdgeIds };
+}
+
+// ------------------------------------------------------------------ Contacts v2.1 (SA-2026-007 §15, Sprint P2-5c)
+interface LinkIndex {
+  /** Organization entity → people (entity ids) whose prior_orgs name it. */
+  priorByOrg: Map<string, string[]>;
+  /** Organization entity → people its notes mention (mentions edges, or contacts_mentions resolved by name). */
+  mentionsOf: Map<string, string[]>;
+  /** Person entity → organizations that mention them. */
+  mentionedBy: Map<string, string[]>;
+}
+const linkIndexes = new WeakMap<Model, LinkIndex>();
+
+function linkIndex(m: Model): LinkIndex {
+  const hit = linkIndexes.get(m);
+  if (hit) return hit;
+  const priorByOrg = new Map<string, string[]>();
+  const mentionsOf = new Map<string, string[]>();
+  const mentionedBy = new Map<string, string[]>();
+  const push = (map: Map<string, string[]>, k: string, v: string) => {
+    const l = map.get(k);
+    if (!l) map.set(k, [v]);
+    else if (!l.includes(v)) l.push(v);
+  };
+  const names = new Map<string, string[]>();
+  for (const e of m.entities.values()) {
+    if (e.kind !== 'person') continue;
+    for (const n of [e.title, ...asStrings(e.aliases)]) {
+      const k = personNameKey(n);
+      if (k) push(names, k, e.id);
+    }
+  }
+  for (const p of m.personByEntity.values()) for (const o of asStrings(p.prior_orgs)) if (m.entities.get(o)?.kind === 'organization') push(priorByOrg, o, p.entity);
+  const note = (org: string, person: string) => {
+    push(mentionsOf, org, person);
+    push(mentionedBy, person, org);
+  };
+  for (const list of m.out.values()) {
+    for (const e of list) if (e.relation === 'mentions' && m.entities.get(e.source)?.kind === 'organization' && m.entities.get(e.target)?.kind === 'person') note(e.source, e.target);
+  }
+  for (const x of m.mentions) {
+    if (m.entities.get(x.entity)?.kind !== 'organization') continue;
+    const who = names.get(personNameKey(x.text));
+    if (who?.length === 1) note(x.entity, who[0]!); // an ambiguous name resolves to nobody
+  }
+  const idx = { priorByOrg, mentionsOf, mentionedBy };
+  linkIndexes.set(m, idx);
+  return idx;
+}
+
+/** C21-1: set `current_org` from an organization note that mentions the person, only when they have none. Never overwrites. */
+export type OrgMentionPlan =
+  | { ok: true; personId: string; patch: { current_org: string }; undo: { current_org: null } }
+  | { ok: false; reason: 'not-organization' | 'not-person' | 'no-person-record' | 'already-current' | 'has-other-org' };
+
+export function planOrgMentionAssociation(m: Model, orgId: string, personEntityId: string): OrgMentionPlan {
+  if (m.entities.get(orgId)?.kind !== 'organization') return { ok: false, reason: 'not-organization' };
+  if (m.entities.get(personEntityId)?.kind !== 'person') return { ok: false, reason: 'not-person' };
+  const p = m.personByEntity.get(personEntityId);
+  if (!p) return { ok: false, reason: 'no-person-record' };
+  if (p.current_org === orgId) return { ok: false, reason: 'already-current' };
+  if (p.current_org) return { ok: false, reason: 'has-other-org' };
+  return { ok: true, personId: p.id, patch: { current_org: orgId }, undo: { current_org: null } };
+}
+
+// ------------------------------------------------------------------ interests (C21-4)
+/** "  #Trail   Running " → "trail running": lower case, single spaces, no leading #, 40 characters at most. */
+export function normalizeInterest(s: string): string {
+  return String(s ?? '').normalize('NFKC').toLowerCase().replace(/^[#\s]+/, '').replace(/\s+/g, ' ').trim().slice(0, 40).trim();
+}
+
+function peopleWithInterests(m: Model): [Entity, string[]][] {
+  const out: [Entity, string[]][] = [];
+  for (const p of m.personByEntity.values()) {
+    const e = m.entities.get(p.entity);
+    if (!e || e.kind !== 'person') continue;
+    const tags = [...new Set(asStrings(p.interests).map(normalizeInterest).filter(Boolean))];
+    if (tags.length) out.push([e, tags]);
+  }
+  return out;
+}
+
+/** Each interest with the people who have it: most people first, then A–Z. */
+export function interestsRoster(m: Model): { interest: string; people: Entity[] }[] {
+  const by = new Map<string, Entity[]>();
+  for (const [e, tags] of peopleWithInterests(m)) for (const t of tags) by.set(t, [...(by.get(t) ?? []), e]);
+  return [...by.entries()]
+    .map(([interest, people]) => ({ interest, people: people.sort((a, b) => a.title.localeCompare(b.title)) }))
+    .sort((a, b) => b.people.length - a.people.length || a.interest.localeCompare(b.interest));
+}
+
+const directNeighbours = (m: Model, id: string): Set<string> => new Set(consolidatedLinks(m, id).map((r) => r.entity.id));
+
+/** Pairs sharing an interest with no direct link yet (cross-organization pairs first), capped and deterministic. */
+export function interestConnections(m: Model, interest: string, limit = 20): { a: Entity; b: Entity; reason: string }[] {
+  const key = normalizeInterest(interest);
+  const people = (interestsRoster(m).find((r) => r.interest === key)?.people ?? []).slice(0, 60);
+  const links = new Map(people.map((e) => [e.id, directNeighbours(m, e.id)]));
+  const orgOf = (e: Entity) => m.personByEntity.get(e.id)?.current_org ?? null;
+  const rows: { a: Entity; b: Entity; reason: string; rank: number }[] = [];
+  for (let i = 0; i < people.length; i++) {
+    for (let j = i + 1; j < people.length; j++) {
+      const a = people[i]!;
+      const b = people[j]!;
+      if (links.get(a.id)!.has(b.id) || links.get(b.id)!.has(a.id)) continue; // directly linked already
+      const oa = orgOf(a);
+      const ob = orgOf(b);
+      const apart = !!oa && !!ob && oa !== ob;
+      const reason = apart ? `Both into ${key}; ${m.entities.get(oa)?.title ?? 'one org'} and ${m.entities.get(ob)?.title ?? 'another'}` : `Both into ${key}; no link yet`;
+      rows.push({ a, b, reason, rank: apart ? 0 : circleOf(a) !== circleOf(b) ? 1 : 2 });
+    }
+  }
+  return rows
+    .sort((x, y) => x.rank - y.rank || x.a.title.localeCompare(y.a.title) || x.b.title.localeCompare(y.b.title))
+    .slice(0, Math.max(0, limit))
+    .map(({ a, b, reason }) => ({ a, b, reason }));
+}
+
+// ------------------------------------------------------------------ enrichment micro-achievements (C21-6)
+export interface Achievement {
+  key: 'context-builder' | 'connector' | 'career-mapper' | 'interest-scout' | 'bridge-finder';
+  label: string;
+  count: number;
+  target: number;
+  done: boolean;
+  hint: string;
+}
+
+/** Calm milestones read straight off the live graph. */
+export function enrichmentAchievements(m: Model): Achievement[] {
+  const people = [...m.personByEntity.values()].filter((p) => m.entities.get(p.entity)?.kind === 'person');
+  const contextBuilt = people.filter((p) => consolidatedLinks(m, p.entity).length >= 3).length;
+  let personLinks = 0;
+  for (const list of m.out.values()) for (const e of list) if (m.entities.get(e.source)?.kind === 'person' && m.entities.get(e.target)?.kind === 'person') personLinks++;
+  const mapped = people.filter((p) => asStrings(p.prior_orgs).length > 0).length;
+  const scouted = people.filter((p) => asStrings(p.interests).some((t) => normalizeInterest(t))).length;
+  const bridges = interestsRoster(m).reduce((n, r) => n + (r.people.length > 1 ? interestConnections(m, r.interest, 3).length : 0), 0);
+  const mk = (key: Achievement['key'], label: string, count: number, target: number, hint: string): Achievement => ({ key, label, count: Math.min(count, target), target, done: count >= target, hint });
+  return [
+    mk('context-builder', 'Context Builder', contextBuilt, 10, 'Give 10 people at least 3 links each'),
+    mk('connector', 'Connector', personLinks, 10, 'Link 10 pairs of people'),
+    mk('career-mapper', 'Career Mapper', mapped, 5, 'Add a prior organization to 5 people'),
+    mk('interest-scout', 'Interest Scout', scouted, 5, 'Add interests to 5 people'),
+    mk('bridge-finder', 'Bridge Finder', bridges, 3, 'Find 3 people to introduce through a shared interest'),
+  ];
+}
+
+/** One calm next hop for a card, or null when nothing obvious is missing. */
+export function nextTrailSuggestion(m: Model, entityId: string): string | null {
+  const e = m.entities.get(entityId);
+  if (!e) return null;
+  if (e.kind === 'organization') {
+    const roster = consolidatedLinks(m, entityId).filter((r) => r.entity.kind === 'person');
+    return roster.length < 2 ? `Next on the trail: add a person at ${e.title}` : null;
+  }
+  const p = m.personByEntity.get(entityId);
+  if (e.kind !== 'person' || !p) return null;
+  if (!asStrings(p.interests).length) return 'Next on the trail: add 1 interest';
+  const org = p.current_org ? m.entities.get(p.current_org) : undefined;
+  if (!org) return 'Next on the trail: add a current organization';
+  const linked = directNeighbours(m, entityId);
+  if (consolidatedLinks(m, org.id).some((r) => r.entity.kind === 'person' && r.entity.id !== entityId && !linked.has(r.entity.id))) return `Next on the trail: link a colleague at ${org.title}`;
+  if (!asStrings(p.prior_orgs).length) return 'Next on the trail: add a prior organization';
+  return null;
+}
+
+// ------------------------------------------------------------------ LinkedIn share (C21-7, T-95b)
+export type LinkedInShare =
+  | { ok: true; url: string; kind: 'person' | 'organization'; slug: string; inferredName: string }
+  | { ok: false; reason: string };
+
+const LI_HOST = /^([a-z]+\.)?linkedin\.com$/;
+const LI_PATH = /^\/(in|company)\/([A-Za-z0-9._%-]+)\/?$/;
+const titleCase = (s: string) =>
+  s
+    .split(' ')
+    .filter(Boolean)
+    .map((w) => w.charAt(0).toUpperCase() + (w === w.toUpperCase() || w === w.toLowerCase() ? w.slice(1).toLowerCase() : w.slice(1)))
+    .join(' ');
+
+function nameFromSlug(slug: string): string {
+  let s = slug;
+  try {
+    s = decodeURIComponent(slug);
+  } catch {
+    /* keep the raw slug */
+  }
+  const words = s.split(/[-._\s]+/).filter(Boolean);
+  if (words.length > 1 && /^(?=.*\d)[0-9a-f]{6,10}$/i.test(words.at(-1)!)) words.pop(); // trailing profile id
+  return titleCase(words.filter((w) => /^[\p{L}'’]+$/u.test(w)).join(' '));
+}
+
+function nameFromText(text: string, url: string): string {
+  const rest = text.replace(url, ' ').replace(/https?:\/\/\S+/gi, ' ').replace(/\s+/g, ' ').trim();
+  const poss = /(?:^|\s)([\p{L}][\p{L}'’. -]{1,58}?)['’]s\s+(?:profile|page|company)/iu.exec(rest);
+  const lead = /^([\p{L}][\p{L}'’. -]{1,58}?)\s+(?:is on LinkedIn|\|\s*LinkedIn|-\s*LinkedIn)/iu.exec(rest);
+  const raw = (poss?.[1] ?? lead?.[1] ?? '').replace(/^(?:check out|see|view|take a look at)\s+/i, '').replace(/[.\s]+$/, '').trim();
+  return raw && raw.split(' ').length <= 5 ? titleCase(raw) : '';
+}
+
+/** Strictly validate one LinkedIn profile or company link in shared text. Tracking parameters are dropped; the URL is rebuilt, never echoed. */
+export function parseLinkedInShare(text: string): LinkedInShare {
+  const input = typeof text === 'string' ? text.slice(0, 4000) : '';
+  const tokens = input.match(/[a-z][a-z0-9+.-]*:\/*[^\s<>"]+/gi) ?? [];
+  if (!tokens.length) return { ok: false, reason: 'No link found' };
+  let reason = 'Not a LinkedIn profile or company link';
+  for (const raw of tokens) {
+    const token = raw.replace(/[)\].,;!?'"”’]+$/, '');
+    let u: URL;
+    try {
+      u = new URL(token);
+    } catch {
+      continue;
+    }
+    if (u.protocol !== 'https:') {
+      reason = 'Only https links are accepted';
+      continue;
+    }
+    if (u.username || u.password) {
+      reason = 'Links with credentials are not accepted';
+      continue;
+    }
+    if (u.port || !LI_HOST.test(u.hostname)) continue;
+    const path = LI_PATH.exec(u.pathname);
+    if (!path) {
+      reason = 'Not a LinkedIn profile or company link';
+      continue;
+    }
+    const slug = path[2]!;
+    const inferredName = nameFromText(input, raw) || nameFromSlug(slug) || slug;
+    return { ok: true, url: `https://www.linkedin.com/${path[1]}/${slug}`, kind: path[1] === 'in' ? 'person' : 'organization', slug, inferredName };
+  }
+  return { ok: false, reason };
+}
+
+/** An existing contact for a parsed share: the same LinkedIn URL first, else exactly one same-name entity of the same kind. */
+export function matchLinkedInShare(m: Model, parsed: LinkedInShare): { entityId: string; by: 'url' | 'name' } | null {
+  if (!parsed.ok) return null;
+  const want = parsed.slug.toLowerCase();
+  for (const [entityId, pts] of m.points) {
+    for (const c of pts) {
+      if (c.channel !== 'linkedin') continue;
+      const q = parseLinkedInShare(c.value_norm || c.value);
+      if (q.ok && q.kind === parsed.kind && q.slug.toLowerCase() === want) return { entityId, by: 'url' };
+    }
+  }
+  const kind = parsed.kind === 'person' ? 'person' : 'organization';
+  const key = personNameKey(parsed.inferredName);
+  if (!key) return null;
+  const hits: string[] = [];
+  for (const e of m.entities.values()) {
+    if (e.kind !== kind || e.is_ghost) continue;
+    if ([e.title, ...asStrings(e.aliases)].some((n) => personNameKey(n) === key)) hits.push(e.id);
+  }
+  return hits.length === 1 ? { entityId: hits[0]!, by: 'name' } : null;
 }

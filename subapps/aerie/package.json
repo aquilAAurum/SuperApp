@@ -1,0 +1,20 @@
+{
+  "name": "@superapp/subapp-aerie",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The Aerie R1: Milford town alerts, news and meetings from RSS, read offline from the phone mirror (SA-2026-014).",
+  "license": "UNLICENSED",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build && node ../../tools/pack.mjs . --builtin ../../apps/shell/public",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@superapp/sdk": "workspace:*"
+  },
+  "devDependencies": {
+    "vite": "^8.4.1",
+    "vite-plugin-singlefile": "^2.3.4"
+  }
+}

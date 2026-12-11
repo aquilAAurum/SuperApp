@@ -234,6 +234,7 @@ test.describe('M4 acceptance (SA-2026-004 S1)', () => {
     // The test notification follows quiet hours (D10 2026-11-29), so pin the clock to midday.
     await page.clock.setFixedTime(new Date(2026, 10, 29, 12, 0));
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    await page.getByTestId('settings-nav-notifications').click();
     const n = page.getByTestId('settings-notifications');
     await expect(n.getByLabel('Quiet from')).toHaveValue('22:00');
     await n.getByLabel('Quiet from').fill('21:30');

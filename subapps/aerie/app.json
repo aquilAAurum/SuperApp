@@ -1,0 +1,38 @@
+{
+  "id": "aerie",
+  "name": "Aerie",
+  "version": "0.1.0",
+  "sdk": ">=1.5 <2.0",
+  "entry": "index.html",
+  "formFactors": [
+    "phone",
+    "tablet"
+  ],
+  "scopes": {
+    "required": [
+      "data.own"
+    ],
+    "optional": [
+      "apps.launch",
+      "nav.open"
+    ]
+  },
+  "collections": [
+    "aerie_items",
+    "aerie_feeds",
+    "aerie_settings"
+  ],
+  "events": {
+    "emits": [],
+    "listens": []
+  },
+  "deepLinks": [
+    "/item/:id",
+    "/section/:name"
+  ],
+  "intents": [],
+  "car": null,
+  "background": {
+    "tasks": []
+  }
+}

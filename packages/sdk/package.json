@@ -1,6 +1,6 @@
 {
   "name": "@superapp/sdk",
-  "version": "1.6.0",
+  "version": "1.8.0",
   "private": true,
   "description": "Subapp SDK for the Super app bridge API v1. Promise-based, typed, < 15 KB minified.",
   "license": "UNLICENSED",
@@ -17,6 +17,6 @@
     "@superapp/contracts": "workspace:*"
   },
   "devDependencies": {
-    "vite": "^8.3.8"
+    "vite": "^8.4.1"
   }
 }

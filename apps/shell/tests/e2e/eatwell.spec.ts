@@ -1,6 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import type { Page } from '@playwright/test';
-import { expect, signIn, test } from './fixtures.ts';
+import { expect, signIn, test, type MockServer } from './fixtures.ts';
 
 // EatWell subapp (SA-2026-008) inside the real shell, against the mocked server. The browser shell
 // has no Health Connect, so the consent flow is exercised up to the native layer (UNAVAILABLE).
@@ -102,6 +102,53 @@ test.describe('EatWell subapp', () => {
     expect(server.ops.liveRecords('eatwell_recipes')[0]).toMatchObject({ name: 'Chicken stir-fry', yield_servings: 4, ingredients: [{ qty: 2, unit: 'cup', name: 'brown rice' }, { qty: 1, unit: 'lb', name: 'chicken breast' }, { qty: 2, unit: 'clove', name: 'garlic' }] });
   });
 
+  // P2-4 S4, T-91: store pills open a name-only https search through launcher.open (apps.launch consent).
+  test('grocery rows offer Target and Shaw\'s searches with the item name only', async ({ page }) => {
+    await openEatWell(page);
+    const f = eatwell(page);
+    await f.getByTestId('tab-list').click();
+    await f.getByLabel('New grocery item').fill('2 lb honeycrisp apples & pears');
+    await f.getByLabel('New grocery item').press('Enter');
+    await expect(f.getByTestId('grocery-item')).toHaveCount(1);
+    const target = f.getByRole('button', { name: 'Search honeycrisp apples & pears at Target' });
+    const shaws = f.getByRole('button', { name: "Search honeycrisp apples & pears at Shaw's" });
+    await expect(target).toBeVisible();
+    await expect(shaws).toBeVisible();
+    await expect(f.getByTestId('grocery-store-target')).toHaveText('Target');
+    await expect(f.getByTestId('grocery-store-shaws')).toHaveText("Shaw's");
+    await page.evaluate(() => {
+      (window as unknown as { opened: string[] }).opened = [];
+      window.open = ((u: string) => void (window as unknown as { opened: string[] }).opened.push(u)) as unknown as typeof window.open;
+    });
+    const opened = () => page.evaluate(() => (window as unknown as { opened: string[] }).opened);
+    await target.click();
+    await page.getByRole('button', { name: 'Allow', exact: true }).click(); // apps.launch consent
+    await expect.poll(opened).toEqual(['https://www.target.com/s?searchTerm=honeycrisp%20apples%20%26%20pears']);
+    await shaws.click();
+    await expect.poll(opened).toEqual([
+      'https://www.target.com/s?searchTerm=honeycrisp%20apples%20%26%20pears',
+      'https://www.shaws.com/shop/search-results.html?q=honeycrisp%20apples%20%26%20pears',
+    ]);
+  });
+
+  for (const theme of ['light', 'dark'] as const) {
+    test(`grocery rows with store pills meet WCAG 2.1 AA in the ${theme} theme`, async ({ page }) => {
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      await page.emulateMedia({ colorScheme: theme });
+      await openEatWell(page);
+      const f = eatwell(page);
+      await f.getByTestId('tab-list').click();
+      await f.getByLabel('New grocery item').fill('2 lb honeycrisp apples & pears');
+      await f.getByLabel('New grocery item').press('Enter');
+      await f.getByLabel('New grocery item').fill('1 gallon milk');
+      await f.getByLabel('New grocery item').press('Enter');
+      await expect(f.getByTestId('grocery-store-target')).toHaveCount(2);
+      await f.getByTestId('grocery-item').filter({ hasText: 'milk' }).click(); // checked rows keep their pills
+      await expect(f.getByTestId('grocery-store-shaws').last()).toBeEnabled();
+      await axe(page);
+    });
+  }
+
   test('same as yesterday re-logs an empty meal from yesterday', async ({ page, server }) => {
     const d = new Date(Date.now() - 864e5);
     const yesterday = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -165,7 +212,7 @@ test.describe('EatWell subapp', () => {
     await expect(f.getByTestId('avoid-note')).toContainText('Dairy');
     await f.getByRole('button', { name: 'Back' }).click();
     await f.getByRole('button', { name: 'Back' }).click();
-    await f.getByRole('button', { name: 'Gut check-in' }).click();
+    await f.getByRole('button', { name: /Log gut event/ }).click();
     await f.getByRole('button', { name: 'Overall right now (0 = great, 10 = worst) 3' }).click();
     await f.getByRole('button', { name: 'Type 4: Smooth' }).click();
     await axe(page);
@@ -298,4 +345,216 @@ test.describe('EatWell subapp', () => {
       await expect(target).toBeFocused();
     }
   });
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// EatWell v2 (SA-2026-019, EW-1..EW-10). The clock is pinned to Tue 2026-12-08 noon Eastern so "today", the
+// 12-hour gut times and the clinician-export range are deterministic.
+const TODAY = '2026-12-08';
+const NOON = new Date('2026-12-08T12:00:00-05:00');
+
+let seedN = 0;
+function seed(server: MockServer, collection: string, payload: Record<string, unknown>): void {
+  const recordId = `ew3${String(++seedN).padStart(12, '0')}`;
+  server.ops.apply({ opId: `ew3-seed-${recordId}`, collection, recordId, op: 'create', payload });
+}
+const seedEnv = (server: MockServer, td: Record<string, unknown>): void => {
+  seed(server, 'core_air_quality', { date: TODAY, us_aqi: 110, pollen_tree: 80, pressure_delta_24h: -8 });
+  seed(server, 'core_training_day', { date: TODAY, ...td });
+};
+
+const noHScroll = (page: Page) => expect.poll(() => eatwell(page).locator('html').evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+
+async function logGut(f: ReturnType<typeof eatwell>, o: { time: string; overall: number; symptom: 'bloating' | 'reflux'; ctx?: 'after_run'; med?: 'nsaid' }): Promise<void> {
+  await f.locator('#gut-new').click();
+  await f.locator('#gut-time').fill(o.time);
+  await f.getByRole('button', { name: `Overall right now (0 = great, 10 = worst) ${o.overall}` }).click();
+  await f.locator('#gut-more').click();
+  for (let i = 0; i < 3; i++) await f.locator(`#sym-${o.symptom}-plus`).click();
+  for (const chip of [o.ctx && `#gut-ctx-${o.ctx}`, o.med && `#gut-med-${o.med}`]) {
+    if (!chip) continue;
+    await f.locator(chip).click();
+    await expect(f.locator(chip)).toHaveAttribute('aria-pressed', 'true');
+  }
+  await f.getByTestId('symptom-save').click();
+}
+
+test.describe('EatWell v2', () => {
+  test.use({ timezoneId: 'America/New_York' });
+
+  test.beforeEach(async ({ page, server }) => {
+    expect(server.ops).toBeDefined();
+    await page.clock.install({ time: NOON });
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+  });
+
+  test('EW-1/2/3/9: timestamped gut timeline, auto-stamped env, 3-window insights and clinician export preview', async ({ page, server }) => {
+    seed(server, 'eatwell_settings', { gentle_mode: true });
+    seedEnv(server, { active_kcal: 620, run_minutes: 75, session_kind: 'cardio', recovery_state: 'elevated_protein', protein_g_per_kg: 1.9, sleep_q: 2, tomorrow_long_run_min: 90 });
+    await signIn(page);
+    await openEatWell(page);
+    const f = eatwell(page);
+    await expect(f.getByTestId('tile-gut')).toBeVisible();
+
+    await f.locator('#gut-new').click();
+    await expect(f.getByTestId('gut-env')).toContainText('Pollen High');
+    await expect(f.getByTestId('gut-env')).toContainText('AQI 110');
+    await f.locator('#gut-cancel').click();
+
+    await logGut(f, { time: '08:15', overall: 4, symptom: 'bloating', ctx: 'after_run' });
+    await expect(f.getByTestId('gut-event')).toHaveCount(1);
+    await logGut(f, { time: '14:40', overall: 5, symptom: 'reflux', med: 'nsaid' });
+    await expect(f.getByTestId('gut-event')).toHaveCount(2);
+    await expect(f.getByTestId('gut-event').nth(0)).toContainText('8:15 AM');
+    await expect(f.getByTestId('gut-event').nth(0)).toContainText('Bloating 3');
+    await expect(f.getByTestId('gut-event').nth(1)).toContainText('2:40 PM');
+    await expect(f.getByTestId('gut-event').nth(1)).toContainText('Reflux 3');
+
+    const syms = () => server.ops.liveRecords('eatwell_symptoms').sort((a, b) => String(a.at).localeCompare(String(b.at)));
+    await expect.poll(() => syms().length, { timeout: 15_000 }).toBe(2);
+    expect(syms()[0]).toMatchObject({ date: TODAY, at: '2026-12-08T13:15:00.000Z', overall: 4, scores: { bloating: 3 }, context: { tags: ['after_run'], meds: [] }, env: { pollen_tree: 80, pressure_delta_24h: -8, aqi: 110 } });
+    expect(syms()[1]).toMatchObject({ at: '2026-12-08T19:40:00.000Z', overall: 5, scores: { reflux: 3 }, context: { tags: [], meds: ['nsaid'] }, env: { pollen_tree: 80, pressure_delta_24h: -8 } });
+
+    await f.getByTestId('tab-trends').click();
+    for (const w of ['fast', 'mid', 'delayed'] as const) await expect(f.getByTestId(`insights-${w}`)).toBeVisible();
+    await expect(f.getByTestId('insights-fast')).toContainText('Fast');
+    await expect(f.getByTestId('insights-mid')).toContainText('Mid');
+    await expect(f.getByTestId('insights-delayed')).toContainText('Delayed');
+    await expect(f.getByTestId('gi-disclaimer')).toContainText('Not medical advice');
+    await expect(f.getByTestId('open-meteo')).toHaveText('Air quality & pollen: Open-Meteo');
+
+    await f.getByTestId('export-open').click();
+    await expect(f.getByTestId('export-dialog')).toBeVisible();
+    await expect(f.getByTestId('export-preview')).toContainText('Dec 8, 2026');
+    await expect(f.getByTestId('export-preview')).toContainText('2 gut events');
+    await expect(f.getByTestId('export-copy')).toBeEnabled();
+    await expect(f.getByTestId('export-download')).toBeEnabled();
+    await f.locator('#export-range-30').click();
+    await expect(f.locator('#export-range-30')).toHaveAttribute('aria-checked', 'true');
+    await expect(f.getByTestId('export-preview')).toContainText('2 gut events');
+  });
+
+  test('EW-4..EW-8: Stride fueling, spotlight nutrients, electrolytes, dinner out, 5-tier search and restock', async ({ page, server }) => {
+    seed(server, 'eatwell_settings', { gentle_mode: true });
+    seedEnv(server, { active_kcal: 540, run_minutes: 75, session_kind: 'strength', recovery_state: 'repair', protein_g_per_kg: 1.8, tomorrow_long_run_min: 90 });
+    seed(server, 'core_agenda', { kind: 'event', title: "Dinner at Bella's", start: `${TODAY}T19:00`, end: `${TODAY}T21:00`, source_app: 'shell', status: 'open' });
+    seed(server, 'eatwell_groceries', { name: 'Greek yogurt', unit: '', aisle: 'Dairy', checked: false, source: 'eatwell' });
+    await signIn(page);
+    await openEatWell(page);
+    const f = eatwell(page);
+
+    // EW-4: no standalone Exercise tile; Stride Fueling carries burn, protein nudge and tomorrow's long run.
+    await expect(f.getByText('Exercise', { exact: true })).toHaveCount(0);
+    const stride = f.getByTestId('card-stride-fueling');
+    await expect(stride).toBeVisible();
+    await expect(stride.locator('[data-line="burn"]')).toContainText('Active burn today: 540 kcal');
+    await expect(stride.locator('[data-line="repair"]')).toContainText('1.8 g/kg');
+    await expect(stride.locator('[data-line="tomorrow"]')).toContainText('Long run tomorrow (90 min)');
+
+    // EW-8: the calm dinner-out banner is dismissible.
+    const banner = f.getByTestId('banner-dinner-out');
+    await expect(banner).toContainText('Dinner out tonight');
+    await banner.getByRole('button', { name: 'Dismiss dinner out banner' }).click();
+    await expect(banner).toHaveCount(0);
+
+    // EW-5: spotlight nutrients, sodium sweat headroom, and the disclosure.
+    const spot = f.getByTestId('card-spotlight');
+    await expect(f.getByTestId('spot-added_sugar')).toContainText('Added Sugar');
+    await expect(f.getByTestId('spot-sodium')).toContainText('sweat headroom (long run)');
+    await expect(f.getByTestId('spot-fiber')).toContainText('Fiber');
+    await expect(f.locator('#spot-more')).toBeHidden();
+    await f.getByTestId('spot-toggle').click();
+    await expect(f.locator('#spot-more')).toBeVisible();
+    await expect(spot.getByTestId('spot-potassium')).toContainText('Potassium');
+    await expect(spot.getByTestId('spot-sat_fat')).toContainText('Sat Fat');
+    await expect(spot.getByTestId('spot-caffeine')).toContainText('Caffeine cutoff 2:00 PM');
+
+    // EW-6: electrolyte picker; Lyte carries the polyol warning; one tap on Flash I.V. writes water AND the diary.
+    await f.getByTestId('electrolyte-open').click();
+    const lyte = f.getByTestId('electrolyte-option').filter({ hasText: 'BodyArmor Lyte' });
+    await expect(lyte.getByTestId('polyol-badge')).toContainText('Erythritol / Polyol — FODMAP');
+    await f.getByTestId('electrolyte-option').filter({ hasText: 'BodyArmor Flash I.V.' }).click();
+    await expect(f.locator('#toast')).toContainText('BodyArmor Flash I.V. added');
+    await expect.poll(() => server.ops.liveRecords('eatwell_water').length, { timeout: 15_000 }).toBe(1);
+    await expect.poll(() => server.ops.liveRecords('eatwell_entries').length, { timeout: 15_000 }).toBe(1);
+    expect(server.ops.liveRecords('eatwell_water')[0]).toMatchObject({ ml: 591, sodium_mg: 530, potassium_mg: 640 });
+    expect(server.ops.liveRecords('eatwell_entries')[0]).toMatchObject({ name: 'BodyArmor Flash I.V.', kcal: 70, sodium_mg: 530, potassium_mg: 640 });
+
+    // EW-7: the shopping-list item ranks first, under the "In pantry / list" badge.
+    await f.getByRole('button', { name: 'Add food to Breakfast' }).click();
+    await f.getByLabel('Search foods').fill('Greek yogurt');
+    await expect(f.getByTestId('tier-head').first()).toHaveAttribute('data-tier', '1');
+    await expect(f.getByTestId('tier-head').first()).toContainText('In pantry / list');
+    await expect(f.getByTestId('food-result').first()).toContainText('Greek yogurt');
+    await f.getByTestId('food-result').first().click();
+    await f.getByTestId('serving-submit').click();
+    await expect.poll(() => server.ops.liveRecords('eatwell_entries').filter((e) => e.meal === 'breakfast').length, { timeout: 15_000 }).toBe(1);
+
+    // EW-8: + Restock on the logged breakfast row puts it on the Shopping List.
+    await f.locator('[data-meal="breakfast"]').getByTestId('restock').click();
+    await expect(f.locator('#toast')).toContainText('Shopping List');
+    await expect.poll(() => server.ops.liveRecords('eatwell_groceries').length, { timeout: 15_000 }).toBe(2);
+    await f.getByTestId('tab-list').click();
+    await expect(f.getByTestId('grocery-item')).toHaveCount(2);
+  });
+
+  for (const theme of ['light', 'dark'] as const) {
+    test(`EW-10: EatWell v2 screens meet WCAG 2.1 AA at 360 px with no horizontal scroll (${theme})`, async ({ page, server }) => {
+      seed(server, 'eatwell_settings', { gentle_mode: true });
+      seedEnv(server, { active_kcal: 620, run_minutes: 75, session_kind: 'strength', recovery_state: 'repair', protein_g_per_kg: 1.8, sleep_q: 2, tomorrow_long_run_min: 90 });
+      seed(server, 'core_agenda', { kind: 'event', title: "Dinner at Bella's", start: `${TODAY}T19:00`, end: `${TODAY}T21:00`, source_app: 'shell', status: 'open' });
+      seed(server, 'eatwell_groceries', { name: 'Greek yogurt', unit: '', aisle: 'Dairy', checked: false, source: 'eatwell' });
+      seed(server, 'eatwell_symptoms', { date: TODAY, at: '2026-12-08T13:15:00.000Z', overall: 4, scores: { bloating: 3 }, bristol: null, notes: '', context: { tags: ['after_run'], meds: [] } });
+      await page.setViewportSize({ width: 360, height: 780 });
+      await page.emulateMedia({ reducedMotion: 'reduce', colorScheme: theme });
+      await signIn(page);
+      await openEatWell(page);
+      const f = eatwell(page);
+      const check = async () => {
+        await axe(page);
+        await noHScroll(page);
+      };
+
+      // Today: Stride Fueling, Spotlight (expanded), Hydration, Gut timeline, Dinner out banner.
+      await expect(f.getByTestId('card-stride-fueling')).toBeVisible();
+      await expect(f.getByTestId('banner-dinner-out')).toBeVisible();
+      await expect(f.getByTestId('gut-event')).toHaveCount(1);
+      await f.getByTestId('spot-toggle').click();
+      await expect(f.locator('#spot-more')).toBeVisible();
+      await check();
+
+      // Quick-Log gut sheet.
+      await f.locator('#gut-new').click();
+      await expect(f.getByTestId('gut-env')).toBeVisible();
+      await check();
+      await f.locator('#gut-cancel').click();
+
+      // Electrolyte picker.
+      await f.getByTestId('electrolyte-open').click();
+      await expect(f.getByTestId('polyol-badge')).toBeVisible();
+      await check();
+      await f.getByRole('button', { name: 'Back' }).click();
+
+      // Food search results with the tier badge.
+      await f.getByRole('button', { name: 'Add food to Breakfast' }).click();
+      await f.getByLabel('Search foods').fill('Greek yogurt');
+      await expect(f.getByTestId('tier-head').first()).toContainText('In pantry / list');
+      await check();
+      await f.getByRole('button', { name: 'Back' }).click();
+
+      // Trends: 3-window insights and the clinician export drawer.
+      await f.getByTestId('tab-trends').click();
+      await expect(f.getByTestId('insights-delayed')).toBeVisible();
+      await check();
+      await f.getByTestId('export-open').click();
+      await expect(f.getByTestId('export-dialog')).toBeVisible();
+      await check();
+      await f.getByRole('button', { name: 'Back' }).click();
+
+      // Goals (sweat profile + caffeine cutoff).
+      await f.getByTestId('tab-goals').click();
+      await expect(f.getByLabel('Sweat profile')).toBeVisible();
+      await check();
+    });
+  }
 });

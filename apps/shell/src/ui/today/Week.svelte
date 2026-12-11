@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import type { Shell } from '../../shell.ts';
-  import { addDays, categoryOf, CATEGORIES, FILTERS, fmtClock, fmtDuration, isFyi, isOpen, matchesFilter, parseWhen, weekOf, ymd, type AgendaFilter } from '../../today/agenda.ts';
+  import { addDays, categoryOf, FILTERS, fmtClock, fmtDuration, isFyi, isOpen, matchesFilter, parseWhen, weekOf, ymd, type AgendaFilter } from '../../today/agenda.ts';
+  import { catLabel as labelOf, labelNames } from '../../today/labels.ts';
   import Glyph from '../Glyph.svelte';
 
   const { shell, day, onDay, onOpenDay }: { shell: Shell; day: string; onDay: (d: string) => void; onOpenDay: (d: string) => void } = $props();
@@ -14,6 +15,17 @@
   onMount(() => shell.today.start());
 
   const week = $derived(weekOf($items, day, $now));
+  // Fade only when the week changes after first paint.
+  let animated = $state(false);
+  // svelte-ignore state_referenced_locally
+  let prevWeek = week[0]?.day;
+  $effect.pre(() => {
+    const w = week[0]?.day;
+    if (w !== prevWeek) {
+      animated = true;
+      prevWeek = w;
+    }
+  });
   const today = $derived(ymd($now));
   const toDate = (d: string) => {
     const [y, m, dd] = d.split('-').map(Number) as [number, number, number];
@@ -27,7 +39,7 @@
       .sort((a, b) => (parseWhen(a.start)?.min ?? -1) - (parseWhen(b.start)?.min ?? -1));
   const range = $derived(`${short(week[0]!.day)} – ${short(week[6]!.day)}`);
   const totalFocus = $derived(week.reduce((s, w) => s + w.focusMinutes, 0));
-  const catLabel = (c: string) => CATEGORIES.find((x) => x.value === c)?.label ?? 'You';
+  const catLabel = (c: string) => labelOf(c, $labelNames);
 </script>
 
 <header class="bar">
@@ -48,7 +60,8 @@
   <p class="summary" data-testid="week-focus">Focus <strong class="num">{totalFocus ? fmtDuration(totalFocus) : 'none yet'}</strong></p>
 </div>
 
-<ol class="days">
+{#key week[0]?.day}
+<ol class="days" class:anim={animated} data-testid="week-days">
   {#each week as w (w.day)}
     {@const list = onDay_(w.day)}
     <li class="day" class:today={w.day === today}>
@@ -71,6 +84,7 @@
     </li>
   {/each}
 </ol>
+{/key}
 
 <style>
   .bar {
@@ -144,6 +158,18 @@
   .summary strong {
     color: var(--color-domain-health);
     font-weight: var(--weight-semibold);
+  }
+  /* Week paging fades (opacity only, --motion-duration = 0s under reduced motion; D03 §C.4). */
+  .days.anim {
+    animation: week-in var(--motion-duration) var(--motion-ease) both;
+  }
+  @keyframes week-in {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
   }
   .days {
     list-style: none;

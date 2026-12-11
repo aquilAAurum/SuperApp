@@ -111,11 +111,13 @@ test.describe('notification inbox (M5-25)', () => {
     await page.getByRole('button', { name: 'Back to launcher' }).click();
 
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    await page.getByTestId('settings-nav-notifications').click();
     await page.getByTestId('settings-notifications').getByRole('button', { name: 'Send a test notification' }).click();
     await expect(page.getByText('Supra: Test notification: Notifications from Supra work.')).toBeVisible();
 
     await expect.poll(() => server.ops.liveRecords('core_notifications').length).toBe(1);
     expect(server.ops.liveRecords('core_notifications')[0]).toMatchObject({ appId: 'hello', title: 'Hello: Hello there', deepLink: 'superapp://hello/', readAt: '' });
+    await page.getByRole('button', { name: 'Back to Settings' }).click();
     await page.getByTestId('settings-inbox').click();
     await expect(page.getByTestId('inbox-item')).toHaveCount(1);
     await expect(page.getByTestId('inbox-item')).toContainText('Hello: Hello there');

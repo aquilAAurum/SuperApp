@@ -20,7 +20,9 @@ export type LinkTarget =
   | { kind: 'app'; appId: string; route: string; pattern: string; params: Record<string, string> }
   /** Navigation-only shell routes (T-71): Today, and the contact sheet for one person. */
   | { kind: 'shell'; route: 'today'; pattern: string }
-  | { kind: 'shell'; route: 'person'; pattern: string; personId: string };
+  | { kind: 'shell'; route: 'person'; pattern: string; personId: string }
+  /** `superapp://today/leave/<key>[?go=navigate]` (ADR-020 #7, D03 §A.3): opens the Event sheet; `navigate` asks for the Maps hand-off. */
+  | { kind: 'shell'; route: 'leave'; pattern: string; key: string; navigate: boolean };
 
 export type LinkRefusalCode = 'NOT_FOUND' | 'INVALID_PARAMS';
 
@@ -38,6 +40,8 @@ export type ParsedLink = { ok: true; target: LinkTarget } | { ok: false; refusal
 
 /** The shell's own routes: a fixed list, navigation only (M5-08). The root (`superapp://shell/`) is Today. */
 const SHELL_PATTERNS = ['/person/:id'].map((p) => parseDeepLinkPattern(p)!);
+/** `superapp://today/...`: the departure alert's own routes (shell-handled, like `shell`, so never open to subapps). */
+const TODAY_PATTERNS = ['/leave/:key?go'].map((p) => parseDeepLinkPattern(p)!);
 /** C0 and C1 control characters (checked by code point, so the source holds no control-character regex). */
 const hasControl = (v: string) => [...v].some((c) => {
   const n = c.codePointAt(0)!;
@@ -67,8 +71,9 @@ export function parseLink(link: unknown, deepLinksOf: (appId: string) => readonl
   const rawQuery = q === -1 ? '' : afterApp.slice(q + 1);
 
   let patterns: DeepLinkPattern[];
-  const isShell = appId === 'shell';
-  if (isShell) patterns = SHELL_PATTERNS;
+  const isToday = appId === 'today';
+  const isShell = appId === 'shell' || isToday;
+  if (isShell) patterns = isToday ? TODAY_PATTERNS : SHELL_PATTERNS;
   else {
     if (!APP_ID_PATTERN.test(appId) || RESERVED_APP_IDS.has(appId)) return refuse('NOT_FOUND', 'No app has that id.');
     const declared = deepLinksOf(appId);
@@ -110,6 +115,10 @@ export function parseLink(link: unknown, deepLinksOf: (appId: string) => readonl
 
   if (isShell) {
     if (segments.length === 0) return { ok: true, target: { kind: 'shell', route: 'today', pattern: '/' } };
+    if (isToday) {
+      if (params.go !== undefined && params.go !== 'navigate') return refuse('INVALID_PARAMS', 'A parameter value is not allowed.', appId, matched.pattern);
+      return { ok: true, target: { kind: 'shell', route: 'leave', pattern: matched.pattern, key: segments[1]!, navigate: params.go === 'navigate' } };
+    }
     return { ok: true, target: { kind: 'shell', route: 'person', pattern: matched.pattern, personId: segments[1]! } };
   }
   return { ok: true, target: { kind: 'app', appId, route: canonicalRoute(segments, matched, params), pattern: matched.pattern, params } };

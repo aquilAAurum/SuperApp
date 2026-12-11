@@ -27,6 +27,8 @@ export interface DeviceEvent {
   status?: number;
   /** DISPLAY_COLOR: the event's own colour, else its calendar's (ARGB int). */
   color?: number;
+  /** EVENT_LOCATION, in memory only: used by the Navigate button, never stored or synced (ADR-020 #10). */
+  location?: string;
 }
 
 export interface Attendee {
@@ -50,6 +52,18 @@ export interface CalendarSettings {
   colors: Record<string, Record<string, CalendarChoice>>;
   /** Per event (eventId): overrides everything else. Kept to the most recent MAX_EVENT_CHOICES. */
   events: Record<string, CalendarChoice>;
+  /**
+   * Per calendar: the category it had before it was hidden with the Show/Hide switch (D03 §C.6),
+   * so switching it back on restores it. Absent when nothing is remembered (then `you`).
+   */
+  previous?: Record<string, AgendaCategory>;
+  /** Per event (eventId): extra categories and contact ids the owner added (CA-9/CA-10); never leaves the phone. */
+  extras?: Record<string, EventExtras>;
+}
+
+export interface EventExtras {
+  categories: AgendaCategory[];
+  people: string[];
 }
 
 export const MAX_EVENT_CHOICES = 300;
@@ -77,7 +91,17 @@ export function validSettings(raw: unknown): CalendarSettings {
   const colors: Record<string, Record<string, CalendarChoice>> = {};
   if (r.colors && typeof r.colors === 'object') for (const [cal, m] of Object.entries(r.colors)) if (ID.test(cal)) colors[cal] = choices(m, COLOR);
   const events = Object.entries(choices(r.events, ID)).slice(-MAX_EVENT_CHOICES);
-  return { enabled: r.enabled === true, map: choices(r.map, ID), colors, events: Object.fromEntries(events) };
+  const previous = Object.fromEntries(Object.entries(choices(r.previous, ID)).filter(([, v]) => v !== 'hidden')) as Record<string, AgendaCategory>;
+  const extras: Record<string, EventExtras> = {};
+  if (r.extras && typeof r.extras === 'object') {
+    for (const [id, v] of Object.entries(r.extras).slice(-MAX_EVENT_CHOICES)) {
+      if (!ID.test(id) || !v || typeof v !== 'object') continue;
+      const categories = (Array.isArray(v.categories) ? v.categories : []).filter((c): c is AgendaCategory => CHOICES.has(c) && (c as string) !== 'hidden').slice(0, 6);
+      const people = (Array.isArray(v.people) ? v.people : []).filter((p): p is string => typeof p === 'string' && /^[a-z0-9]{15}$/.test(p)).slice(0, 12);
+      if (categories.length || people.length) extras[id] = { categories, people };
+    }
+  }
+  return { enabled: r.enabled === true, map: choices(r.map, ID), colors, events: Object.fromEntries(events), ...(Object.keys(previous).length ? { previous } : {}), ...(Object.keys(extras).length ? { extras } : {}) };
 }
 
 /** The category for one event: its own choice, else its colour's within its calendar, else the calendar's. */
@@ -87,6 +111,8 @@ export function choiceFor(e: Pick<DeviceEvent, 'eventId' | 'calendarId' | 'color
 
 /** `#rrggbb` for an Android ARGB int. */
 export const hexColor = (argb: number) => `#${((argb >>> 0) & 0xffffff).toString(16).padStart(6, '0')}`;
+
+export const isHiddenCalendar = (id: string, s: CalendarSettings) => (s.map[id] ?? 'you') === 'hidden';
 
 export const shownCalendars = (cals: readonly DeviceCalendar[], s: CalendarSettings) => cals.filter((c) => (s.map[c.id] ?? 'you') !== 'hidden');
 
@@ -108,7 +134,10 @@ export function toAgendaItems(events: readonly DeviceEvent[], s: CalendarSetting
     const choice = choiceFor(e, s);
     if (choice === 'hidden' || e.selfStatus === DECLINED || e.status === CANCELLED) continue;
     const fyi = e.selfStatus === TENTATIVE || e.status === 0 || choice === 'fyi';
+    const extra = s.extras?.[e.eventId];
     const base = {
+      ...(extra?.categories.length ? { categories: extra.categories } : {}),
+      ...(extra?.people.length ? { people: extra.people } : {}),
       kind: 'event' as const,
       title: (e.title || '(no title)').slice(0, 200),
       source_app: CALENDAR_SOURCE,
@@ -116,6 +145,7 @@ export function toAgendaItems(events: readonly DeviceEvent[], s: CalendarSetting
       category: choice,
       commitment: fyi ? ('fyi' as const) : ('hard' as const),
       notes: `${e.eventId}:${e.begin}:${e.calendarId}:${e.color ?? ''}`,
+      ...(e.location ? { location: e.location.slice(0, 500) } : {}),
     };
     if (e.allDay) {
       const first = utcDay(e.begin);

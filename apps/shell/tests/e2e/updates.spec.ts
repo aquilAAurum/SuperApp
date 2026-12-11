@@ -268,13 +268,13 @@ test.describe('App manager (SA-2026-005 S2)', () => {
 
   test('keyboard order: Settings → App manager, App manager and detail; focus returns to the row (D09 §D.6, D03 §C.2)', async ({ page }) => {
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
-    // Settings → System rows: … Sync centre → Inbox → App manager → Permissions → Diagnostics …
-    await page.locator('[data-nav="sync"]').focus();
-    for (const nav of ['inbox', 'appmanager', 'permissions', 'diagnostics']) {
+    // Settings → Apps & System rows: App manager → Inbox → Sync centre → Permissions → Diagnostics → Server & Account.
+    await page.locator('[data-nav="appmanager"]').focus();
+    for (const nav of ['inbox', 'sync', 'permissions', 'diagnostics']) {
       await page.keyboard.press('Tab');
       await expect(page.locator(`[data-nav="${nav}"]`)).toBeFocused();
     }
-    for (let i = 0; i < 2; i++) await page.keyboard.press('Shift+Tab');
+    for (let i = 0; i < 4; i++) await page.keyboard.press('Shift+Tab');
     await expect(page.getByRole('button', { name: /^App manager/ })).toBeFocused();
     await page.keyboard.press('Enter');
 
@@ -287,13 +287,16 @@ test.describe('App manager (SA-2026-005 S2)', () => {
     await expect(page.locator('[data-manager-app="hello"]')).toBeVisible(); // rows loaded before reading their order
     const rows = page.locator('[data-manager-app]');
     const ids = await rows.evaluateAll((els) => els.map((e) => (e as HTMLElement).dataset.managerApp!));
-    expect(ids.at(-1)).toBe('hello'); // bridge test apps come last (ADR-012 #6)
+    expect(ids.slice(-2)).toEqual(['hello', 'uat']); // bridge test & deprecated apps come last (ADR-012 #6, CA-8)
     const main = await page.getByTestId('settings-subapps').locator('ul').first().locator('[data-manager-app] .nl').evaluateAll((els) => els.map((e) => e.firstChild!.textContent!.trim()));
     expect(main).toEqual([...main].sort((a, b) => a.localeCompare(b))); // alphabetical, as the launcher
     for (const id of ids) {
       await page.keyboard.press('Tab');
       await expect(page.locator(`[data-manager-app="${id}"]`)).toBeFocused();
     }
+    // Focus ended on the last row ('uat'); step back to 'hello' before opening it.
+    await page.keyboard.press('Shift+Tab');
+    await expect(page.locator('[data-manager-app="hello"]')).toBeFocused();
 
     // App detail: focus on the app's heading; Back → (Roll back, not shown for a built-in copy) → Turn off.
     await page.keyboard.press('Enter');

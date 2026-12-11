@@ -18,10 +18,12 @@ const lib = require('../../pb_hooks/lib/digest-core.js') as {
   deniedAddress: (a: string) => string | null;
   resolveLocation: (loc: string, base: string) => string;
   fetchChecked: (send: (url: string) => Res, url: string, opts?: { maxHops?: number; resolve?: (host: string) => string[] }) => { res: Res; hops: { status: number; host: string }[]; finalUrl: string };
-  makeFetchText: (send: (url: string) => Res, toText: (b: number[]) => string, opts?: { resolve?: (host: string) => string[] }) => (url: string) => string;
-  sizeError: (headers: Record<string, string[]>, length: number) => string | null;
+  makeFetchText: (send: (url: string) => Res, toText: (b: number[]) => string, opts?: { resolve?: (host: string) => string[] }) => (url: string, o?: { maxBytes?: number }) => string;
+  sizeError: (headers: Record<string, string[]>, length: number, max?: number) => string | null;
+  MAX_BYTES: number;
+  MAX_YOUTUBE_HTML_BYTES: number;
   declaresDtd: (xml: string) => boolean;
-  resolveFeed: (src: { kind: string; input: string }, fetch: (url: string) => string) => { url: string | null; error?: string };
+  resolveFeed: (src: { kind: string; input: string }, fetch: (url: string, o?: { maxBytes?: number }) => string) => { url: string | null; error?: string };
 };
 type Res = { statusCode: number; headers: Record<string, string[]>; body: number[] };
 
@@ -89,7 +91,7 @@ describe('news digest (ADR-014)', () => {
     expect(g[0]).toMatchObject({ key: 'headline_1', app_id: 'news', title: 'Milford TV', link: 'https://www.youtube.com/watch?v=abc' });
     expect(String(g[0]!.detail)).toHaveLength(120);
     expect(lib.digestGlances([], '2026-12-01')).toEqual([expect.objectContaining({ key: 'news_none', detail: 'No new local news', link: '' })]);
-    expect(lib.STARTERS.map((s) => s.name)).toEqual(['Milford Daily News', 'Milford Free Press', 'Milford TV', 'Local Raydio']);
+    expect(lib.STARTERS.map((s) => s.name)).toEqual(['Milford Daily News', 'Milford Free Press', 'Milford TV', 'Local Raydio', 'Town of Milford News']);
   });
 });
 
@@ -282,6 +284,41 @@ describe('digest fetch: size cap and DTD guard (T-79 / F-2, F-3)', () => {
     expect(toText).not.toHaveBeenCalled();
     expect(lib.sizeError({ 'content-length': ['1048576'] }, 1048576)).toBeNull();
     expect(lib.makeFetchText(server({ [FEED]: ok('<rss/>') }).send, toText)(FEED)).toBe('<rss/>');
+  });
+
+  it('all five starters are safe URLs and the YouTube ones resolve to their feed with no HTML fetch', () => {
+    expect(lib.STARTERS).toHaveLength(5);
+    for (const s of lib.STARTERS) {
+      expect(lib.safeUrl(s.input), s.input).toBe(s.input);
+      if (s.kind === 'youtube') expect(lib.youtubePage(s.input), s.input).toBe(s.input);
+    }
+    const asked: string[] = [];
+    const get = (u: string) => {
+      asked.push(u);
+      return '';
+    };
+    const yt = lib.STARTERS.filter((s) => s.kind === 'youtube');
+    expect(yt).toHaveLength(2);
+    for (const s of yt) expect(lib.resolveFeed(s, get)).toEqual({ url: `https://www.youtube.com/feeds/videos.xml?channel_id=${s.input.split('/').pop()}` });
+    expect(asked).toEqual([]);
+  });
+
+  it('YouTube channel-id discovery accepts a 1.5 MB page and refuses over 4 MB; feeds stay capped at 1 MB', () => {
+    expect(lib.MAX_BYTES).toBe(1024 * 1024);
+    expect(lib.MAX_YOUTUBE_HTML_BYTES).toBe(4 * 1024 * 1024);
+    const PAGE = 'https://www.youtube.com/@LocalRaydio';
+    const html = (n: number) => `<html>"channelId":"UCabcdefghijklmnopqrstuv"${' '.repeat(n)}</html>`;
+    const fetchFor = (body: string) => lib.makeFetchText(server({ [PAGE]: ok(body) }).send, text);
+    expect(lib.resolveFeed({ kind: 'youtube', input: '@LocalRaydio' }, fetchFor(html(1.5 * 1024 * 1024)))).toEqual({ url: 'https://www.youtube.com/feeds/videos.xml?channel_id=UCabcdefghijklmnopqrstuv' });
+    expect(() => lib.resolveFeed({ kind: 'youtube', input: '@LocalRaydio' }, fetchFor(html(4 * 1024 * 1024 + 1)))).toThrow('response over 4 MB');
+    const declared = lib.makeFetchText(server({ [PAGE]: ok('x', { 'Content-Length': [String(5 * 1024 * 1024)] }) }).send, text);
+    expect(() => declared(PAGE, { maxBytes: lib.MAX_YOUTUBE_HTML_BYTES })).toThrow('response over 4 MB');
+    // A normal feed or page keeps the 1 MB cap, even when the same size would pass for YouTube.
+    const FEED_URL = 'https://www.milfordfreepress.com/feed/';
+    const feed = lib.makeFetchText(server({ [FEED_URL]: ok(`<rss>${' '.repeat(1.5 * 1024 * 1024)}</rss>`) }).send, text);
+    expect(() => lib.resolveFeed({ kind: 'feed', input: FEED_URL }, feed)).toThrow('response over 1 MB');
+    expect(lib.sizeError({}, 1.5 * 1024 * 1024)).toBe('response over 1 MB');
+    expect(lib.sizeError({}, 1.5 * 1024 * 1024, lib.MAX_YOUTUBE_HTML_BYTES)).toBeNull();
   });
 
   it('refuses non-2xx answers and redirects that end in a refused hop', () => {

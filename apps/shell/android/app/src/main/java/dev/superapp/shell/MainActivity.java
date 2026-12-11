@@ -12,6 +12,8 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(ShareInPlugin.class);
         registerPlugin(DeviceCalendarPlugin.class);
         registerPlugin(NetworkPathPlugin.class); // reachability pre-check (P2-1)
+        registerPlugin(DepartureAlarmPlugin.class); // departure alerts (ADR-020, P2-4)
+        registerPlugin(GlanceablePlugin.class); // widget + opt-in status chip (ADR-021, P2-6)
         super.onCreate(savedInstanceState);
         ShareInPlugin.Companion.capture(this, getIntent());
     }

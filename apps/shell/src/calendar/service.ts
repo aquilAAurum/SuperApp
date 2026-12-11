@@ -6,7 +6,7 @@
  */
 import type { Logger } from '../core/logger.ts';
 import type { CalendarPort } from '../native/CapabilityBroker.ts';
-import { ymd, type AgendaItem } from '../today/agenda.ts';
+import { ymd, type AgendaCategory, type AgendaItem } from '../today/agenda.ts';
 import { writable, type Writable } from '../ui/store.ts';
 import { DEFAULT_CALENDAR_SETTINGS, MAX_EVENT_CHOICES, PREF_CALENDARS, eventRef, rangeAround, shownCalendars, toAgendaItems, validSettings, type Attendee, type CalendarChoice, type CalendarSettings, type DeviceCalendar } from './device.ts';
 
@@ -85,6 +85,32 @@ export class CalendarService {
     await this.load(this.lastDay ?? this.today());
   }
 
+  /**
+   * The Show/Hide switch (D03 §C.6). Hiding stores `hidden` and remembers the prior category (the
+   * per-colour choices are left in place); showing restores it (`you` if none). Returns the category
+   * now in force, or `hidden`. Calling it when nothing changes is a no-op.
+   */
+  async setCalendarShown(calendarId: string, shown: boolean): Promise<CalendarChoice> {
+    const s = this.settings.get();
+    const cur = s.map[calendarId] ?? 'you';
+    if (shown === (cur !== 'hidden')) return cur;
+    const previous = { ...(s.previous ?? {}) };
+    const map = { ...s.map };
+    if (shown) {
+      map[calendarId] = previous[calendarId] ?? 'you';
+      delete previous[calendarId];
+    } else {
+      previous[calendarId] = cur as AgendaCategory;
+      map[calendarId] = 'hidden';
+    }
+    const next: CalendarSettings = { ...s, map };
+    if (Object.keys(previous).length) next.previous = previous;
+    else delete next.previous;
+    await this.save(next);
+    await this.load(this.lastDay ?? this.today());
+    return map[calendarId]!;
+  }
+
   /** Reads events around `day` (two weeks back, four ahead) and hands them to Today. */
   async load(day: string = this.today()): Promise<void> {
     await this.init();
@@ -124,6 +150,20 @@ export class CalendarService {
     if (choice) events[eventId] = choice;
     const kept = Object.entries(events).slice(-MAX_EVENT_CHOICES);
     await this.save({ ...s, events: Object.fromEntries(kept) });
+    await this.load(this.lastDay ?? this.today());
+  }
+
+  /** Extra categories / contacts for one event (CA-9/CA-10); `null` clears them. Local to this phone. */
+  async setEventExtras(eventId: string, extras: { categories: AgendaCategory[]; people: string[] } | null): Promise<void> {
+    const s = this.settings.get();
+    const all = { ...(s.extras ?? {}) };
+    delete all[eventId];
+    if (extras && (extras.categories.length || extras.people.length)) all[eventId] = extras;
+    const kept = Object.fromEntries(Object.entries(all).slice(-MAX_EVENT_CHOICES));
+    const next: CalendarSettings = { ...s };
+    if (Object.keys(kept).length) next.extras = kept;
+    else delete next.extras;
+    await this.save(next);
     await this.load(this.lastDay ?? this.today());
   }
 

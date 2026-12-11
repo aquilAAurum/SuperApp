@@ -42,13 +42,32 @@ function assertOwnLink(appId: string, collection: string, data: Record<string, u
  * every app's notification text, so no subapp may list it, read it or forge rows in it, whatever
  * `core.<x>.*` scope its manifest declares.
  */
-export const SHELL_ONLY_COLLECTIONS: ReadonlySet<string> = new Set(['core_notifications']);
+// core_events is the durable bus (ADR-024 #7, T-101): apps reach it only through bus.emit/poll/ack, which
+// check topic ownership, shape and rate; a `core.events.*` scope in a manifest never opens it directly.
+export const SHELL_ONLY_COLLECTIONS: ReadonlySet<string> = new Set(['core_notifications', 'core_events']);
+
+/**
+ * Collections apps may read (with their `core.<x>.read` scope) but never write (ADR-024 #13, T-102):
+ * `core_recipes` is projected by the server from `recipes_recipes`, which is its only writer.
+ */
+export const READ_ONLY_COLLECTIONS: ReadonlySet<string> = new Set(['core_recipes', 'core_nutrition_day', 'core_training_day', 'core_air_quality']);
+
+/** Collections only these apps may use at all, whatever scope a manifest declares (ADR-024 #14, T-102). */
+export const COLLECTION_APPS: Readonly<Record<string, readonly string[]>> = { core_dietary_profile: ['eatwell', 'recipes'] };
+
+const WRITE_METHODS: ReadonlySet<string> = new Set(['data.create', 'data.update', 'data.delete']);
 
 function shellOnly(handlers: Partial<Record<MethodName, Handler>>): Partial<Record<MethodName, Handler>> {
   const out: Partial<Record<MethodName, Handler>> = {};
   for (const [m, h] of Object.entries(handlers) as [MethodName, Handler][]) {
     out[m] = (ctx, p) => {
-      if (typeof p.collection === 'string' && SHELL_ONLY_COLLECTIONS.has(p.collection)) throw new ShellError('SCOPE_DENIED', `${p.collection} is kept by the shell; apps cannot use it.`);
+      const c = p.collection;
+      if (typeof c === 'string') {
+        if (SHELL_ONLY_COLLECTIONS.has(c)) throw new ShellError('SCOPE_DENIED', `${c} is kept by the shell; apps cannot use it.`);
+        if (READ_ONLY_COLLECTIONS.has(c) && WRITE_METHODS.has(m)) throw new ShellError('SCOPE_DENIED', `${c} is read-only; the server keeps it up to date.`);
+        const allowed = COLLECTION_APPS[c];
+        if (allowed && !allowed.includes(ctx.appId)) throw new ShellError('SCOPE_DENIED', `${c} is not available to ${ctx.appId}.`);
+      }
       return h(ctx, p);
     };
   }

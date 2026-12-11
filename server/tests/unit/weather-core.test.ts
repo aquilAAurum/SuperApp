@@ -146,6 +146,46 @@ describe('alerts (§6.1, §6.4)', () => {
   });
 });
 
+describe('core_forecast alert projection (T-112)', () => {
+  const raw = {
+    cap_id: 'urn:a1',
+    event: 'High Wind Warning',
+    kind: 'warning',
+    severity: 'Severe',
+    urgency: 'Immediate',
+    certainty: 'Likely',
+    headline: '<b>High Wind Warning</b> until 7 AM',
+    description: '<script>alert(1)</script> Gusts to 60 mph.',
+    instruction: 'Secure outdoor objects <img src=x onerror=1>',
+    onset: '2026-12-02T05:00:00Z',
+    ends: '2026-12-03T12:00:00Z',
+    refs: ['urn:a0'],
+  };
+
+  it('keeps only cap_id, event, kind, severity, onset, ends and active', () => {
+    const [p] = w.projectCoreAlerts([raw]) as Row[];
+    expect(p).toEqual({ cap_id: 'urn:a1', event: 'High Wind Warning', kind: 'warning', severity: 'Severe', onset: '2026-12-02T05:00:00Z', ends: '2026-12-03T12:00:00Z', active: true });
+    for (const k of ['description', 'instruction', 'headline', 'urgency', 'certainty', 'refs']) expect(p).not.toHaveProperty(k);
+  });
+
+  it('honors an explicit active flag, caps strings and the list, and strips markup and control characters', () => {
+    const hostile = { ...raw, cap_id: 'x'.repeat(500), event: '<img src=x>Wind\u0000‮' + 'y'.repeat(300), active: false };
+    const [p] = w.projectCoreAlerts([hostile]) as Row[];
+    expect(p!.active).toBe(false);
+    expect(String(p!.cap_id)).toHaveLength(200);
+    expect(String(p!.event).length).toBeLessThanOrEqual(120);
+    expect(String(p!.event)).not.toMatch(/[<>]/);
+    expect([...String(p!.event)].every((ch) => ch.charCodeAt(0) >= 0x20)).toBe(true);
+    const many = Array.from({ length: 50 }, (_, i) => ({ ...raw, cap_id: `urn:${i}` }));
+    expect((w.projectCoreAlerts(many) as Row[]).length).toBe(20);
+  });
+
+  it('drops aurora and id-less entries and tolerates non-arrays', () => {
+    expect(w.projectCoreAlerts([{ ...raw, cap_id: 'aurora:2026-12-02' }, { ...raw, cap_id: '' }])).toEqual([]);
+    expect(w.projectCoreAlerts(null)).toEqual([]);
+  });
+});
+
 describe('15-min slots and verdicts (§3.5, §7.3)', () => {
   it('fills today and tomorrow in 15-min steps with interpolated temperature', () => {
     const hr = w.buildHourly(GRID, HOURLY, NOW, 168);
@@ -273,5 +313,100 @@ describe('place (§3.3, WX-11)', () => {
     expect(w.resolvePlace({ ...fresh, located_at: new Date(NOW - 25 * HOUR).toISOString() }, NOW)).toMatchObject({ name: 'Milford, MA', fallback: true });
     expect(w.resolvePlace(null, NOW)).toMatchObject({ lat: 42.14, lon: -71.52, fallback: true });
     expect(w.resolvePlace({ ...fresh, source: 'fallback' }, NOW).fallback).toBe(true);
+  });
+});
+
+describe('aurora (CA-19, T-108)', () => {
+  const header = ['time_tag', 'kp', 'observed', 'noaa_scale'];
+  const t0 = Date.parse('2026-12-09T00:00:00Z'); // 7 pm EST on 8 Dec
+
+  it('keeps only predicted integer Kp >= 5 slots with a valid time, in order', () => {
+    const slots = w.parseKpForecast([
+      header,
+      ['2026-12-09 03:00:00', '6.33', 'predicted', 'G2'],
+      ['2026-12-09 00:00:00', '5.00', 'predicted', 'G1'],
+      ['2026-12-09 06:00:00', '4.67', 'predicted', 'None'],
+      ['2026-12-08 21:00:00', '7.00', 'observed', 'G3'],
+      ['not a time', '8.00', 'predicted', 'G4'],
+      ['2026-12-09 09:00:00', '99', 'predicted', 'G5'],
+    ]);
+    expect(slots).toEqual([
+      { start: t0, kp: 5 },
+      { start: t0 + 3 * HOUR, kp: 6 },
+    ]);
+  });
+
+  it('rejects malformed feeds and drops any feed text', () => {
+    expect(w.parseKpForecast({ not: 'an array' })).toEqual([]);
+    expect(w.parseKpForecast([['a', 'b']])).toEqual([]);
+    expect(w.parseKpForecast([{ time_tag: '2026-12-09T00:00:00', kp: 6, observed: 'predicted', evil: '<b>x</b>' }])).toEqual([{ start: t0, kp: 6 }]);
+  });
+
+  it('joins contiguous dark slots into one window and skips daylight and past slots', () => {
+    const slots = [
+      { start: t0 - 12 * HOUR, kp: 6 }, // 7 am EST: daylight
+      { start: t0, kp: 5 },
+      { start: t0 + 3 * HOUR, kp: 7 },
+      { start: t0 + 15 * HOUR, kp: 6 }, // 10 am EST next day: daylight
+    ];
+    expect(w.auroraWindows(slots, t0 - HOUR, EST)).toEqual([{ start: t0, end: t0 + 6 * HOUR, kp: 7 }]);
+    expect(w.auroraWindows(slots, t0 + 7 * HOUR, EST)).toEqual([]); // the window already ended
+  });
+
+  it('uses the fixed SWPC host, a 256 KB cap, and marks aurora records apart from NWS alerts', () => {
+    expect(new URL(w.KP_URL as unknown as string).hostname).toBe('services.swpc.noaa.gov');
+    expect(w.KP_MAX_BYTES).toBe(256 * 1024);
+    expect(w.isAurora({ cap_id: 'aurora:2026-12-09T00:00:00.000Z' })).toBe(true);
+    expect(w.isAurora({ cap_id: 'urn:oid:1' })).toBe(false);
+  });
+});
+
+// SA-2026-019 EW-3/EW-4, T-113: Open-Meteo air quality, pollen and 24 h pressure delta.
+describe('air quality (T-113)', () => {
+  it('builds a fixed-host URL with coordinates rounded to 0.01° and no key', () => {
+    const u = w.airQualityUrl(42.14159, -71.51987) as string;
+    expect(u.startsWith('https://air-quality-api.open-meteo.com/v1/air-quality?')).toBe(true);
+    expect(u).toContain('latitude=42.14&');
+    expect(u).toContain('longitude=-71.52&');
+    expect(u).toContain('hourly=us_aqi,pm2_5,alder_pollen,birch_pollen,grass_pollen,mugwort_pollen,olive_pollen,ragweed_pollen');
+    expect(u).toContain('timezone=auto&forecast_days=1');
+    expect(u).not.toMatch(/key|token|42\.141/i);
+  });
+
+  it('extracts finite numeric maxima only and stores no feed text', () => {
+    const raw = JSON.stringify({
+      note: '<script>evil</script>',
+      hourly: {
+        time: ['2026-12-02T00:00', '2026-12-02T01:00'],
+        us_aqi: [40, 85, null, 'x'],
+        pm2_5: [3.14, 12.26],
+        alder_pollen: [1, 5],
+        birch_pollen: [2, 9],
+        olive_pollen: [null, null],
+        grass_pollen: [4, 0],
+        mugwort_pollen: [0, 7],
+        ragweed_pollen: [11, 2],
+      },
+    });
+    expect(w.parseAirQuality(raw)).toEqual({ us_aqi: 85, pm2_5: 12.3, pollen_tree: 9, pollen_grass: 4, pollen_weed: 11, mold: 0 });
+    // Missing series: aqi / pm are null, pollen defaults to 0; out-of-range values are clamped.
+    expect(w.parseAirQuality(JSON.stringify({ hourly: { us_aqi: [9999] } }))).toEqual({ us_aqi: 500, pm2_5: null, pollen_tree: 0, pollen_grass: 0, pollen_weed: 0, mold: 0 });
+  });
+
+  it('rejects payloads over 256 KB and malformed JSON', () => {
+    expect(w.AQ_MAX_BYTES).toBe(256 * 1024);
+    const big = JSON.stringify({ hourly: { us_aqi: [1] }, pad: 'x'.repeat(262144) });
+    expect(() => w.parseAirQuality(big)).toThrow(/too large/);
+    expect(() => w.parseAirQuality('{"hourly":', 262144)).toThrow();
+    expect(() => w.parseAirQuality('{"nothing":1}')).toThrow(/no hourly/);
+    expect(() => w.parseAirQuality(JSON.stringify({ hourly: { us_aqi: [1] } }), 5)).toThrow(/too large/);
+  });
+
+  it('computes the 24 h pressure delta to one decimal, or null when a reading is missing', () => {
+    expect(w.computePressureDelta(1008.46, 1013.2)).toBe(-4.7);
+    expect(w.computePressureDelta(1020, 1013.25)).toBe(6.8);
+    expect(w.computePressureDelta(null, 1013)).toBeNull();
+    expect(w.computePressureDelta(1013, undefined)).toBeNull();
+    expect(w.computePressureDelta(NaN, 1013)).toBeNull();
   });
 });
