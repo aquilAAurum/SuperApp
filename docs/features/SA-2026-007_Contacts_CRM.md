@@ -881,6 +881,8 @@ Accessibility: every action has a button reachable by Tab and D-pad in reading o
 
 **Possible later changes outside the subapp (not made):** (a) a `time` field on `contacts_interactions` (server migration) if the exact log time should be stored rather than relying on the record's `created`; (b) a dedicated dismissals collection instead of `contacts_enrichment` rows, if dismissals should stay out of enrichment history.
 
+**Notes for Qz:** the definitions to confirm and the backlog candidates to rank are in [Handoff_2026-12-11_Contacts_0.10.0_for_Qz.md](../sprints/phase-2/Handoff_2026-12-11_Contacts_0.10.0_for_Qz.md).
+
 ---
 
 ## Appendix: Change Log
