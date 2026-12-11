@@ -1036,4 +1036,225 @@ test.describe('Contacts subapp', () => {
       await scanAxe(page);
     }
   });
+
+  // ------------------------------------------------------------------ Contacts 0.10.0 (SA-2026-007 §16)
+  /** Sam (no rhythm, 200 days: stale) and Ivy (Inner, 40 days: at risk) for Today's line; Blue Harbor Labs is named in Sam's note. */
+  function seedV10(server: MockServer): void {
+    putMore(server, [
+      ['contacts_entities', { id: id('blue'), kind: 'organization', title: 'Blue Harbor Labs' }],
+      ['contacts_organizations', { id: id('oblue'), entity: id('blue'), name: 'Blue Harbor Labs' }],
+      ['contacts_entities', { id: id('sam'), kind: 'person', title: 'Sam Stale', body: 'Runs ops at Blue Harbor Labs now. Formerly at Northwind Foods.' }],
+      ['contacts_people', { id: id('psam'), entity: id('sam'), display_name: 'Sam Stale', last_touch: daysAgo(200) }],
+      ['contacts_entities', { id: id('ivy'), kind: 'person', title: 'Ivy Inner', relationship: 'Inner' }],
+      ['contacts_people', { id: id('pivy'), entity: id('ivy'), display_name: 'Ivy Inner', current_org: id('northwind'), last_touch: daysAgo(40) }],
+    ]);
+  }
+  const live = (server: MockServer, collection: string) => server.ops.liveRecords(collection) as Record<string, unknown>[];
+
+  test('0.10.0: Today shows a daily stale and at-risk line; a tap opens the card; Not today, Delete and a swipe hide one until tomorrow, with Undo', async ({ page, server }) => {
+    seedV10(server);
+    await openWith(page, 6);
+    const f = contacts(page);
+    const line = f.getByTestId('quiet-list');
+    await expect(line.locator('li')).toHaveCount(2);
+    await expect(line.locator('li', { hasText: 'Sam Stale' })).toContainText('Stale');
+    await expect(line.locator('li', { hasText: 'Sam Stale' })).toContainText('last contact 6mo ago');
+    await expect(line.locator('li', { hasText: 'Ivy Inner' })).toContainText('At risk');
+    await expect(line.locator('li', { hasText: 'Ivy Inner' })).toContainText('overdue by 19 days');
+    await expect(f.getByTestId('due-list')).not.toContainText('Sam Stale'); // the line never repeats the due list
+    const order = await line.locator('.c-row-title').allTextContents();
+
+    // Tap opens the card.
+    await line.locator('li', { hasText: 'Ivy Inner' }).locator('.c-swipe-row').click();
+    await expect(f.getByRole('heading', { level: 2, name: 'Ivy Inner' })).toBeVisible();
+    await f.getByRole('button', { name: '← Back' }).click();
+    await expect(line.locator('.c-row-title')).toHaveText(order); // same picks and order on every render
+
+    // Keyboard / D-pad: the row, then its own "Not today" button.
+    const samRow = line.locator('li', { hasText: 'Sam Stale' }).locator('.c-swipe-row');
+    await samRow.focus();
+    await samRow.press('Tab');
+    await expect(f.getByRole('button', { name: 'Not today: Sam Stale' })).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(line.locator('li', { hasText: 'Sam Stale' })).toHaveCount(0);
+    await expect(f.locator('#toast')).toContainText('Sam Stale is hidden until tomorrow.');
+    await expect.poll(() => live(server, 'contacts_enrichment').filter((r) => r.field === 'today_dismissed').map((r) => [r.entity, r.status, r.source]), { timeout: 15_000 }).toEqual([[id('sam'), 'rejected', 'contacts-today']]);
+    expect(String(live(server, 'contacts_enrichment')[0]!.value)).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    await f.locator('#toast').getByRole('button', { name: 'Undo' }).click();
+    await expect(line.locator('li', { hasText: 'Sam Stale' })).toHaveCount(1);
+    await expect.poll(() => live(server, 'contacts_enrichment').filter((r) => r.field === 'today_dismissed').length, { timeout: 15_000 }).toBe(0);
+
+    // Delete on a focused row does the same.
+    await line.locator('li', { hasText: 'Sam Stale' }).locator('.c-swipe-row').press('Delete');
+    await expect(line.locator('li', { hasText: 'Sam Stale' })).toHaveCount(0);
+
+    // A short drag springs back: the row stays and the card does not open.
+    const ivyRow = line.locator('li', { hasText: 'Ivy Inner' }).locator('.c-swipe-row');
+    const box = (await ivyRow.boundingBox())!;
+    await page.mouse.move(box.x + box.width * 0.8, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width * 0.8 - 40, box.y + box.height / 2, { steps: 5 });
+    await page.mouse.up();
+    await expect(line.locator('li', { hasText: 'Ivy Inner' })).toHaveCount(1);
+    await expect(f.getByRole('heading', { level: 2, name: 'Today' })).toBeVisible();
+
+    // Swipe: drag Ivy's row sideways past a third of its width.
+    await page.mouse.move(box.x + box.width * 0.8, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width * 0.1, box.y + box.height / 2 + 4, { steps: 12 });
+    await page.mouse.up();
+    await expect(f.getByTestId('quiet-list')).toHaveCount(0); // both hidden: the section steps aside
+    await expect(f.getByRole('heading', { level: 2, name: 'Today' })).toBeVisible(); // the swipe did not open the card
+    await expect.poll(() => live(server, 'contacts_enrichment').filter((r) => r.field === 'today_dismissed').map((r) => r.entity).sort(), { timeout: 15_000 }).toEqual([id('ivy'), id('sam')].sort());
+
+    // Dismissals are synced records, so they hold after Contacts is closed and opened again.
+    await page.getByRole('button', { name: 'Back to launcher' }).click();
+    await openWith(page, 6);
+    await expect(contacts(page).getByTestId('today-summary')).toBeVisible();
+    await expect(contacts(page).getByTestId('quiet-list')).toHaveCount(0);
+  });
+
+  test('0.10.0: quick updates on Today add an organization or a link in one tap, and Dismiss keeps a suggestion away', async ({ page, server }) => {
+    seedV10(server);
+    await openWith(page, 6);
+    const f = contacts(page);
+    const qu = f.getByTestId('quick-updates');
+    const sam = qu.locator('section', { hasText: 'Sam Stale' });
+    await expect(sam.locator('.c-qu-item')).toHaveCount(2);
+    await expect(sam.locator('.c-qu-item').nth(0)).toContainText('Works at Blue Harbor Labs');
+    await expect(sam.locator('.c-qu-item').nth(0)).toContainText('Mentioned in their note');
+    await expect(sam.locator('.c-qu-item').nth(1)).toContainText('Worked at Northwind Foods');
+    await expect(qu.locator('section', { hasText: 'Ivy Inner' })).toContainText('Knows Ava Torres');
+
+    await f.getByRole('button', { name: 'Add: Works at Blue Harbor Labs, for Sam Stale' }).click();
+    await expect(f.locator('#toast')).toContainText('Added Blue Harbor Labs.');
+    await expect(f.getByRole('button', { name: 'Add: Worked at Northwind Foods, for Sam Stale' })).toBeFocused(); // focus moves to the next suggestion
+    await expect.poll(() => live(server, 'contacts_people').find((p) => p.id === id('psam'))?.current_org, { timeout: 15_000 }).toBe(id('blue'));
+    await expect.poll(() => live(server, 'contacts_edges').some((e) => e.source === id('sam') && e.target === id('blue') && e.relation === 'works_at')).toBe(true);
+
+    await f.getByRole('button', { name: 'Dismiss: Worked at Northwind Foods, for Sam Stale' }).click();
+    await expect(f.locator('#toast')).toContainText('Suggestion dismissed.');
+    await expect(qu.locator('section', { hasText: 'Sam Stale' })).toHaveCount(0);
+    await expect.poll(() => live(server, 'contacts_enrichment').filter((r) => r.field === 'suggestion_dismissed').map((r) => [r.entity, r.value, r.status]), { timeout: 15_000 }).toEqual([[id('sam'), `prior-org:${id('northwind')}`, 'rejected']]);
+    expect(live(server, 'contacts_people').find((p) => p.id === id('psam'))?.prior_orgs ?? []).toEqual([]);
+
+    await f.getByRole('button', { name: 'Add: Knows Ava Torres, for Ivy Inner' }).click();
+    await expect.poll(() => live(server, 'contacts_edges').some((e) => e.source === id('ivy') && e.target === id('ava') && e.relation === 'knows'), { timeout: 15_000 }).toBe(true);
+    await f.locator('#toast').getByRole('button', { name: 'Undo' }).click();
+    await expect.poll(() => live(server, 'contacts_edges').some((e) => e.source === id('ivy') && e.target === id('ava') && e.relation === 'knows'), { timeout: 15_000 }).toBe(false);
+
+    // The card shows the new organization.
+    await f.getByTestId('quiet-list').locator('li', { hasText: 'Sam Stale' }).locator('.c-swipe-row').click();
+    await expect(f.getByLabel('Organization', { exact: true })).toHaveValue('Blue Harbor Labs');
+  });
+
+  test('0.10.0: a contact can have more than one current organization: card, Today, search and graph', async ({ page, server }) => {
+    seedV10(server);
+    await openWith(page, 6);
+    const f = contacts(page);
+    await f.getByRole('button', { name: 'People', exact: true }).click();
+    await f.getByTestId('search-results').getByRole('button', { name: /Ava Torres/ }).click();
+    await f.getByTestId('other-org-input').fill('Blue Harbor Labs');
+    await f.getByTestId('other-org-add').click();
+    await expect(f.getByTestId('other-org-chips')).toContainText('Blue Harbor Labs');
+    await expect(f.getByLabel('Organization', { exact: true })).toHaveValue('Northwind Foods'); // the main one stays
+    await expect(f.locator(`button.c-row[data-entity="${id('blue')}"]`)).toContainText('current');
+    await expect(f.locator(`button.c-row[data-entity="${id('northwind')}"]`)).toContainText('current');
+    await expect.poll(() => live(server, 'contacts_edges').some((e) => e.source === id('ava') && e.target === id('blue') && e.relation === 'works_at'), { timeout: 15_000 }).toBe(true);
+    expect(live(server, 'contacts_people').find((p) => p.id === id('pava'))?.current_org).toBe(id('northwind'));
+
+    // Today and search read both.
+    await f.getByRole('button', { name: 'Today' }).click();
+    await expect(f.getByTestId('due-list').locator('li', { hasText: 'Ava Torres' })).toContainText('Northwind Foods, Blue Harbor Labs');
+    await f.getByRole('button', { name: 'People', exact: true }).click();
+    await f.getByLabel('Search').fill('blue harbor');
+    await expect(f.getByTestId('search-results').getByRole('button', { name: /Ava Torres/ })).toContainText('Director of Ops · Northwind Foods, Blue Harbor Labs');
+    await f.getByTestId('search-results').getByRole('button', { name: /Ava Torres/ }).click();
+    await expect(f.getByRole('heading', { level: 2, name: 'Ava Torres' })).toBeVisible();
+
+    // Graph: Ava is linked to both organizations (Northwind Foods and Blue Harbor Labs).
+    await f.getByRole('button', { name: 'Graph', exact: true }).click();
+    await f.getByLabel('Search the graph').fill('ava');
+    await f.locator('#res li').first().click();
+    await expect(f.locator('.gv2-meta')).toContainText('2 connections');
+    await f.getByRole('button', { name: 'Open card' }).click();
+    await expect(f.getByRole('heading', { level: 2, name: 'Ava Torres' })).toBeVisible();
+
+    // Remove it again (one tap), with Undo.
+    await f.getByRole('button', { name: 'Remove Blue Harbor Labs from current organizations' }).click();
+    await expect(f.getByTestId('other-org-chips')).not.toContainText('Blue Harbor Labs');
+    await expect.poll(() => live(server, 'contacts_edges').some((e) => e.source === id('ava') && e.target === id('blue') && e.relation === 'works_at'), { timeout: 15_000 }).toBe(false);
+    await f.locator('#toast').getByRole('button', { name: 'Undo' }).click();
+    await expect(f.getByTestId('other-org-chips')).toContainText('Blue Harbor Labs');
+    await expect.poll(() => live(server, 'contacts_edges').some((e) => e.source === id('ava') && e.target === id('blue') && e.relation === 'works_at'), { timeout: 15_000 }).toBe(true);
+  });
+
+  test('0.10.0: the card logs a touch in one tap (Meeting, Call, Message, Email, Note) with Undo and an optional note', async ({ page, server }) => {
+    await openContacts(page);
+    const f = contacts(page);
+    await f.getByTestId('due-list').getByRole('button', { name: /Ava Torres/ }).click();
+    const log = f.getByTestId('quick-log');
+    await expect(log.getByRole('heading', { name: 'Log' })).toBeVisible();
+    await expect(log.getByRole('button')).toHaveText(['Log Meeting', 'Log Call', 'Log Message', 'Log Email', 'Log Note']);
+    await log.getByRole('button', { name: 'Log Meeting' }).click();
+    await expect(f.locator('#toast')).toContainText('Meeting logged for today.');
+    await expect(log.getByRole('button', { name: 'Log Meeting' })).toBeFocused();
+    await expect.poll(() => live(server, 'contacts_interactions').map((r) => [r.entity, r.kind, r.summary ?? '', r.source]), { timeout: 15_000 }).toEqual([[id('ava'), 'Meeting', '', 'contacts-app']]);
+    await expect.poll(() => String(live(server, 'contacts_people').find((p) => p.id === id('pava'))?.last_touch)).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(live(server, 'contacts_people').find((p) => p.id === id('pava'))?.last_touch).not.toBe(daysAgo(40));
+    await expect(f.getByTestId('card-timeline')).toContainText('Meeting');
+
+    // The note is optional and comes after the log.
+    await f.getByLabel('Add a note to this meeting (optional)').fill('Coffee at the expo');
+    await f.getByTestId('quick-note-save').click();
+    await expect(f.getByTestId('card-timeline')).toContainText('Coffee at the expo');
+    await expect.poll(() => live(server, 'contacts_interactions')[0]?.summary, { timeout: 15_000 }).toBe('Coffee at the expo');
+    await expect(f.getByTestId('quick-note')).toHaveCount(0);
+
+    // Another one, then Undo: the touch goes and last_touch comes back.
+    const before = live(server, 'contacts_people').find((p) => p.id === id('pava'))?.last_touch;
+    await log.getByRole('button', { name: 'Log Call' }).click();
+    await expect.poll(() => live(server, 'contacts_interactions').length, { timeout: 15_000 }).toBe(2);
+    await f.locator('#toast').getByRole('button', { name: 'Undo' }).click();
+    await expect.poll(() => live(server, 'contacts_interactions').map((r) => r.kind), { timeout: 15_000 }).toEqual(['Meeting']);
+    expect(live(server, 'contacts_people').find((p) => p.id === id('pava'))?.last_touch).toBe(before);
+    await expect(f.getByTestId('quick-note')).toHaveCount(0);
+  });
+
+  test('0.10.0: Today\'s line and quick updates, the Log buttons and the organization chips meet WCAG 2.1 AA in Light and Dark, at 360 px', async ({ page, server }) => {
+    await page.setViewportSize({ width: 360, height: 800 });
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    seedV10(server);
+    await openWith(page, 6);
+    const f = contacts(page);
+    const noHScroll = async () => expect(await f.locator('html').evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await expect(f.getByTestId('quiet-list')).toBeVisible();
+    await expect(f.getByTestId('quick-updates')).toBeVisible();
+    await noHScroll();
+    for (const t of ['light', 'dark'] as const) {
+      await theme(page, t);
+      await scanAxe(page);
+    }
+    // Focus order on Today: each row, then its Not today button; each suggestion's Add, then Dismiss.
+    const first = f.getByTestId('quiet-list').locator('li').first();
+    await first.locator('.c-swipe-row').focus();
+    await page.keyboard.press('Tab');
+    await expect(first.getByTestId('quiet-hide')).toBeFocused();
+    const item = f.getByTestId('quick-updates').locator('.c-qu-item').first();
+    await item.getByTestId('qu-add').focus();
+    await page.keyboard.press('Tab');
+    await expect(item.getByTestId('qu-dismiss')).toBeFocused();
+
+    await f.getByTestId('quiet-list').locator('li', { hasText: 'Ivy Inner' }).locator('.c-swipe-row').click();
+    await f.getByTestId('quick-log').getByRole('button', { name: 'Log Message' }).click();
+    await expect(f.getByTestId('quick-note')).toBeVisible();
+    await f.getByTestId('other-org-input').fill('Blue Harbor Labs');
+    await f.getByTestId('other-org-add').click();
+    await expect(f.getByTestId('other-org-chips')).toContainText('Blue Harbor Labs');
+    await noHScroll();
+    for (const t of ['light', 'dark'] as const) {
+      await theme(page, t);
+      await scanAxe(page);
+    }
+  });
 });

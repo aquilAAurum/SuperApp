@@ -109,6 +109,21 @@ import {
   parseLinkedInShare,
   matchLinkedInShare,
   planOrgMentionAssociation,
+  quietLine,
+  dismissedToday,
+  planDismissToday,
+  quickUpdates,
+  planAcceptSuggestion,
+  planDismissSuggestion,
+  currentOrgIds,
+  planAddCurrentOrg,
+  planRemoveCurrentOrg,
+  QUICK_LOG_KINDS,
+  quickLogPlan,
+  quickLogNote,
+  type QuietRow,
+  type Suggestion,
+  type PlanWrite,
 } from './model.ts';
 import viewerCss from './viewer/graph-viewer.css?raw';
 import './viewer/graph-viewer.js';
@@ -500,6 +515,9 @@ function renderToday(m: Model): Node[] {
       ),
     );
   }
+  const quiet = quietLine(m, { dismissed: dismissedToday(m), include: (e) => inLens(m, e, lens) });
+  out.push(...quietSection(m, quiet));
+  out.push(...quickUpdatesSection(m, [...quiet.map((r) => r.entity.id), ...due.map((r) => r.entity.id)]));
   const dates = upcomingDates(m, 30).filter((d) => { const e = m.entities.get(d.entityId); return !!e && (e.kind !== 'person' || inLens(m, e, lens)); });
   out.push(h('h3', { text: 'Dates (next 30 days)' }));
   if (dates.length === 0) out.push(h('p', { class: 'c-empty', text: 'No birthdays or anniversaries in the next 30 days.' }));
@@ -909,6 +927,336 @@ function milestonesCard(m: Model): Node[] {
   ];
 }
 
+// ------------------------------------------------------------------ Contacts 0.10.0 (SA-2026-007 §16)
+/** Run a model plan through the bridge, in order; local records follow. Returns the writes that undo it (newest first). A failure undoes what was done and rethrows. */
+async function runPlan(ws: PlanWrite[]): Promise<MergeWrite[]> {
+  const undo: MergeWrite[] = [];
+  const done: MergeWrite[] = [];
+  try {
+    for (const w of ws) {
+      if (w.op === 'create') {
+        const rec = (await sa.data.create<Record<string, unknown>>(w.collection, w.data)).record;
+        const rid = String(rec.id);
+        done.push({ op: 'create', collection: w.collection, id: rid, data: { ...w.data, ...recData(rec) } });
+        undo.unshift({ op: 'delete', collection: w.collection, id: rid });
+      } else if (w.op === 'update') {
+        await sa.data.update(w.collection, w.id, w.data);
+        done.push({ op: 'update', collection: w.collection, id: w.id, data: w.data });
+        undo.unshift({ op: 'update', collection: w.collection, id: w.id, data: w.undo });
+      } else {
+        await sa.data.delete(w.collection, w.id);
+        done.push({ op: 'delete', collection: w.collection, id: w.id });
+        // A fresh id: once the delete has reached the server, re-creating the old id is refused (409).
+        undo.unshift({ op: 'create', collection: w.collection, id: newRecordId(), data: w.restore });
+      }
+    }
+  } catch (err) {
+    applyWritesLocal(done);
+    await runWrites(undo, true, true);
+    throw err;
+  }
+  applyWritesLocal(done);
+  return undo;
+}
+/** A new 15-character record id (the bridge's `^[a-z0-9]{15}$`). */
+function newRecordId(): string {
+  const abc = 'abcdefghijklmnopqrstuvwxyz0123456789';
+  const bytes = crypto.getRandomValues(new Uint8Array(15));
+  return [...bytes].map((b) => abc[b % abc.length]).join('');
+}
+const codeOf = (err: unknown) => (err instanceof BridgeError ? err.code : 'UNKNOWN');
+const undoAction = (undo: MergeWrite[]) => ({ label: 'Undo', run: () => void runWrites(undo).then(() => render(false)).catch(() => toast("Couldn't undo.", 'error')) });
+/** After a re-render, put focus on the first of `selectors` that exists (the next row, else the section heading). */
+function refocus(...selectors: string[]): void {
+  for (const sel of selectors) {
+    const el = document.querySelector<HTMLElement>(sel);
+    if (el) {
+      el.focus();
+      return;
+    }
+  }
+}
+
+// ---- Today: stale and at risk (§16.1). A daily seeded pick; swipe or "Not today" hides one until tomorrow.
+const swiped = new WeakSet<HTMLElement>();
+/**
+ * Horizontal swipe on a row (touch, pen or mouse drag). Vertical movement scrolls as usual (touch-action: pan-y).
+ * Past a third of the row (or 120 px) it calls `onSwipe`; a shorter drag springs back. The "Not today" button
+ * and Delete on the row do the same, so nothing needs a gesture (WCAG 2.5.1).
+ */
+function attachSwipe(row: HTMLElement, onSwipe: () => void): void {
+  let x0 = 0;
+  let y0 = 0;
+  let dx = 0;
+  let pid: number | null = null;
+  let dragging = false;
+  const reset = () => {
+    row.style.transform = '';
+    row.style.opacity = '';
+    row.classList.remove('c-dragging');
+  };
+  row.addEventListener('pointerdown', (ev) => {
+    if (ev.pointerType === 'mouse' && ev.button !== 0) return;
+    pid = ev.pointerId;
+    x0 = ev.clientX;
+    y0 = ev.clientY;
+    dx = 0;
+    dragging = false;
+  });
+  row.addEventListener('pointermove', (ev) => {
+    if (pid !== ev.pointerId) return;
+    const mx = ev.clientX - x0;
+    const my = ev.clientY - y0;
+    if (!dragging) {
+      if (Math.abs(my) > 10 && Math.abs(my) > Math.abs(mx)) {
+        pid = null; // a scroll, not a swipe
+        return;
+      }
+      if (Math.abs(mx) < 12) return;
+      dragging = true;
+      row.classList.add('c-dragging');
+      try {
+        row.setPointerCapture(ev.pointerId);
+      } catch {
+        /* not capturable: the drag still works while the pointer stays on the row */
+      }
+    }
+    dx = mx;
+    row.style.transform = `translateX(${dx}px)`;
+    row.style.opacity = String(Math.max(0.35, 1 - Math.abs(dx) / Math.max(1, row.offsetWidth)));
+  });
+  const end = (ev: PointerEvent, cancelled: boolean) => {
+    if (pid !== ev.pointerId) return;
+    pid = null;
+    if (!dragging) return;
+    dragging = false;
+    swiped.add(row); // the click that ends a drag must not open the card
+    window.setTimeout(() => swiped.delete(row), 0);
+    if (!cancelled && Math.abs(dx) >= Math.min(120, row.offsetWidth / 3)) onSwipe();
+    else reset();
+  };
+  row.addEventListener('pointerup', (ev) => end(ev, false));
+  row.addEventListener('pointercancel', (ev) => end(ev, true));
+}
+
+function quietSection(m: Model, rows: QuietRow[]): Node[] {
+  if (!rows.length) return [];
+  return [
+    h('h3', { id: 'quiet-h', tabindex: '-1', text: 'Stale and at risk' }),
+    h('p', { class: 'c-sub', id: 'quiet-help', text: 'A few people to check on, picked for today. Swipe one aside or tap Not today to hide it until tomorrow.' }),
+    h('ul', { class: 'c-list', 'data-testid': 'quiet-list', 'aria-labelledby': 'quiet-h' }, ...rows.map((r, i) => quietRow(m, r, i))),
+  ];
+}
+
+function quietRow(m: Model, r: QuietRow, index: number): HTMLLIElement {
+  const e = r.entity;
+  const sub = [r.reach.person.job_title, r.reach.org].filter(Boolean).join(' · ');
+  const hide = () => void dismissQuiet(e, index);
+  const open = h(
+    'button',
+    {
+      type: 'button', class: 'c-row c-prow c-swipe-row', 'data-entity': e.id, 'aria-describedby': 'quiet-help',
+      onclick: () => {
+        if (!swiped.has(open)) go({ name: 'card', id: e.id });
+      },
+      onkeydown: (ev: KeyboardEvent) => {
+        if (ev.key === 'Delete') {
+          ev.preventDefault();
+          hide();
+        }
+      },
+    },
+    h('span', { class: 'c-line1' }, h('span', { class: 'c-row-title', text: e.title }), h('span', { class: `c-hflag c-hflag-${r.kind === 'at-risk' ? 'at-risk' : 'unscheduled'}` }, h('span', { class: `c-g-${r.kind === 'at-risk' ? 'at-risk' : 'unscheduled'}` }, GLYPH[r.kind === 'at-risk' ? 'at-risk' : 'unscheduled']!()), r.kind === 'at-risk' ? 'At risk' : 'Stale')),
+    h('span', { class: 'c-row-sub', text: r.reason.replace(/^(At risk|Stale) · /, '') }),
+    sub ? h('span', { class: 'c-row-sub', text: sub }) : null,
+  );
+  attachSwipe(open, hide);
+  return h('li', { class: 'c-swipe', 'data-entity': e.id }, open, h('button', { type: 'button', class: 'c-swipe-hide', 'data-testid': 'quiet-hide', 'aria-label': `Not today: ${e.title}`, onclick: hide }, 'Not today'));
+}
+
+async function dismissQuiet(e: Entity, index: number): Promise<void> {
+  const m = model;
+  if (!m) return;
+  try {
+    const undo = await runPlan(planDismissToday(m, e.id, new Date().toISOString()));
+    render(false);
+    refocus(`[data-testid="quiet-list"] li:nth-child(${index + 1}) .c-swipe-row`, `[data-testid="quiet-list"] li:last-child .c-swipe-row`, '#quiet-h', '#view-heading');
+    toast(`${e.title} is hidden until tomorrow.`, 'ok', undo.length ? undoAction(undo) : undefined);
+  } catch (err) {
+    render(false);
+    toast(`Couldn't hide ${e.title} (${codeOf(err)}).`, 'error');
+  }
+}
+
+// ---- Today: quick updates (§16.2). One tap adds a suggestion; Dismiss hides it for good.
+function quickUpdatesSection(m: Model, first: string[]): Node[] {
+  const list = quickUpdates(m, { first, people: 3, perPerson: 3, include: (e) => inLens(m, e, lens) });
+  if (!list.length) return [];
+  return [
+    h('h3', { id: 'qu-h', tabindex: '-1', text: 'Quick updates' }),
+    h('p', { class: 'c-sub', text: 'Organizations and people suggested from their notes, touches and organizations. Add takes one tap.' }),
+    h('div', { 'data-testid': 'quick-updates' }, ...list.map(({ entity, suggestions }) => {
+      const hid = `qu-${entity.id}`;
+      return h('section', { class: 'c-qu', 'aria-labelledby': hid, 'data-entity': entity.id },
+        h('h4', { class: 'c-qu-h', id: hid }, h('button', { type: 'button', class: 'c-link', onclick: () => go({ name: 'card', id: entity.id }) }, entity.title)),
+        h('ul', { class: 'c-qu-list' }, ...suggestions.map((s) => h('li', { class: 'c-qu-item', 'data-key': s.key },
+          h('span', { class: 'c-qu-label', text: s.label }),
+          h('span', { class: 'c-row-sub', text: s.why }),
+          h('span', { class: 'c-qu-acts' },
+            h('button', { type: 'button', class: 'c-primary', 'data-testid': 'qu-add', 'aria-label': `Add: ${s.label}, for ${entity.title}`, onclick: (ev: Event) => void decideSuggestion(s, true, ev.currentTarget as HTMLButtonElement) }, 'Add'),
+            h('button', { type: 'button', 'data-testid': 'qu-dismiss', 'aria-label': `Dismiss: ${s.label}, for ${entity.title}`, onclick: (ev: Event) => void decideSuggestion(s, false, ev.currentTarget as HTMLButtonElement) }, 'Dismiss'))))));
+    })),
+  ];
+}
+
+async function decideSuggestion(s: Suggestion, accept: boolean, btn: HTMLButtonElement): Promise<void> {
+  const m = model;
+  if (!m || btn.disabled) return;
+  const now = new Date().toISOString();
+  let writes: PlanWrite[];
+  let done = 'Suggestion dismissed.';
+  if (accept) {
+    const plan = planAcceptSuggestion(m, s, now);
+    if (!plan.ok) {
+      toast(plan.error, 'error');
+      return;
+    }
+    writes = plan.writes;
+    done = plan.done;
+  } else writes = planDismissSuggestion(m, s, now);
+  const adds = [...document.querySelectorAll<HTMLElement>('[data-testid="quick-updates"] .c-qu-item')];
+  const at = Math.max(0, adds.findIndex((x) => x.contains(btn)));
+  btn.disabled = true;
+  try {
+    const undo = await runPlan(writes);
+    if (accept && s.kind !== 'org-fact' && s.kind !== 'connect') trailFor = s.personId;
+    render(false);
+    const next = document.querySelectorAll<HTMLElement>('[data-testid="quick-updates"] [data-testid="qu-add"]');
+    (next[Math.min(at, next.length - 1)] ?? document.getElementById('qu-h') ?? document.getElementById('view-heading'))?.focus();
+    toast(done, 'ok', undo.length ? undoAction(undo) : undefined);
+  } catch (err) {
+    btn.disabled = false;
+    toast(`Couldn't save (${codeOf(err)}). Nothing changed.`, 'error');
+  }
+}
+
+// ---- Card: more than one current organization (§16.3)
+/** Other current organizations (works_at links), under the main Org field. The main one stays `current_org`. */
+function otherOrgsPicker(m: Model, id: string): HTMLElement {
+  const p = m.personByEntity.get(id)!;
+  const others = currentOrgIds(m, id).filter((o) => o !== p.current_org);
+  const change = async (plan: ReturnType<typeof planAddCurrentOrg>, focusSel: string): Promise<boolean> => {
+    if (!plan.ok) {
+      toast(plan.error, 'error');
+      return false;
+    }
+    try {
+      const undo = await runPlan(plan.writes);
+      render(false);
+      refocus(focusSel); // a button, never the input: focusing it would reopen the keyboard and hide the tabs (0.9.1)
+      toast(plan.done, 'ok', undo.length ? undoAction(undo) : undefined);
+      return true;
+    } catch (err) {
+      toast(`Couldn't save (${codeOf(err)}). Try again.`, 'error');
+      return false;
+    }
+  };
+  return chipEditor({
+    label: 'Also works at',
+    testid: 'other-org',
+    items: others.map((o) => ({ key: o, text: m.entities.get(o)!.title })),
+    options: () => orgTitles(model ?? m),
+    placeholder: 'Add another current organization',
+    removeLabel: (t) => `Remove ${t} from current organizations`,
+    onAdd: async (typed) => {
+      const live = model ?? m;
+      const org = findOrgByName(live, typed);
+      if (!org) {
+        toast('Pick an organization that is already in Contacts. Add new ones with “+ Add” on People.', 'error');
+        return false;
+      }
+      return change(planAddCurrentOrg(live, id, org), '[data-testid="other-org-add"]');
+    },
+    onRemove: (key) => void change(planRemoveCurrentOrg(model ?? m, id, key), '[data-testid="other-org-add"]'),
+  });
+}
+const findOrgByName = (m: Model, typed: string): string | null => {
+  const want = typed.trim().toLowerCase();
+  return [...m.entities.values()].find((x) => (x.kind === 'organization' || x.kind === 'group') && !x.is_ghost && x.title.trim().toLowerCase() === want)?.id ?? null;
+};
+
+// ---- Card: one-tap logging (§16.4)
+/** The touch just logged with one tap, so its optional note box shows under the Log buttons. */
+let quickNote: { entityId: string; interactionId: string; kind: string } | null = null;
+
+function quickLogSection(m: Model, id: string): HTMLElement {
+  const name = m.personByEntity.get(id)?.display_name ?? m.entities.get(id)?.title ?? 'this person';
+  const section = h('section', { class: 'c-qlog', 'aria-labelledby': 'qlog-h', 'data-testid': 'quick-log' },
+    h('h3', { id: 'qlog-h', text: 'Log' }),
+    h('div', { class: 'c-chips', role: 'group', 'aria-label': `Log a touch with ${name} now` },
+      ...QUICK_LOG_KINDS.map((k) => h('button', { type: 'button', class: 'c-chip', 'data-kind': k, onclick: (ev: Event) => void quickLog(id, k, ev.currentTarget as HTMLButtonElement) }, h('span', { class: 'c-sr', text: 'Log ' }), k))));
+  if (quickNote?.entityId === id) {
+    const qn = quickNote;
+    const ta = h('textarea', { id: 'qlog-note', class: 'c-dc', rows: 2, maxLength: 5000, 'data-testid': 'quick-note' });
+    const save = async () => {
+      const note = quickLogNote(ta.value);
+      if (!note) {
+        quickNote = null;
+        render(false);
+        refocus(`[data-testid="quick-log"] [data-kind="${qn.kind}"]`);
+        return;
+      }
+      try {
+        await runWrites([{ op: 'update', collection: COLLECTIONS.interactions, id: qn.interactionId, data: note }]);
+        quickNote = null;
+        render(false);
+        refocus(`[data-testid="quick-log"] [data-kind="${qn.kind}"]`);
+        toast('Note added.');
+      } catch (err) {
+        toast(`Couldn't save the note (${codeOf(err)}). Your text is kept.`, 'error');
+      }
+    };
+    section.append(h('div', { class: 'c-field c-qlog-note' },
+      h('label', { for: 'qlog-note', class: 'c-label', text: `Add a note to this ${qn.kind.toLowerCase()} (optional)` }),
+      ta,
+      h('div', { class: 'c-actions' },
+        h('button', { type: 'button', 'data-testid': 'quick-note-save', onclick: () => void save() }, 'Save note'),
+        h('button', { type: 'button', onclick: () => ((quickNote = null), render(false), refocus(`[data-testid="quick-log"] [data-kind="${qn.kind}"]`)) }, 'No note'))));
+  }
+  return section;
+}
+
+async function quickLog(id: string, kind: string, btn: HTMLButtonElement): Promise<void> {
+  const m = model;
+  if (!m || btn.disabled) return;
+  const p = m.personByEntity.get(id);
+  const plan = quickLogPlan(id, p, m.today, kind);
+  if (!plan.ok) {
+    toast(plan.error, 'error');
+    return;
+  }
+  const writes: PlanWrite[] = [{ op: 'create', collection: COLLECTIONS.interactions, data: plan.interaction }];
+  if (p && plan.personPatch && plan.personUndo) writes.push({ op: 'update', collection: COLLECTIONS.people, id: p.id, data: plan.personPatch, undo: plan.personUndo });
+  btn.disabled = true;
+  try {
+    const undo = await runPlan(writes);
+    const created = undo.find((w) => w.op === 'delete' && w.collection === COLLECTIONS.interactions);
+    quickNote = created ? { entityId: id, interactionId: created.id, kind } : null;
+    render(false);
+    refocus(`[data-testid="quick-log"] [data-kind="${kind}"]`);
+    toast(`${kind} logged for today.`, 'ok', {
+      label: 'Undo',
+      run: () => void runWrites(undo).then(() => {
+        if (quickNote?.interactionId === created?.id) quickNote = null;
+        render(false);
+      }).catch(() => toast("Couldn't undo.", 'error')),
+    });
+  } catch (err) {
+    btn.disabled = false;
+    toast(`Couldn't log it (${codeOf(err)}). Nothing changed.`, 'error');
+  }
+}
+
 // ------------------------------------------------------------------ LinkedIn share-in (C21-7, T-95b)
 let pendingShare: string | null = null;
 
@@ -1201,6 +1549,7 @@ function renderCard(m: Model, id: string, mode?: CardMode): Node[] {
         h('button', { type: 'button', class: 'c-primary', onclick: () => go({ name: 'card', id, mode: 'log' }, false) }, 'Log a touch'),
         p ? h('button', { type: 'button', onclick: () => go({ name: 'card', id, mode: 'edit' }, false) }, 'Edit') : null,
       ),
+      quickLogSection(m, id),
     );
   }
   if (!mode && (isPerson || e.kind === 'organization')) out.push(h('div', { class: 'c-actions' }, h('button', { type: 'button', 'data-testid': 'merge-with', onclick: () => openMergePicker(m, id, null) }, 'Merge with…')));
@@ -1436,6 +1785,7 @@ function docCard(m: Model, id: string): { title: HTMLElement; strip: HTMLElement
     { class: 'c-strip', role: 'group', 'aria-label': 'Properties', 'data-testid': 'doc-strip' },
     roleIn ? field2('Role', roleIn) : null,
     orgIn ? field2('Org', orgIn) : null,
+    p ? otherOrgsPicker(m, id) : null,
     p ? priorOrgsPicker(m, id) : null,
     circleSel || levelSel || everySel
       ? h('div', { class: 'c-sf-row3' },

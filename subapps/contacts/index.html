@@ -204,6 +204,21 @@
       .c-news { margin: 8px 0; }
       .c-news .c-list { margin: 8px 0; }
       .c-caught { color: var(--muted); }
+      /* 0.10.0: Today's stale and at-risk line (swipe aside), quick updates, the card's Log buttons. Existing tokens only. */
+      .c-swipe { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: stretch; }
+      .c-swipe-row { touch-action: pan-y; }
+      .c-swipe-row.c-dragging { cursor: grabbing; }
+      .c-swipe-hide { white-space: nowrap; padding: 0 12px; }
+      .c-qu { background: var(--surface); border-radius: var(--r); padding: 4px 12px 10px; margin: 0 0 8px; min-width: 0; }
+      .c-qu-h { margin: 0; font-size: 1rem; }
+      .c-qu-h .c-link { font-weight: 600; text-align: left; overflow-wrap: anywhere; }
+      .c-qu-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+      .c-qu-item { display: grid; gap: 2px; border-top: 1px solid var(--border); padding-top: 8px; min-width: 0; overflow-wrap: anywhere; }
+      .c-qu-item:first-child { border-top: 0; padding-top: 0; }
+      .c-qu-label { font-weight: 600; }
+      .c-qu-acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+      .c-qlog .c-chips { margin: 4px 0 8px; }
+      .c-qlog-note textarea { min-height: 4.5rem; }
       @media (min-width: 480px) { .c-mrow { grid-template-columns: 8rem 1fr 1fr; gap: 4px 12px; align-items: start; } .c-mrow button { grid-column: 2 / span 2; justify-self: start; } }
       @media (prefers-reduced-motion: no-preference) { button { transition: border-color .15s; } }
     </style>

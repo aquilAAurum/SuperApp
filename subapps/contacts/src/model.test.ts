@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { scheduledLabel, profileRows, yamlText, editableYamlFields, planQuickEdit, planLinkedAdd, linkRelations, linkEdge, bulkCadencePatches, similarPeople, parsePersonRoute, addEmailWrite, nameFromEmail, personNameKey, type QuickEdit, suggestContext, inLens, primaryContext, matchPhoneContact, toE164, exportCsv, exportMarkdown, mdInline, entityWithEmail, newContactWrites, parseNewRoute, addDays, alumniOf, buildModel, cadenceLabel, reachTargets, launchUrl, identityFor, fromReminder, openerApp, departmentOf, withDepartment, sharedBackground, seniorityOf, vaultAttributes, cardView, consolidatedLinks, sharedWork, dueList, emptyRaw, graphData, healthOf, linkGroups, nextScheduled, search, sharedContext, touchWrites, upcomingDates, validatePersonEdit, proposedFactsFor, orgNewsFor, orgNewsSinceTouch, planOrgMentionAssociation, normalizeInterest, interestsRoster, interestConnections, enrichmentAchievements, nextTrailSuggestion, parseLinkedInShare, matchLinkedInShare, type Raw } from './model.ts';
+import { scheduledLabel, profileRows, yamlText, editableYamlFields, planQuickEdit, planLinkedAdd, linkRelations, linkEdge, bulkCadencePatches, similarPeople, parsePersonRoute, addEmailWrite, nameFromEmail, personNameKey, type QuickEdit, suggestContext, inLens, primaryContext, matchPhoneContact, toE164, exportCsv, exportMarkdown, mdInline, entityWithEmail, newContactWrites, parseNewRoute, addDays, alumniOf, buildModel, cadenceLabel, reachTargets, launchUrl, identityFor, fromReminder, openerApp, departmentOf, withDepartment, sharedBackground, seniorityOf, vaultAttributes, cardView, consolidatedLinks, sharedWork, dueList, emptyRaw, graphData, healthOf, linkGroups, nextScheduled, search, sharedContext, touchWrites, upcomingDates, validatePersonEdit, proposedFactsFor, orgNewsFor, orgNewsSinceTouch, planOrgMentionAssociation, normalizeInterest, interestsRoster, interestConnections, enrichmentAchievements, nextTrailSuggestion, parseLinkedInShare, matchLinkedInShare, subtitle as subtitleOf, quietCandidates, quietLine, dailyOrder, seedHash, STALE_AFTER_DAYS, QUIET_LINE_SIZE, dismissedToday, planDismissToday, TODAY_DISMISS_FIELD, SUGGESTION_DISMISS_FIELD, currentOrgIds, planAddCurrentOrg, planRemoveCurrentOrg, orgsMentionedIn, buildSuggestions, quickUpdates, planAcceptSuggestion, planDismissSuggestion, QUICK_LOG_KINDS, quickLogPlan, quickLogNote, type Raw } from './model.ts';
 
 // Fictional people and organisations only (Supra---Contacts AGENTS.md rule 5).
 const id = (s: string) => s.padEnd(15, '0').slice(0, 15);
@@ -887,7 +887,8 @@ describe('P25-C4 cleanup and lossless merge', () => {
     expect(findDuplicatePairs(orgs).map((x) => [x.kind, x.reason])).toEqual([['organization', 'Same name'], ['organization', 'Same website']]);
     expect(findOrphanedOrgs(orgs).map((e) => e.id)).toEqual(['o2', 'o1', 'o4']);
     expect(findMissingDetails(orgs)).toEqual([{ entity: orgs.entities.get('p'), reason: 'No email or phone' }]);
-    expect(findMissingDetails(m).map((x) => x.entity.id)).toEqual(['c', 'a']);
+    // 0.10.0: Dana (a) works at Northwind through a works_at link, which now counts as a current organization.
+    expect(findMissingDetails(m).map((x) => [x.entity.id, x.reason])).toEqual([['c', 'No email or phone']]);
   });
 });
 
@@ -1235,6 +1236,249 @@ describe('Contacts v2.1 (P2-5c)', () => {
       expect(matchLinkedInShare(m, parseLinkedInShare('https://www.linkedin.com/company/northwind-foods'))).toEqual({ entityId: E.nw, by: 'name' });
       expect(matchLinkedInShare(m, parseLinkedInShare('https://www.linkedin.com/in/zed-nobody'))).toBeNull();
       expect(matchLinkedInShare(m, { ok: false, reason: 'x' })).toBeNull();
+    });
+  });
+});
+
+// ------------------------------------------------------------------ Contacts 0.10.0 (SA-2026-007 §16)
+describe('Contacts 0.10.0', () => {
+  const D = '2026-12-11';
+  const ago = (n: number) => addDays(D, -n);
+  function v10(): Raw {
+    const raw = emptyRaw();
+    const person = (key: string, title: string, rel?: string) => ({ id: key, kind: 'person', title, ...(rel ? { relationship: rel } : {}) });
+    raw.entities = [
+      person('ivy', 'Ivy Inner', 'inner'), // 40 days on a 21-day circle rhythm: at risk
+      person('ace', 'Ace Acolyte', 'acolyte'), // 200 days on 180: cooling (gentle band), not at risk
+      person('ann', 'Ann Acolyte', 'acolyte'), // 300 days on 180: at risk
+      person('sam', 'Sam Stale'), // no rhythm, 200 days: stale
+      person('new', 'Nia New'), // no rhythm, 30 days: not stale yet
+      person('nev', 'Ned Never'), // never touched: left out
+      person('off', 'Oli Off'), // reach-out off: left out
+      person('dor', 'Dot Dormant', 'dormant'), // dormant: left out
+      person('due', 'Dan Due'), // own cadence, overdue: on the due list instead
+      person('pln', 'Pam Planned', 'inner'), // at risk but a next touch is planned: left out
+      { id: 'gho', kind: 'person', title: 'Gil Ghost', is_ghost: true },
+      { id: 'acme', kind: 'organization', title: 'Acme Corp' },
+      { id: 'nw', kind: 'organization', title: 'Northwind Foods' },
+      { id: 'blue', kind: 'organization', title: 'Blue Harbor Labs' },
+      { id: 'li', kind: 'organization', title: 'LinkedIn' },
+      { id: 'tea', kind: 'organization', title: 'Teal Group', aliases: ['Teal'] },
+    ];
+    raw.people = [
+      { id: 'p-ivy', entity: 'ivy', display_name: 'Ivy Inner', last_touch: ago(40), current_org: 'acme' },
+      { id: 'p-ace', entity: 'ace', display_name: 'Ace Acolyte', last_touch: ago(200) },
+      { id: 'p-ann', entity: 'ann', display_name: 'Ann Acolyte', last_touch: ago(300) },
+      { id: 'p-sam', entity: 'sam', display_name: 'Sam Stale', last_touch: ago(200) },
+      { id: 'p-new', entity: 'new', display_name: 'Nia New', last_touch: ago(30) },
+      { id: 'p-nev', entity: 'nev', display_name: 'Ned Never' },
+      { id: 'p-off', entity: 'off', display_name: 'Oli Off', last_touch: ago(400), no_reach_out: true },
+      { id: 'p-dor', entity: 'dor', display_name: 'Dot Dormant', last_touch: ago(900) },
+      { id: 'p-due', entity: 'due', display_name: 'Dan Due', cadence_days: 30, last_touch: ago(60) },
+      { id: 'p-pln', entity: 'pln', display_name: 'Pam Planned', last_touch: ago(90), next_touch: addDays(D, 10) },
+    ];
+    raw.organizations = [
+      { id: 'o-acme', entity: 'acme', name: 'Acme Corp' },
+      { id: 'o-nw', entity: 'nw', name: 'Northwind Foods' },
+    ];
+    raw.edges = [
+      { id: 'e1', source: 'ivy', target: 'acme', relation: 'works_at', origin: 'frontmatter' },
+      { id: 'e2', source: 'ivy', target: 'nw', relation: 'works_at', origin: 'frontmatter' }, // a second current org
+      { id: 'e3', source: 'ann', target: 'acme', relation: 'works_at', origin: 'frontmatter' }, // Ann at Acme too, not linked to Ivy
+    ];
+    return raw;
+  }
+
+  describe('stale and at-risk line', () => {
+    const m = buildModel(v10(), D);
+
+    it('defines at risk by Model C and stale as no rhythm plus 180 days, leaving out due, planned, never, off, dormant and ghosts', () => {
+      const rows = quietCandidates(m);
+      const kinds = Object.fromEntries(rows.map((r) => [r.entity.id, r.kind]));
+      expect(kinds).toEqual({ ivy: 'at-risk', ann: 'at-risk', sam: 'stale' });
+      expect(STALE_AFTER_DAYS).toBe(180);
+      expect(rows.find((r) => r.entity.id === 'ivy')!.reason).toBe('At risk · overdue by 19 days');
+      expect(rows.find((r) => r.entity.id === 'sam')!.reason).toBe('Stale · last contact 6mo ago');
+      expect(dueList(m).map((r) => r.entity.id)).toContain('due');
+    });
+
+    it('seeds the order by date: the same all day, different on another day', () => {
+      expect(seedHash('2026-12-11|ivy')).toBe(seedHash('2026-12-11|ivy'));
+      expect(seedHash('a')).not.toBe(seedHash('b'));
+      const ids = Array.from({ length: 30 }, (_, i) => `p${i}`);
+      const a = dailyOrder(ids, D, (x) => x);
+      expect(dailyOrder([...ids].reverse(), D, (x) => x)).toEqual(a); // input order does not matter
+      expect(dailyOrder(ids, addDays(D, 1), (x) => x)).not.toEqual(a);
+      expect([...a].sort()).toEqual([...ids].sort());
+    });
+
+    it('picks a small, stable selection; a dismissal lets the next one in; a lens filter applies', () => {
+      const raw = v10();
+      for (let i = 0; i < 8; i++) {
+        raw.entities.push({ id: `s${i}`, kind: 'person', title: `Stale ${i}` });
+        raw.people.push({ id: `p-s${i}`, entity: `s${i}`, display_name: `Stale ${i}`, last_touch: ago(365 + i) });
+      }
+      const big = buildModel(raw, D);
+      const line = quietLine(big);
+      expect(line).toHaveLength(QUIET_LINE_SIZE);
+      expect(QUIET_LINE_SIZE).toBeGreaterThanOrEqual(3);
+      expect(QUIET_LINE_SIZE).toBeLessThanOrEqual(5);
+      expect(quietLine(buildModel(raw, D)).map((r) => r.entity.id)).toEqual(line.map((r) => r.entity.id)); // re-render: same picks
+      const gone = line[0]!.entity.id;
+      const after = quietLine(big, { dismissed: new Set([gone]) }).map((r) => r.entity.id);
+      expect(after).not.toContain(gone);
+      expect(after.slice(0, QUIET_LINE_SIZE - 1)).toEqual(line.slice(1).map((r) => r.entity.id));
+      expect(quietLine(big, { include: (e) => e.id === 'sam' }).map((r) => r.entity.id)).toEqual(['sam']);
+      expect(quietLine(big, { limit: 0 })).toEqual([]);
+    });
+
+    it('keeps a dismissal for today only, in one reusable contacts_enrichment row', () => {
+      const now = `${D}T09:00:00.000Z`;
+      const first = planDismissToday(m, 'sam', now);
+      expect(first).toEqual([{ op: 'create', collection: 'contacts_enrichment', data: { entity: 'sam', field: TODAY_DISMISS_FIELD, mode: 'set', source: 'contacts-today', value: D, status: 'rejected', decided_at: now, observed_at: now } }]);
+      const raw = v10();
+      raw.enrichment = [{ id: 'x1', entity: 'sam', field: TODAY_DISMISS_FIELD, value: D, mode: 'set', source: 'contacts-today', status: 'rejected' }];
+      const today = buildModel(raw, D);
+      expect(dismissedToday(today)).toEqual(new Set(['sam']));
+      expect(quietLine(today, { dismissed: dismissedToday(today) }).map((r) => r.entity.id)).not.toContain('sam');
+      expect(planDismissToday(today, 'sam', now)).toEqual([]); // already hidden today
+      const tomorrow = buildModel(raw, addDays(D, 1));
+      expect(dismissedToday(tomorrow).size).toBe(0); // back tomorrow
+      expect(planDismissToday(tomorrow, 'sam', now)).toEqual([{ op: 'update', collection: 'contacts_enrichment', id: 'x1', data: { value: addDays(D, 1), status: 'rejected', decided_at: now, observed_at: now }, undo: { value: D, status: 'rejected', decided_at: '', observed_at: '' } }]);
+      expect(proposedFactsFor(today, 'sam')).toEqual([]); // never shows as a proposal
+    });
+  });
+
+  describe('more than one current organization', () => {
+    const m = buildModel(v10(), D);
+
+    it('reads current_org first, then works_at links, on the row, search, profile, export and graph', () => {
+      expect(currentOrgIds(m, 'ivy')).toEqual(['acme', 'nw']);
+      expect(m.reach.get('ivy')).toMatchObject({ org: 'Acme Corp, Northwind Foods', orgIds: ['acme', 'nw'] });
+      expect(subtitleOf(m, m.entities.get('ivy')!)).toBe('Acme Corp, Northwind Foods');
+      expect(search(m, 'northwind', { kinds: ['person'] }).map((h) => h.entity.id)).toEqual(['ivy']);
+      expect(search(m, 'acme', { kinds: ['person'] }).map((h) => h.entity.id).sort()).toEqual(['ann', 'ivy']);
+      expect(profileRows(m, 'ivy')).toContainEqual(['Organization', 'Acme Corp, Northwind Foods']);
+      expect(exportCsv(m)).toContain('Ivy Inner,,Acme Corp; Northwind Foods');
+      expect(graphData(m).nodes.find((n) => n.id === 'ivy')!.org).toBe('Acme Corp, Northwind Foods');
+      expect(cardView(m, 'ivy').sections.find((s) => s.key === 'orgs')!.items.map((i) => [i.entity.title, i.sub])).toEqual([['Acme Corp', 'current'], ['Northwind Foods', 'current']]);
+      expect(currentOrgIds(m, 'ann')).toEqual(['acme']); // a works_at link alone counts
+    });
+
+    it('adds a second organization as a link, and the first one as the main one; leaving prior orgs', () => {
+      const raw = v10();
+      raw.people.find((p) => p.id === 'p-sam')!.prior_orgs = ['blue'];
+      const m2 = buildModel(raw, D);
+      expect(planAddCurrentOrg(m2, 'ivy', 'blue')).toEqual({ ok: true, done: 'Added Blue Harbor Labs.', writes: [{ op: 'create', collection: 'contacts_edges', data: { source: 'ivy', target: 'blue', relation: 'works_at', origin: 'frontmatter', field: 'supra-app' } }] });
+      expect(planAddCurrentOrg(m2, 'sam', 'blue')).toEqual({ ok: true, done: 'Added Blue Harbor Labs.', writes: [
+        { op: 'update', collection: 'contacts_people', id: 'p-sam', data: { current_org: 'blue', prior_orgs: [] }, undo: { current_org: '', prior_orgs: ['blue'] } },
+        { op: 'create', collection: 'contacts_edges', data: { source: 'sam', target: 'blue', relation: 'works_at', origin: 'frontmatter', field: 'supra-app' } },
+      ] });
+      expect(planAddCurrentOrg(m2, 'ivy', 'nw')).toEqual({ ok: false, error: 'Northwind Foods is already a current organization.' });
+      expect(planAddCurrentOrg(m2, 'ivy', 'sam')).toMatchObject({ ok: false });
+      expect(planAddCurrentOrg(m2, 'gho', 'acme')).toMatchObject({ ok: false });
+      // Ann already works at Acme through a link only: the new one is just another link, not the main one.
+      expect(planAddCurrentOrg(m2, 'ann', 'nw')).toMatchObject({ ok: true, writes: [{ op: 'create', data: { source: 'ann', target: 'nw', relation: 'works_at' } }] });
+    });
+
+    it('removes one: its links go, and when it was the main one the next one becomes main', () => {
+      expect(planRemoveCurrentOrg(m, 'ivy', 'nw')).toEqual({ ok: true, done: 'Removed Northwind Foods.', writes: [{ op: 'delete', collection: 'contacts_edges', id: 'e2', restore: { source: 'ivy', target: 'nw', relation: 'works_at', origin: 'frontmatter' } }] });
+      expect(planRemoveCurrentOrg(m, 'ivy', 'acme')).toEqual({ ok: true, done: 'Removed Acme Corp.', writes: [
+        { op: 'update', collection: 'contacts_people', id: 'p-ivy', data: { current_org: 'nw' }, undo: { current_org: 'acme' } },
+        { op: 'delete', collection: 'contacts_edges', id: 'e1', restore: { source: 'ivy', target: 'acme', relation: 'works_at', origin: 'frontmatter' } },
+      ] });
+      expect(planRemoveCurrentOrg(m, 'sam', 'acme')).toMatchObject({ ok: false });
+    });
+  });
+
+  describe('quick updates (one-tap enrichment)', () => {
+    function enrichRaw(): Raw {
+      const raw = v10();
+      raw.entities.find((e) => e.id === 'blue')!.kind = 'organization';
+      const sam = raw.entities.find((e) => e.id === 'sam')!;
+      sam.body = 'Runs ops at Blue Harbor Labs now. Formerly at Northwind Foods; also posts on LinkedIn.';
+      raw.interactions = [{ id: 'i1', entity: 'sam', occurred_on: ago(200), kind: 'Call', summary: 'Talked about Teal and the expo' }];
+      raw.enrichment = [
+        { id: 'pr1', entity: 'ann', field: 'company', value: 'Northwind Foods', mode: 'set', source: 'linkedin-csv', status: 'proposed' },
+        { id: 'pr2', entity: 'ann', field: 'company', value: 'Nowhere Inc', mode: 'set', source: 'linkedin-csv', status: 'proposed' }, // no such org: skipped
+        { id: 'pr3', entity: 'acme', field: 'industry', value: 'Robotics', mode: 'set', source: 'website', status: 'proposed' },
+        { id: 'pr4', entity: 'acme', field: 'website', value: 'https://acme.example', mode: 'set', source: 'website', status: 'proposed' }, // not a quick-update fact
+      ];
+      return raw;
+    }
+
+    it('finds organizations named in their note and touches; past-tense sentences make them former; hubs are ignored', () => {
+      const m = buildModel(enrichRaw(), D);
+      expect(orgsMentionedIn(m, 'Runs ops at Blue Harbor Labs now. Formerly at Northwind Foods; LinkedIn').sort((a, b) => a.orgId.localeCompare(b.orgId))).toEqual([{ orgId: 'blue', past: false }, { orgId: 'nw', past: true }]);
+      expect(orgsMentionedIn(m, 'Coffee with the Teal team')).toEqual([{ orgId: 'tea', past: false }]); // alias
+      expect(orgsMentionedIn(m, 'nothing here')).toEqual([]);
+      const s = buildSuggestions(m, 'sam', 10);
+      expect(s.map((x) => [x.key, x.label, x.why])).toEqual([
+        ['current-org:blue', 'Works at Blue Harbor Labs', 'Mentioned in their note'],
+        ['current-org:tea', 'Works at Teal Group', `Mentioned in a touch on ${ago(200)}`],
+        ['prior-org:nw', 'Worked at Northwind Foods', 'Mentioned in their note'],
+      ]);
+    });
+
+    it('puts person proposals first, offers Mini PC facts for current orgs and colleagues to link, and skips what is known', () => {
+      const m = buildModel(enrichRaw(), D);
+      const ann = buildSuggestions(m, 'ann', 10);
+      expect(ann.map((x) => x.key)).toEqual(['current-org:nw', 'org-fact:pr3', 'connect:ivy']);
+      expect(ann[0]).toMatchObject({ proposalId: 'pr1', why: 'Suggested by linkedin-csv' });
+      expect(ann[1]).toMatchObject({ label: 'Acme Corp industry: Robotics', field: 'industry', value: 'Robotics' });
+      expect(ann[2]).toMatchObject({ label: 'Knows Ivy Inner', why: 'Also at Acme Corp' });
+      expect(buildSuggestions(m, 'ann', 2)).toHaveLength(2);
+      expect(buildSuggestions(m, 'ivy', 10).map((x) => x.key)).toEqual(['org-fact:pr3', 'connect:ann']); // Acme and Northwind are already current
+      expect(buildSuggestions(m, 'gho')).toEqual([]);
+    });
+
+    it('accepts in one tap (and marks the proposal applied); dismissing rejects it and keeps it from coming back', () => {
+      const m = buildModel(enrichRaw(), D);
+      const now = `${D}T09:00:00.000Z`;
+      const [org, fact, link] = buildSuggestions(m, 'ann', 10);
+      expect(planAcceptSuggestion(m, org!, now)).toEqual({ ok: true, done: 'Added Northwind Foods.', writes: [
+        { op: 'create', collection: 'contacts_edges', data: { source: 'ann', target: 'nw', relation: 'works_at', origin: 'frontmatter', field: 'supra-app' } },
+        { op: 'update', collection: 'contacts_enrichment', id: 'pr1', data: { status: 'applied', decided_at: now, applied_at: now }, undo: { status: 'proposed', decided_at: '', applied_at: '' } },
+      ] });
+      expect(planAcceptSuggestion(m, fact!, now)).toMatchObject({ ok: true, writes: [{ op: 'update', collection: 'contacts_organizations', id: 'o-acme', data: { industry: 'Robotics' }, undo: { industry: '' } }, { id: 'pr3', data: { status: 'applied' } }] });
+      expect(planAcceptSuggestion(m, link!, now)).toEqual({ ok: true, done: 'Linked to Ivy Inner.', writes: [{ op: 'create', collection: 'contacts_edges', data: { source: 'ann', target: 'ivy', relation: 'knows', origin: 'frontmatter', field: 'supra-app' } }] });
+      const prior = buildSuggestions(m, 'sam', 10).find((x) => x.kind === 'prior-org')!;
+      expect(planAcceptSuggestion(m, prior, now)).toEqual({ ok: true, done: 'Added Northwind Foods as a prior organization.', writes: [
+        { op: 'update', collection: 'contacts_people', id: 'p-sam', data: { prior_orgs: ['nw'] }, undo: { prior_orgs: [] } },
+        { op: 'create', collection: 'contacts_edges', data: { source: 'sam', target: 'nw', relation: 'worked_at', origin: 'body', field: 'supra-app' } },
+      ] });
+
+      expect(planDismissSuggestion(m, org!, now)).toEqual([
+        { op: 'update', collection: 'contacts_enrichment', id: 'pr1', data: { status: 'rejected', decided_at: now }, undo: { status: 'proposed', decided_at: '' } },
+        { op: 'create', collection: 'contacts_enrichment', data: { entity: 'ann', field: SUGGESTION_DISMISS_FIELD, value: 'current-org:nw', mode: 'set', source: 'contacts-today', status: 'rejected', observed_at: now, decided_at: now } },
+      ]);
+      expect(planDismissSuggestion(m, fact!, now)).toEqual([{ op: 'update', collection: 'contacts_enrichment', id: 'pr3', data: { status: 'rejected', decided_at: now }, undo: { status: 'proposed', decided_at: '' } }]);
+      const raw = enrichRaw();
+      raw.enrichment.push({ id: 'dz', entity: 'sam', field: SUGGESTION_DISMISS_FIELD, value: 'current-org:blue', mode: 'set', source: 'contacts-today', status: 'rejected' });
+      expect(buildSuggestions(buildModel(raw, D), 'sam', 10).map((x) => x.key)).not.toContain('current-org:blue');
+    });
+
+    it('lists people for Today: the first ones given, then the day’s order, only those with something to suggest', () => {
+      const m = buildModel(enrichRaw(), D);
+      const q = quickUpdates(m, { first: ['sam'], people: 2, perPerson: 2 });
+      expect(q.map((x) => x.entity.id)[0]).toBe('sam');
+      expect(q).toHaveLength(2);
+      expect(q.every((x) => x.suggestions.length > 0 && x.suggestions.length <= 2)).toBe(true);
+      expect(quickUpdates(m, { people: 5, include: (e) => e.id === 'nev' })).toEqual([]);
+    });
+  });
+
+  describe('one-tap logging', () => {
+    it('logs the asked-for kinds with today and no note, with an undo for last_touch and next_touch', () => {
+      expect([...QUICK_LOG_KINDS]).toEqual(['Meeting', 'Call', 'Message', 'Email', 'Note']);
+      const person = { id: 'p-x', entity: 'x', display_name: 'X', last_touch: '2026-10-01', next_touch: '2026-12-01' };
+      const r = quickLogPlan('x', person, D, 'Meeting');
+      expect(r).toEqual({ ok: true, interaction: { entity: 'x', occurred_on: D, kind: 'Meeting', summary: '', source: 'contacts-app' }, personPatch: { last_touch: D, next_touch: '' }, personUndo: { last_touch: '2026-10-01', next_touch: '2026-12-01' } });
+      expect(quickLogPlan('x', { id: 'p-y', entity: 'y', display_name: 'Y' }, D, 'Call')).toMatchObject({ ok: true, personPatch: { last_touch: D }, personUndo: { last_touch: '' } });
+      expect(quickLogPlan('ghost', undefined, D, 'Note')).toMatchObject({ ok: true, personPatch: null, personUndo: null });
+      expect(quickLogPlan('x', person, D, 'Fax')).toEqual({ ok: false, error: 'Pick how you were in touch.' });
+      expect(quickLogNote('  Talked about Q1 ‮ ')).toEqual({ summary: 'Talked about Q1' });
+      expect(quickLogNote('   ')).toBeNull();
     });
   });
 });

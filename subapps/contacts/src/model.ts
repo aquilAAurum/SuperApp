@@ -97,6 +97,7 @@ export interface EnrichmentProposal extends Base {
   confidence?: number;
   observed_at?: string;
   status: string;
+  decided_at?: string;
   deleted?: boolean;
 }
 /** A company headline (contacts_org_news): server-derived, read-only on the phone. All text is untrusted. */
@@ -227,7 +228,10 @@ export type Health = 'overdue' | 'due' | 'soon' | 'ok' | 'none';
 export interface ReachOut {
   person: Person;
   entity: Entity;
+  /** Current organization titles, joined (0.10.0: a person can have more than one; primary first). */
   org: string | null;
+  /** Current organization entity ids, primary (`current_org`) first, then other `works_at` links (0.10.0). */
+  orgIds: string[];
   lastTouch: string | null;
   due: string | null;
   /** Days until due (negative = overdue), null without a schedule. */
@@ -341,8 +345,9 @@ function reachOut(m: Model, person: Person, entity: Entity): ReachOut {
   const cadence = typeof person.cadence_days === 'number' && person.cadence_days > 0 ? person.cadence_days : null;
   const due = person.no_reach_out ? null : isDate(person.next_touch) ? person.next_touch : lastTouch && cadence ? addDays(lastTouch, cadence) : null;
   const days = due ? daysBetween(m.today, due) : null;
-  const org = person.current_org ? (m.entities.get(person.current_org)?.title ?? null) : null;
-  return { person, entity, org, lastTouch, due, days, health: healthOf(days) };
+  const orgIds = currentOrgIds(m, person.entity);
+  const org = orgIds.length ? orgIds.map((o) => m.entities.get(o)!.title).join(', ') : null;
+  return { person, entity, org, orgIds, lastTouch, due, days, health: healthOf(days) };
 }
 
 /**
@@ -424,7 +429,7 @@ export interface Hit {
 /** Subtitle line for a row: job · org for people, industry for orgs, type for nodes. */
 export function subtitle(m: Model, e: Entity): string {
   const p = m.personByEntity.get(e.id);
-  if (p) return [p.job_title, p.current_org ? m.entities.get(p.current_org)?.title : null].filter(Boolean).join(' · ');
+  if (p) return [p.job_title, currentOrgIds(m, e.id).map((o) => m.entities.get(o)!.title).join(', ')].filter(Boolean).join(' · ');
   const o = m.orgByEntity.get(e.id);
   if (o) return [o.industry, o.hq_location].filter(Boolean).join(' · ') || 'Organization';
   const n = m.nodeByEntity.get(e.id);
@@ -1324,11 +1329,12 @@ export function exportCsv(m: Model): string {
       const r = m.reach.get(e.id);
       const pts = m.points.get(e.id) ?? [];
       const pick = (ch: string[]) => pts.filter((x) => ch.includes(x.channel)).map((x) => x.value_norm || x.value).join('; ');
-      const org = p?.current_org ?? '';
+      const orgs = currentOrgIds(m, e.id);
+      const org = orgs[0] ?? '';
       return [
         e.title,
         p?.job_title ?? '',
-        org ? (m.entities.get(org)?.title ?? '') : '',
+        orgs.map((o) => m.entities.get(o)!.title).join('; '),
         org ? (departmentOf(m, org, e.id) ?? '') : '',
         (m.memberships.get(e.id) ?? []).map((x) => m.contexts.find((c) => c.id === x.context)).filter((c): c is Context => !!c).map(contextLabel).join('; '),
         seniorityOf(e) ?? '',
@@ -1359,7 +1365,7 @@ export function exportMarkdown(m: Model): string {
     out.push(`## ${mdInline(e.title.replace(/#/g, ' '))}`, '');
     const line = (k: string, v: string | null | undefined) => v && out.push(`- **${mdInline(k)}:** ${mdInline(v)}`);
     line('Title', p?.job_title);
-    line('Organization', p?.current_org ? m.entities.get(p.current_org)?.title : null);
+    line('Organization', currentOrgIds(m, e.id).map((o) => m.entities.get(o)!.title).join(', ') || null);
     line('Context', ctx ? contextLabel(ctx) : null);
     line('Seniority', seniorityOf(e));
     for (const c of m.points.get(e.id) ?? []) line(c.channel.replace(/_/g, ' '), c.value_norm || c.value);
@@ -1419,7 +1425,7 @@ function liveProfile(m: Model, id: string): Map<string, string> {
     if (v && v.trim()) out.set(k, v.trim());
   };
   set('Job title', p?.job_title);
-  set('Organization', p?.current_org ? m.entities.get(p.current_org)?.title : undefined);
+  set('Organization', currentOrgIds(m, id).map((o) => m.entities.get(o)!.title).join(', ') || undefined);
   set('Seniority', seniorityOf(e));
   set('Relationship', e.relationship);
   set('Location', p?.location);
@@ -1830,7 +1836,7 @@ export interface NewsSinceTouch {
  */
 export function orgNewsSinceTouch(m: Model, personEntityId: string): NewsSinceTouch {
   const lastTouch = m.reach.get(personEntityId)?.lastTouch ?? null;
-  const orgEntityId = m.personByEntity.get(personEntityId)?.current_org || null;
+  const orgEntityId = currentOrgIds(m, personEntityId)[0] ?? null;
   if (!orgEntityId) return { items: [], latest: [], mode: 'no_org', lastTouch, orgEntityId: null, orgTitle: null };
   const orgTitle = m.entities.get(orgEntityId)?.title ?? m.orgByEntity.get(orgEntityId)?.name ?? null;
   if (!m.orgByEntity.get(orgEntityId)?.news_enabled) return { items: [], latest: [], mode: 'disabled', lastTouch, orgEntityId, orgTitle };
@@ -1911,10 +1917,9 @@ export function findMissingDetails(m: Model): { entity: Entity; reason: string }
   const out: { entity: Entity; reason: string }[] = [];
   for (const e of m.entities.values()) {
     if (e.kind !== 'person') continue;
-    const p = m.personByEntity.get(e.id);
     const missing: string[] = [];
     if (!(m.points.get(e.id) ?? []).some((c) => ['email', 'phone', 'google_voice', 'whatsapp'].includes(c.channel))) missing.push('No email or phone');
-    if (!p?.current_org || !m.entities.has(p.current_org)) missing.push('no org');
+    if (!currentOrgIds(m, e.id).length) missing.push('no org');
     if (missing.length) out.push({ entity: e, reason: missing.join(', ').replace(/^./, (c) => c.toUpperCase()) });
   }
   return out.sort((a, b) => a.entity.title.localeCompare(b.entity.title));
@@ -2536,4 +2541,431 @@ export function matchLinkedInShare(m: Model, parsed: LinkedInShare): { entityId:
     if ([e.title, ...asStrings(e.aliases)].some((n) => personNameKey(n) === key)) hits.push(e.id);
   }
   return hits.length === 1 ? { entityId: hits[0]!, by: 'name' } : null;
+}
+
+// ------------------------------------------------------------------ Contacts 0.10.0 (SA-2026-007 §16)
+// Today's "Stale and at risk" line, quick updates (one-tap enrichment), more than one current
+// organization, and one-tap logging on the card. Pure: main.ts runs the writes these plans return.
+
+/** A write the app runs; creates get their id from the bridge, so their undo is a delete of that id. */
+export type PlanWrite =
+  | { op: 'create'; collection: CollectionName; data: Record<string, unknown> }
+  | { op: 'update'; collection: CollectionName; id: string; data: Record<string, unknown>; undo: Record<string, unknown> }
+  | { op: 'delete'; collection: CollectionName; id: string; restore: Record<string, unknown> };
+export type Plan = { ok: false; error: string } | { ok: true; writes: PlanWrite[]; done: string };
+
+const ORG_KINDS: readonly string[] = ['organization', 'group'];
+const isOrgEntity = (m: Model, id: string): boolean => ORG_KINDS.includes(m.entities.get(id)?.kind ?? '');
+const titleOf = (m: Model, id: string): string => m.entities.get(id)?.title ?? id;
+const byTitle = (m: Model) => (a: string, b: string) => titleOf(m, a).localeCompare(titleOf(m, b));
+const recFields = (rec: object): Record<string, unknown> => Object.fromEntries(Object.entries(rec).filter(([k]) => k !== 'id' && k !== 'version'));
+
+// ---- many current organizations
+/**
+ * A person's current organizations: `current_org` (the main one) first, then every other organization
+ * they have a `works_at` link to, A–Z. The synced `contacts_edges` already hold any number of these, so
+ * no schema change is needed; `current_org` stays the main one that older screens and the server read.
+ */
+export function currentOrgIds(m: Model, personEntityId: string): string[] {
+  const p = m.personByEntity.get(personEntityId);
+  const out: string[] = [];
+  if (p?.current_org && m.entities.has(p.current_org)) out.push(p.current_org);
+  const more = (m.out.get(personEntityId) ?? []).filter((x) => x.relation === 'works_at' && x.target !== personEntityId && isOrgEntity(m, x.target)).map((x) => x.target);
+  for (const o of [...new Set(more)].sort(byTitle(m))) if (!out.includes(o)) out.push(o);
+  return out;
+}
+
+/** Former organizations: `prior_orgs`, then `worked_at` links, without any that are current. */
+export function priorOrgIds(m: Model, personEntityId: string): string[] {
+  const p = m.personByEntity.get(personEntityId);
+  const cur = new Set(currentOrgIds(m, personEntityId));
+  const ids = [...asStrings(p?.prior_orgs), ...(m.out.get(personEntityId) ?? []).filter((x) => x.relation === 'worked_at').map((x) => x.target)];
+  return [...new Set(ids)].filter((o) => isOrgEntity(m, o) && !cur.has(o));
+}
+
+const worksAtEdge = (personId: string, orgId: string) => ({ source: personId, target: orgId, relation: 'works_at', origin: 'frontmatter', field: 'supra-app' });
+
+/** Add a current organization: the main one (`current_org`) when they have none yet, and always a `works_at` link. It leaves the prior list if it was there. */
+export function planAddCurrentOrg(m: Model, personEntityId: string, orgId: string): Plan {
+  const p = m.personByEntity.get(personEntityId);
+  if (!p) return { ok: false, error: 'Save this name as a contact first.' };
+  if (!isOrgEntity(m, orgId)) return { ok: false, error: 'Pick an organization that is already in Contacts.' };
+  const org = titleOf(m, orgId);
+  const cur = currentOrgIds(m, personEntityId);
+  if (cur.includes(orgId)) return { ok: false, error: `${org} is already a current organization.` };
+  const writes: PlanWrite[] = [];
+  const patch: Record<string, unknown> = {};
+  const undo: Record<string, unknown> = {};
+  if (!cur.length) {
+    patch.current_org = orgId;
+    undo.current_org = p.current_org ?? '';
+  }
+  const prior = asStrings(p.prior_orgs);
+  if (prior.includes(orgId)) {
+    patch.prior_orgs = prior.filter((o) => o !== orgId);
+    undo.prior_orgs = prior;
+  }
+  if (Object.keys(patch).length) writes.push({ op: 'update', collection: COLLECTIONS.people, id: p.id, data: patch, undo });
+  if (!(m.out.get(personEntityId) ?? []).some((x) => x.relation === 'works_at' && x.target === orgId)) writes.push({ op: 'create', collection: COLLECTIONS.edges, data: worksAtEdge(personEntityId, orgId) });
+  return { ok: true, writes, done: `Added ${org}.` };
+}
+
+/** Remove a current organization: its `works_at` links go; if it was the main one, the next current one becomes main. */
+export function planRemoveCurrentOrg(m: Model, personEntityId: string, orgId: string): Plan {
+  const p = m.personByEntity.get(personEntityId);
+  const cur = currentOrgIds(m, personEntityId);
+  if (!p || !cur.includes(orgId)) return { ok: false, error: 'That is not a current organization.' };
+  const writes: PlanWrite[] = [];
+  if (p.current_org === orgId) writes.push({ op: 'update', collection: COLLECTIONS.people, id: p.id, data: { current_org: cur.find((o) => o !== orgId) ?? '' }, undo: { current_org: orgId } });
+  for (const e of (m.out.get(personEntityId) ?? []).filter((x) => x.relation === 'works_at' && x.target === orgId)) writes.push({ op: 'delete', collection: COLLECTIONS.edges, id: e.id, restore: recFields(e) });
+  return { ok: true, writes, done: `Removed ${titleOf(m, orgId)}.` };
+}
+
+/** Add a former organization (`prior_orgs` plus a `worked_at` link, as the card's picker does). */
+export function planAddPriorOrg(m: Model, personEntityId: string, orgId: string): Plan {
+  const p = m.personByEntity.get(personEntityId);
+  if (!p) return { ok: false, error: 'Save this name as a contact first.' };
+  if (!isOrgEntity(m, orgId)) return { ok: false, error: 'Pick an organization that is already in Contacts.' };
+  const prior = asStrings(p.prior_orgs);
+  if (prior.includes(orgId)) return { ok: false, error: `${titleOf(m, orgId)} is already a prior organization.` };
+  const writes: PlanWrite[] = [{ op: 'update', collection: COLLECTIONS.people, id: p.id, data: { prior_orgs: [...prior, orgId] }, undo: { prior_orgs: prior } }];
+  if (!(m.out.get(personEntityId) ?? []).some((x) => x.relation === 'worked_at' && x.target === orgId)) {
+    writes.push({ op: 'create', collection: COLLECTIONS.edges, data: { source: personEntityId, target: orgId, relation: 'worked_at', origin: 'body', field: 'supra-app' } });
+  }
+  return { ok: true, writes, done: `Added ${titleOf(m, orgId)} as a prior organization.` };
+}
+
+/** Link two people (`knows`). */
+export function planConnect(m: Model, personEntityId: string, otherId: string): Plan {
+  if (m.entities.get(personEntityId)?.kind !== 'person' || m.entities.get(otherId)?.kind !== 'person' || personEntityId === otherId) return { ok: false, error: 'Pick another person.' };
+  if (directNeighbours(m, personEntityId).has(otherId) || directNeighbours(m, otherId).has(personEntityId)) return { ok: false, error: `Already linked to ${titleOf(m, otherId)}.` };
+  return { ok: true, writes: [{ op: 'create', collection: COLLECTIONS.edges, data: { source: personEntityId, target: otherId, relation: 'knows', origin: 'frontmatter', field: 'supra-app' } }], done: `Linked to ${titleOf(m, otherId)}.` };
+}
+
+// ---- Today: stale and at risk
+/** Someone with no rhythm counts as stale after this many days without a touch. */
+export const STALE_AFTER_DAYS = 180;
+/** How many people the line shows (3–5 asked for). */
+export const QUIET_LINE_SIZE = 4;
+export interface QuietRow {
+  entity: Entity;
+  reach: ReachOut;
+  kind: 'at-risk' | 'stale';
+  reason: string;
+}
+
+/** FNV-1a (32-bit): a small, stable hash, so the day's order is the same on every render and every device. */
+export function seedHash(s: string): number {
+  let h = 0x811c9dc5;
+  for (const ch of s) {
+    h ^= ch.codePointAt(0)!;
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h >>> 0;
+}
+
+/** `items` in the day's shuffled order: seeded by date and id, so it changes daily and never on a re-render. */
+export function dailyOrder<T>(items: T[], today: string, key: (t: T) => string): T[] {
+  return items
+    .map((t) => ({ t, k: key(t), h: seedHash(`${today}|${key(t)}`) }))
+    .sort((a, b) => a.h - b.h || (a.k < b.k ? -1 : a.k > b.k ? 1 : 0))
+    .map((x) => x.t);
+}
+
+/**
+ * Who counts for the line (SA-2026-007 §16.1), from the Model C health already on every card:
+ * - **At risk**: the time since the last touch is past the person's rhythm (their cadence, else their
+ *   circle's) by more than the cooling margin (×1.15; ×1.50 for Acolytes): `healthModel` state `at-risk`.
+ * - **Stale**: no rhythm at all (no cadence, no circle default), and the last touch was
+ *   `STALE_AFTER_DAYS` (180) or more days ago.
+ * Left out: ghosts, Dormant people, reach-out Off, anyone never touched, anyone with a planned
+ * (future) next touch, and anyone already on the "due this week" list above.
+ */
+export function quietCandidates(m: Model): QuietRow[] {
+  const due = new Set(dueList(m).map((r) => r.entity.id));
+  const out: QuietRow[] = [];
+  for (const r of m.reach.values()) {
+    const e = r.entity;
+    if (e.kind !== 'person' || e.is_ghost || r.person.no_reach_out || due.has(e.id)) continue;
+    if (isDate(r.person.next_touch) && r.person.next_touch > m.today) continue;
+    const hm = healthModel(r, m.today);
+    if (hm.state === 'at-risk') out.push({ entity: e, reach: r, kind: 'at-risk', reason: `At risk · ${hm.detail}` });
+    else if (hm.state === 'unscheduled' && !hm.cadenceDays && hm.daysSinceTouch !== null && hm.daysSinceTouch >= STALE_AFTER_DAYS) {
+      out.push({ entity: e, reach: r, kind: 'stale', reason: `Stale · last contact ${formatRecency(r.lastTouch, m.today).text}` });
+    }
+  }
+  return out;
+}
+
+/** The day's line: a seeded pick of `limit` candidates, without anyone dismissed today. Dismissing one lets the next in the day's order in. */
+export function quietLine(m: Model, opts: { dismissed?: Set<string>; limit?: number; include?: (e: Entity) => boolean } = {}): QuietRow[] {
+  const dismissed = opts.dismissed ?? new Set<string>();
+  const include = opts.include ?? (() => true);
+  const rows = quietCandidates(m).filter((r) => !dismissed.has(r.entity.id) && include(r.entity));
+  return dailyOrder(rows, m.today, (r) => r.entity.id).slice(0, Math.max(0, opts.limit ?? QUIET_LINE_SIZE));
+}
+
+// ---- dismissals, kept as decided rows in contacts_enrichment (synced, so they survive a restart and reach every device)
+export const TODAY_DISMISS_FIELD = 'today_dismissed';
+export const SUGGESTION_DISMISS_FIELD = 'suggestion_dismissed';
+export const TODAY_SOURCE = 'contacts-today';
+const live = (x: EnrichmentProposal) => !x.deleted;
+
+/** People hidden from today's line: a `today_dismissed` row whose value is today. Tomorrow they can come back. */
+export function dismissedToday(m: Model): Set<string> {
+  return new Set(m.enrichment.filter((x) => live(x) && x.field === TODAY_DISMISS_FIELD && x.status === 'rejected' && x.value === m.today).map((x) => x.entity));
+}
+
+/** Hide someone from the line for the rest of today. One row per person, reused day to day. */
+export function planDismissToday(m: Model, entityId: string, nowIso: string): PlanWrite[] {
+  const row = m.enrichment.find((x) => live(x) && x.entity === entityId && x.field === TODAY_DISMISS_FIELD);
+  const data = { value: m.today, status: 'rejected', decided_at: nowIso, observed_at: nowIso };
+  if (!row) return [{ op: 'create', collection: COLLECTIONS.enrichment, data: { entity: entityId, field: TODAY_DISMISS_FIELD, mode: 'set', source: TODAY_SOURCE, ...data } }];
+  if (row.value === m.today && row.status === 'rejected') return [];
+  return [{ op: 'update', collection: COLLECTIONS.enrichment, id: row.id, data, undo: { value: row.value, status: row.status, decided_at: row.decided_at ?? '', observed_at: row.observed_at ?? '' } }];
+}
+
+// ---- quick updates (one-tap enrichment)
+export type SuggestionKind = 'current-org' | 'prior-org' | 'connect' | 'org-fact';
+export interface Suggestion {
+  /** Stable key: `<kind>:<target>`, or `org-fact:<proposal id>`. */
+  key: string;
+  kind: SuggestionKind;
+  personId: string;
+  /** Organization (or, for `connect`, person) entity id. */
+  targetId: string;
+  /** The one-tap action, in plain words: "Works at Acme Corp". */
+  label: string;
+  /** Where it came from: "Mentioned in a note". */
+  why: string;
+  /** A contacts_enrichment proposal this suggestion accepts or rejects. */
+  proposalId?: string;
+  field?: string;
+  value?: string;
+}
+
+/** Person proposals (`contacts_enrichment`, e.g. from a LinkedIn or Google CSV) that name an organization. */
+const CURRENT_FIELDS = new Set(['current_org', 'current_organization', 'organization', 'company', 'employer', 'org', 'works_at']);
+const PRIOR_FIELDS = new Set(['prior_org', 'prior_orgs', 'former_org', 'former_organization', 'previous_company', 'past_company', 'worked_at']);
+/** Organization facts a quick update can accept (the Mini PC proposes these, §14.6). */
+export const ORG_FACT_LABEL: Record<string, string> = { description: 'description', hq_location: 'HQ', industry: 'industry', rss_url: 'news feed' };
+/** A past-tense cue in the same sentence turns a mention into a former organization. */
+const PAST_CUE = /\b(former|formerly|previously|used to|ex|left|retired|was at|worked at|alum|alumni|alumna|alumnus)\b/i;
+
+interface OrgIndex {
+  byKey: Map<string, string>;
+  maxWords: number;
+}
+const orgIndexes = new WeakMap<Model, OrgIndex>();
+const orgWords = (s: string): string[] => fold(s).replace(/&/g, ' and ').split(/[^a-z0-9]+/).filter(Boolean);
+function orgIndex(m: Model): OrgIndex {
+  const hit = orgIndexes.get(m);
+  if (hit) return hit;
+  const byKey = new Map<string, string>();
+  const clash = new Set<string>();
+  let maxWords = 1;
+  for (const e of m.entities.values()) {
+    if (!ORG_KINDS.includes(e.kind) || e.is_ghost || isExcludedHub(e.title)) continue;
+    for (const name of [e.title, ...asStrings(e.aliases)]) {
+      const w = orgWords(name);
+      const key = w.join(' ');
+      if (key.length < 3 || w.length > 6) continue;
+      if (byKey.has(key) && byKey.get(key) !== e.id) clash.add(key);
+      byKey.set(key, e.id);
+      maxWords = Math.max(maxWords, w.length);
+    }
+  }
+  for (const k of clash) byKey.delete(k); // two organizations share a name: say nothing rather than guess
+  const idx = { byKey, maxWords };
+  orgIndexes.set(m, idx);
+  return idx;
+}
+
+/** Organizations named in free text (longest name wins), each with whether its sentence reads as the past. */
+export function orgsMentionedIn(m: Model, text: string): { orgId: string; past: boolean }[] {
+  const idx = orgIndex(m);
+  const found = new Map<string, boolean>();
+  for (const sentence of String(text ?? '').slice(0, 20000).split(/[.!?;\n]+/)) {
+    const w = orgWords(sentence);
+    if (!w.length) continue;
+    const past = PAST_CUE.test(sentence);
+    for (let i = 0; i < w.length; ) {
+      let step = 1;
+      for (let n = Math.min(idx.maxWords, w.length - i); n >= 1; n--) {
+        const id = idx.byKey.get(w.slice(i, i + n).join(' '));
+        if (id) {
+          found.set(id, (found.get(id) ?? false) || past);
+          step = n;
+          break;
+        }
+      }
+      i += step;
+    }
+  }
+  return [...found.entries()].map(([orgId, past]) => ({ orgId, past }));
+}
+
+const personNameIndexes = new WeakMap<Model, Map<string, string[]>>();
+/** Name key → people (not ghosts) with that name, built once per model. */
+function personNames(m: Model): Map<string, string[]> {
+  const hit = personNameIndexes.get(m);
+  if (hit) return hit;
+  const names = new Map<string, string[]>();
+  for (const x of m.entities.values()) {
+    if (x.kind !== 'person' || x.is_ghost) continue;
+    const k = personNameKey(x.title);
+    if (k) names.set(k, [...(names.get(k) ?? []), x.id]);
+  }
+  personNameIndexes.set(m, names);
+  return names;
+}
+
+/** Suggestion keys this person has dismissed (`suggestion_dismissed` rows). */
+function dismissedSuggestions(m: Model, personId: string): Set<string> {
+  return new Set(m.enrichment.filter((x) => live(x) && x.entity === personId && x.field === SUGGESTION_DISMISS_FIELD && x.status === 'rejected').map((x) => x.value));
+}
+
+/**
+ * One-tap updates for a person's organizations and connections, best first (SA-2026-007 §16.2):
+ * 1. proposals in `contacts_enrichment` for this person that name an organization (current or former);
+ * 2. organizations whose note names them (C21-1);
+ * 3. organizations named on their card: their note, their logged touches, unlinked names and `[[links]]`
+ *    (a past-tense word in the sentence, such as "formerly" or "left", makes it a former one);
+ * 4. Mini PC facts proposed for their current organizations (§14.6);
+ * 5. people to link: someone at the same current or former organization, or named in their note.
+ * Already-known facts and dismissed suggestions are left out.
+ */
+export function buildSuggestions(m: Model, personId: string, limit = 3): Suggestion[] {
+  const e = m.entities.get(personId);
+  if (!e || e.kind !== 'person' || !m.personByEntity.get(personId)) return [];
+  const cur = new Set(currentOrgIds(m, personId));
+  const prior = new Set(priorOrgIds(m, personId));
+  const dismissed = dismissedSuggestions(m, personId);
+  const out = new Map<string, Suggestion>();
+  const add = (s: Omit<Suggestion, 'personId'>) => {
+    if (dismissed.has(s.key) || out.has(s.key)) return;
+    out.set(s.key, { ...s, personId });
+  };
+  const resolveOrg = (v: string): string | null => (isOrgEntity(m, v) ? v : findByTitle(m, v, [...ORG_KINDS]));
+  const orgSuggestion = (orgId: string, past: boolean, why: string, proposalId?: string) => {
+    if (cur.has(orgId) || prior.has(orgId) || isExcludedHub(titleOf(m, orgId))) return;
+    const kind: SuggestionKind = past ? 'prior-org' : 'current-org';
+    add({ key: `${kind}:${orgId}`, kind, targetId: orgId, label: `${past ? 'Worked at' : 'Works at'} ${titleOf(m, orgId)}`, why, ...(proposalId ? { proposalId } : {}) });
+  };
+
+  // 1. Proposals for this person.
+  for (const x of m.enrichment) {
+    if (!live(x) || x.entity !== personId || x.status !== 'proposed') continue;
+    const f = x.field.trim().toLowerCase();
+    if (!CURRENT_FIELDS.has(f) && !PRIOR_FIELDS.has(f)) continue;
+    const org = resolveOrg(String(x.value ?? ''));
+    if (org) orgSuggestion(org, PRIOR_FIELDS.has(f), `Suggested by ${x.source || 'an import'}`, x.id);
+  }
+  // 2. Organization notes that name them.
+  for (const org of linkIndex(m).mentionedBy.get(personId) ?? []) orgSuggestion(org, false, `${titleOf(m, org)}'s note names them`);
+  // 3. Their card: note, touches, unlinked names, [[links]] to organizations.
+  for (const x of orgsMentionedIn(m, e.body ?? '')) orgSuggestion(x.orgId, x.past, 'Mentioned in their note');
+  for (const x of (m.out.get(personId) ?? []).filter((y) => y.relation === 'mentions' && isOrgEntity(m, y.target))) orgSuggestion(x.target, false, 'Linked in their note');
+  for (const i of (m.interactions.get(personId) ?? []).slice(0, 50)) {
+    for (const x of orgsMentionedIn(m, i.summary ?? '')) orgSuggestion(x.orgId, x.past, `Mentioned in a touch on ${i.occurred_on}`);
+  }
+  for (const mn of m.mentions.filter((y) => y.entity === personId)) for (const x of orgsMentionedIn(m, mn.text)) orgSuggestion(x.orgId, x.past, 'Named on their card');
+  // 4. Mini PC facts for their current organizations.
+  for (const org of cur) {
+    for (const f of proposedFactsFor(m, org)) {
+      if (!(f.field in ORG_FACT_LABEL) || !String(f.value ?? '').trim()) continue;
+      const short = String(f.value).trim().replace(/\s+/g, ' ');
+      add({ key: `org-fact:${f.id}`, kind: 'org-fact', targetId: org, label: `${titleOf(m, org)} ${ORG_FACT_LABEL[f.field]}: ${short.length > 60 ? `${short.slice(0, 59)}…` : short}`, why: `Found by the Mini PC (${f.source || 'public sources'})`, proposalId: f.id, field: f.field, value: String(f.value) });
+    }
+  }
+  // 5. People to link.
+  const linked = directNeighbours(m, personId);
+  const connect = (other: string, why: string) => {
+    const o = m.entities.get(other);
+    if (!o || o.kind !== 'person' || o.is_ghost || other === personId || linked.has(other) || directNeighbours(m, other).has(personId)) return;
+    add({ key: `connect:${other}`, kind: 'connect', targetId: other, label: `Knows ${o.title}`, why });
+  };
+  for (const org of [...cur, ...prior]) {
+    if (isExcludedHub(titleOf(m, org))) continue;
+    const curHere = cur.has(org);
+    for (const r of consolidatedLinks(m, org)) {
+      if (r.entity.kind !== 'person') continue;
+      const theyCur = r.labels.includes('current');
+      if (!theyCur && !r.labels.includes('former')) continue;
+      connect(r.entity.id, curHere && theyCur ? `Also at ${titleOf(m, org)}` : `Both linked to ${titleOf(m, org)}`);
+    }
+  }
+  for (const mn of m.mentions.filter((y) => y.entity === personId)) {
+    const who = personNames(m).get(personNameKey(mn.text));
+    if (who?.length === 1) connect(who[0]!, 'Named in their note');
+  }
+  const rank: Record<SuggestionKind, number> = { 'current-org': 0, 'prior-org': 1, 'org-fact': 2, connect: 3 };
+  const fromProposal = (x: Suggestion) => (x.proposalId && x.kind !== 'org-fact' ? 0 : 1);
+  return [...out.values()].sort((a, b) => fromProposal(a) - fromProposal(b) || rank[a.kind] - rank[b.kind]).slice(0, Math.max(0, limit));
+}
+
+/** People for Today's quick updates: `first` (the line's people, then who is due), then everyone in the day's order, up to `people` with something to suggest. */
+export function quickUpdates(m: Model, opts: { first?: string[]; people?: number; perPerson?: number; scan?: number; include?: (e: Entity) => boolean } = {}): { entity: Entity; suggestions: Suggestion[] }[] {
+  const want = opts.people ?? 3;
+  const include = opts.include ?? (() => true);
+  const rest = dailyOrder([...m.personByEntity.keys()].filter((x) => m.entities.has(x)), m.today, (x) => x);
+  const order = [...new Set([...(opts.first ?? []), ...rest])].slice(0, opts.scan ?? 200);
+  const out: { entity: Entity; suggestions: Suggestion[] }[] = [];
+  for (const pid of order) {
+    if (out.length >= want) break;
+    const e = m.entities.get(pid);
+    if (!e || e.kind !== 'person' || e.is_ghost || !include(e)) continue;
+    const suggestions = buildSuggestions(m, pid, opts.perPerson ?? 3);
+    if (suggestions.length) out.push({ entity: e, suggestions });
+  }
+  return out;
+}
+
+/** The writes that accept a suggestion (and mark its proposal decided). */
+export function planAcceptSuggestion(m: Model, s: Suggestion, nowIso: string): Plan {
+  let base: Plan;
+  if (s.kind === 'current-org') base = planAddCurrentOrg(m, s.personId, s.targetId);
+  else if (s.kind === 'prior-org') base = planAddPriorOrg(m, s.personId, s.targetId);
+  else if (s.kind === 'connect') base = planConnect(m, s.personId, s.targetId);
+  else {
+    const o = m.orgByEntity.get(s.targetId);
+    if (!o || !s.field || !(s.field in ORG_FACT_LABEL)) return { ok: false, error: 'That organization is no longer in Contacts.' };
+    const was = (o as unknown as Record<string, unknown>)[s.field];
+    base = { ok: true, writes: [{ op: 'update', collection: COLLECTIONS.organizations, id: o.id, data: { [s.field]: s.value ?? '' }, undo: { [s.field]: typeof was === 'string' ? was : '' } }], done: `Updated ${titleOf(m, s.targetId)}.` };
+  }
+  if (!base.ok) return base;
+  const proposal = s.proposalId ? m.enrichment.find((x) => x.id === s.proposalId) : undefined;
+  if (proposal) base.writes.push({ op: 'update', collection: COLLECTIONS.enrichment, id: proposal.id, data: { status: 'applied', decided_at: nowIso, applied_at: nowIso }, undo: { status: proposal.status, decided_at: proposal.decided_at ?? '', applied_at: '' } });
+  return base;
+}
+
+/** The writes that dismiss a suggestion: its proposal is rejected, and a `suggestion_dismissed` row keeps it from coming back from another source. */
+export function planDismissSuggestion(m: Model, s: Suggestion, nowIso: string): PlanWrite[] {
+  const writes: PlanWrite[] = [];
+  const proposal = s.proposalId ? m.enrichment.find((x) => x.id === s.proposalId) : undefined;
+  if (proposal && proposal.status === 'proposed') writes.push({ op: 'update', collection: COLLECTIONS.enrichment, id: proposal.id, data: { status: 'rejected', decided_at: nowIso }, undo: { status: proposal.status, decided_at: proposal.decided_at ?? '' } });
+  if (s.kind !== 'org-fact') writes.push({ op: 'create', collection: COLLECTIONS.enrichment, data: { entity: s.personId, field: SUGGESTION_DISMISS_FIELD, value: s.key, mode: 'set', source: TODAY_SOURCE, status: 'rejected', observed_at: nowIso, decided_at: nowIso } });
+  return writes;
+}
+
+// ---- one-tap logging on the card
+/** The card's Log buttons, in the order asked for; each is one of TOUCH_KINDS. */
+export const QUICK_LOG_KINDS = ['Meeting', 'Call', 'Message', 'Email', 'Note'] as const;
+
+/**
+ * A one-tap touch: the same records as the Log a touch form (`touchWrites`), dated today, with no note.
+ * The interaction keeps the day only (`occurred_on`); the server stamps the exact time (`created`).
+ * `personUndo` puts back last_touch / next_touch for Undo.
+ */
+export function quickLogPlan(entityId: string, person: Person | undefined, today: string, kind: string): { ok: false; error: string } | { ok: true; interaction: Record<string, unknown>; personPatch: Record<string, unknown> | null; personUndo: Record<string, unknown> | null } {
+  if (!(TOUCH_KINDS as readonly string[]).includes(kind)) return { ok: false, error: 'Pick how you were in touch.' };
+  const w = touchWrites(entityId, person, today, kind, '');
+  const personUndo = w.personPatch && person ? Object.fromEntries(Object.keys(w.personPatch).map((k) => [k, (person as unknown as Record<string, unknown>)[k] ?? ''])) : null;
+  return { ok: true, interaction: w.interaction, personPatch: w.personPatch, personUndo };
+}
+
+/** The optional note added after a one-tap log: plain text, capped like the form's note. Null when empty. */
+export function quickLogNote(text: string): { summary: string } | null {
+  const summary = sanitizeNoteText(text).trim().slice(0, 5000);
+  return summary ? { summary } : null;
 }
