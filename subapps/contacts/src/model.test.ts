@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { scheduledLabel, profileRows, yamlText, editableYamlFields, planQuickEdit, planLinkedAdd, linkRelations, linkEdge, bulkCadencePatches, similarPeople, parsePersonRoute, addEmailWrite, nameFromEmail, personNameKey, type QuickEdit, suggestContext, inLens, primaryContext, matchPhoneContact, toE164, exportCsv, exportMarkdown, mdInline, entityWithEmail, newContactWrites, parseNewRoute, addDays, alumniOf, buildModel, cadenceLabel, reachTargets, launchUrl, identityFor, fromReminder, openerApp, departmentOf, withDepartment, sharedBackground, seniorityOf, vaultAttributes, cardView, consolidatedLinks, sharedWork, dueList, emptyRaw, graphData, healthOf, linkGroups, nextScheduled, search, sharedContext, touchWrites, upcomingDates, validatePersonEdit, proposedFactsFor, orgNewsFor, orgNewsSinceTouch, planOrgMentionAssociation, normalizeInterest, interestsRoster, interestConnections, enrichmentAchievements, nextTrailSuggestion, parseLinkedInShare, matchLinkedInShare, subtitle as subtitleOf, quietCandidates, quietLine, dailyOrder, seedHash, STALE_AFTER_DAYS, QUIET_LINE_SIZE, dismissedToday, planDismissToday, TODAY_DISMISS_FIELD, SUGGESTION_DISMISS_FIELD, currentOrgIds, planAddCurrentOrg, planRemoveCurrentOrg, orgsMentionedIn, buildSuggestions, quickUpdates, planAcceptSuggestion, planDismissSuggestion, QUICK_LOG_KINDS, quickLogPlan, quickLogNote, type Raw } from './model.ts';
+import { scheduledLabel, profileRows, yamlText, editableYamlFields, planQuickEdit, planLinkedAdd, linkRelations, linkEdge, bulkCadencePatches, similarPeople, parsePersonRoute, addEmailWrite, nameFromEmail, personNameKey, type QuickEdit, suggestContext, inLens, primaryContext, matchPhoneContact, toE164, exportCsv, exportMarkdown, mdInline, entityWithEmail, newContactWrites, parseNewRoute, addDays, alumniOf, buildModel, cadenceLabel, reachTargets, launchUrl, identityFor, fromReminder, openerApp, departmentOf, withDepartment, sharedBackground, seniorityOf, vaultAttributes, cardView, consolidatedLinks, sharedWork, dueList, emptyRaw, graphData, healthOf, linkGroups, nextScheduled, search, sharedContext, touchWrites, upcomingDates, validatePersonEdit, proposedFactsFor, orgNewsFor, orgNewsSinceTouch, planOrgMentionAssociation, normalizeInterest, interestsRoster, interestConnections, enrichmentAchievements, nextTrailSuggestion, parseLinkedInShare, matchLinkedInShare, subtitle as subtitleOf, quietCandidates, quietLine, dailyOrder, seedHash, STALE_AFTER_DAYS, QUIET_LINE_SIZE, dismissedToday, planDismissToday, TODAY_DISMISS_FIELD, SUGGESTION_DISMISS_FIELD, currentOrgIds, planAddCurrentOrg, planRemoveCurrentOrg, orgsMentionedIn, buildSuggestions, quickUpdates, planAcceptSuggestion, planDismissSuggestion, QUICK_LOG_KINDS, quickLogPlan, quickLogNote, newRecordId, RECORD_ID_ALPHABET, RECORD_ID_LENGTH, type Raw } from './model.ts';
 
 // Fictional people and organisations only (Supra---Contacts AGENTS.md rule 5).
 const id = (s: string) => s.padEnd(15, '0').slice(0, 15);
@@ -1480,5 +1480,47 @@ describe('Contacts 0.10.0', () => {
       expect(quickLogNote('  Talked about Q1 ‮ ')).toEqual({ summary: 'Talked about Q1' });
       expect(quickLogNote('   ')).toBeNull();
     });
+  });
+});
+
+describe('newRecordId (unbiased PocketBase ids)', () => {
+  /** A deterministic byte source that counts 0, 1, …, 255, 0, 1, … (every byte value equally often). */
+  const counter = () => {
+    let next = 0;
+    return (n: number) => Uint8Array.from({ length: n }, () => next++ & 0xff);
+  };
+  /** Character frequencies over `ids`, for every character of the alphabet. */
+  const freq = (ids: string[]) => {
+    const f = new Map<string, number>([...RECORD_ID_ALPHABET].map((c) => [c, 0]));
+    for (const ch of ids.join('')) f.set(ch, f.get(ch)! + 1);
+    return [...f.values()];
+  };
+  /** The pre-0.10.1 generator (`b % 36`), kept only to prove the statistical check catches its bias. */
+  const moduloId = (bytes: (n: number) => Uint8Array) => [...bytes(15)].map((b) => RECORD_ID_ALPHABET[b % 36]).join('');
+  const spread = (counts: number[]) => Math.max(...counts) / Math.min(...counts);
+
+  it('is 15 characters of [a-z0-9], with the real crypto source', () => {
+    for (let i = 0; i < 200; i++) expect(newRecordId()).toMatch(/^[a-z0-9]{15}$/);
+    expect(RECORD_ID_LENGTH).toBe(15);
+    expect(RECORD_ID_ALPHABET).toHaveLength(36);
+  });
+
+  it('skips bytes 252–255 and draws more until it has 15 characters', () => {
+    let calls = 0;
+    const id = newRecordId((n) => (calls++ === 0 ? new Uint8Array(n).fill(255) : Uint8Array.from({ length: n }, (_, i) => i * 7)));
+    expect(id).toBe(RECORD_ID_ALPHABET.slice(0, 15));
+    expect(calls).toBe(2);
+    expect(newRecordId(() => Uint8Array.of(251, 0, 6, 7, 252, 253, 254, 255, 13, 14, 245, 244, 1, 2, 3))).toHaveLength(15);
+    expect(newRecordId((n) => new Uint8Array(n).fill(251))).toBe('9'.repeat(15));
+  });
+
+  it('gives every character the same frequency from a uniform byte source (the old modulo did not)', () => {
+    const ids = Array.from({ length: 2048 }, ((src) => () => newRecordId(src))(counter()));
+    expect(new Set(ids).size).toBeGreaterThan(1);
+    expect(spread(freq(ids))).toBeLessThan(1.01);
+    // Control: the same check fails on `b % 36`, where a–d come from 8 byte values and the rest from 7.
+    const src = counter();
+    const old = Array.from({ length: 2048 }, () => moduloId(src));
+    expect(spread(freq(old))).toBeGreaterThan(1.1);
   });
 });

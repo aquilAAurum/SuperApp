@@ -10,6 +10,8 @@ To: Qz (Product Manager)
 - **Ask for Qz:** confirm or change the definitions in §1 (record the answers in SA-2026-007 §16 and its Change Log), and rank the backlog candidates in §3. Nothing here needs a decision before merge; the defaults below are what ships.
 - **Evidence:** build `a38c0bc`, publish `83e6699`; CI run on the PR. Tests ran locally (counts below are local, not CI).
 
+- **Update 0.10.1:** CodeQL High alert fixed: new record ids use rejection sampling instead of `byte % 36` (unbiased `[a-z0-9]{15}`), in a unit-tested `newRecordId()` in `model.ts`. No product definition changes.
+
 ### 1. What shipped in 0.10.0: definitions to confirm or change
 
 | # | Definition as built | Where |

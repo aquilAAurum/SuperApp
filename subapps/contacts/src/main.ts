@@ -10,6 +10,7 @@ import {
   buildModel,
   dueList,
   graphData,
+  newRecordId,
   cardView,
   ALL_LENS,
   NETWORK_LABEL,
@@ -957,12 +958,6 @@ async function runPlan(ws: PlanWrite[]): Promise<MergeWrite[]> {
   }
   applyWritesLocal(done);
   return undo;
-}
-/** A new 15-character record id (the bridge's `^[a-z0-9]{15}$`). */
-function newRecordId(): string {
-  const abc = 'abcdefghijklmnopqrstuvwxyz0123456789';
-  const bytes = crypto.getRandomValues(new Uint8Array(15));
-  return [...bytes].map((b) => abc[b % abc.length]).join('');
 }
 const codeOf = (err: unknown) => (err instanceof BridgeError ? err.code : 'UNKNOWN');
 const undoAction = (undo: MergeWrite[]) => ({ label: 'Undo', run: () => void runWrites(undo).then(() => render(false)).catch(() => toast("Couldn't undo.", 'error')) });

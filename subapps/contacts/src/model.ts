@@ -2654,6 +2654,31 @@ export interface QuietRow {
   reason: string;
 }
 
+/** The PocketBase id alphabet: a record id is 15 of these (the bridge's `^[a-z0-9]{15}$`). */
+export const RECORD_ID_ALPHABET = 'abcdefghijklmnopqrstuvwxyz0123456789';
+export const RECORD_ID_LENGTH = 15;
+/** `n` cryptographically secure random bytes. */
+export const secureRandomBytes = (n: number): Uint8Array => crypto.getRandomValues(new Uint8Array(n));
+
+/**
+ * A new 15-character record id, uniformly distributed over `[a-z0-9]`.
+ * Rejection sampling: a byte is used only below 252 (the largest multiple of 36 that fits in 256) and maps to
+ * `floor(b / 7)`, so each character comes from exactly 7 byte values and is equally likely. `b % 36` on every byte would make `a`–`d` 8/7 as likely as the rest (CodeQL
+ * "biased random numbers from a cryptographically secure source"). `randomBytes` is injectable for tests.
+ */
+export function newRecordId(randomBytes: (n: number) => Uint8Array = secureRandomBytes): string {
+  const abc = RECORD_ID_ALPHABET;
+  const per = Math.floor(256 / abc.length); // 7 byte values per character
+  const limit = per * abc.length; // 252
+  let id = '';
+  while (id.length < RECORD_ID_LENGTH) {
+    for (const b of randomBytes(RECORD_ID_LENGTH - id.length)) {
+      if (b < limit && id.length < RECORD_ID_LENGTH) id += abc[Math.floor(b / per)];
+    }
+  }
+  return id;
+}
+
 /** FNV-1a (32-bit): a small, stable hash, so the day's order is the same on every render and every device. */
 export function seedHash(s: string): number {
   let h = 0x811c9dc5;
