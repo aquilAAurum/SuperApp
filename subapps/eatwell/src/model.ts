@@ -30,8 +30,16 @@ export interface Nutrients {
   fiber_g?: number;
   sugar_g?: number;
   sodium_mg?: number;
+  // v2 (SA-2026-019): optional, absent on older rows.
+  added_sugar_g?: number;
+  potassium_mg?: number;
+  sat_fat_g?: number;
+  caffeine_mg?: number;
+  /** Contains erythritol / sugar alcohols (FODMAP). */
+  polyol_flag?: boolean;
 }
 const NUTRIENT_KEYS = ['kcal', 'protein_g', 'carbs_g', 'fat_g', 'fiber_g', 'sugar_g', 'sodium_mg'] as const;
+type CoreNutrientKey = (typeof NUTRIENT_KEYS)[number];
 
 interface Synced {
   id: string;
@@ -47,6 +55,10 @@ export interface Entry extends Synced, Nutrients {
   serving_label?: string;
   food_ref?: string;
   logged_at?: string;
+  /** Intra-run fueling: its sugar is not counted against the added-sugar cap. */
+  intra_run?: boolean;
+  fluid_ml?: number;
+  drink_kind?: string;
 }
 export interface OwnFood extends Synced, Partial<Nutrients> {
   name: string;
@@ -63,6 +75,12 @@ export interface Water extends Synced {
   date: string;
   ml: number;
   logged_at?: string;
+  drink_kind?: string;
+  sodium_mg?: number;
+  potassium_mg?: number;
+  sugar_g?: number;
+  kcal?: number;
+  polyol_flag?: boolean;
 }
 export type Activity = 'sedentary' | 'light' | 'moderate' | 'very' | 'extra';
 export interface Settings extends Synced {
@@ -87,6 +105,47 @@ export interface Settings extends Synced {
   remind_dinner?: string;
   /** Trigger ids to flag (see triggers.ts). */
   avoid?: string[];
+  // v2 spotlight targets (all optional; defaults live in computeNutrientTargets).
+  spotlight?: string[];
+  sugar_cap_g?: number;
+  sodium_cap_mg?: number;
+  fiber_goal_g?: number;
+  potassium_goal_mg?: number;
+  sat_fat_cap_g?: number;
+  caffeine_cap_mg?: number;
+  /** HH:MM local; caffeine after this is flagged calmly. */
+  caffeine_cutoff?: string;
+  sweat_profile?: 'low' | 'average' | 'salty';
+}
+
+/** core_training_day: read-only numeric Stride summary (server-derived, T-114). */
+export interface TrainingDay {
+  date: string;
+  active_kcal?: number;
+  run_minutes?: number;
+  run_distance_m?: number;
+  strength_minutes?: number;
+  session_kind?: 'rest' | 'cardio' | 'strength' | 'mixed';
+  recovery_state?: 'normal' | 'elevated_protein' | 'maintenance' | 'repair';
+  protein_g_per_kg?: number;
+  sleep_q?: number | null;
+  sleep_min?: number | null;
+  fatigue?: number | null;
+  tomorrow_long_run_min?: number;
+}
+
+/** core_air_quality: read-only numeric Open-Meteo day (server-derived, T-113). */
+export interface AirQualityDay {
+  date: string;
+  us_aqi?: number;
+  pm2_5?: number;
+  pollen_tree?: number;
+  pollen_grass?: number;
+  pollen_weed?: number;
+  mold?: number;
+  pressure_hpa?: number;
+  pressure_delta_24h?: number;
+  fetched_at?: string;
 }
 
 export interface Raw {
@@ -277,7 +336,7 @@ export function budgetFor(s: ReturnType<typeof settingsOf>, kg: number | null, y
 
 // ------------------------------------------------------------------ diary
 
-export interface DayTotals extends Required<Nutrients> {
+export interface DayTotals extends Required<Pick<Nutrients, CoreNutrientKey>> {
   byMeal: Record<Meal, { kcal: number; entries: Entry[] }>;
   water_ml: number;
 }
@@ -297,6 +356,9 @@ export function dayTotals(raw: Raw, date: string): DayTotals {
   return t;
 }
 
+/** v2 numeric nutrients that travel with a food, scale with servings and survive edits (SA-2026-019). */
+const V2_KEYS = ['added_sugar_g', 'potassium_mg', 'sat_fat_g', 'caffeine_mg'] as const;
+
 /** Nutrients for `servings` of a per-serving food, rounded for storage. */
 export function scale(per: Nutrients, servings: number): Nutrients {
   const out: Nutrients = { kcal: Math.round(per.kcal * servings) };
@@ -305,6 +367,11 @@ export function scale(per: Nutrients, servings: number): Nutrients {
     const v = per[k];
     if (typeof v === 'number') out[k] = round(v * servings, k === 'sodium_mg' ? 0 : 1);
   }
+  for (const k of V2_KEYS) {
+    const v = per[k];
+    if (typeof v === 'number') out[k] = round(v * servings, k === 'added_sugar_g' || k === 'sat_fat_g' ? 1 : 0);
+  }
+  if (per.polyol_flag === true) out.polyol_flag = true;
   return out;
 }
 
@@ -313,6 +380,8 @@ export function perServing(e: Entry): Nutrients {
   const s = e.servings && e.servings > 0 ? e.servings : 1;
   const out: Nutrients = { kcal: (e.kcal ?? 0) / s };
   for (const k of NUTRIENT_KEYS) if (k !== 'kcal' && typeof e[k] === 'number') out[k] = (e[k] as number) / s;
+  for (const k of V2_KEYS) if (typeof e[k] === 'number') out[k] = (e[k] as number) / s;
+  if (e.polyol_flag === true) out.polyol_flag = true;
   return out;
 }
 
@@ -392,6 +461,11 @@ export function loggableFromOwn(f: OwnFood): Loggable {
     fiber_g: f.fiber_g,
     sugar_g: f.sugar_g,
     sodium_mg: f.sodium_mg,
+    added_sugar_g: f.added_sugar_g,
+    potassium_mg: f.potassium_mg,
+    sat_fat_g: f.sat_fat_g,
+    caffeine_mg: f.caffeine_mg,
+    polyol_flag: f.polyol_flag,
   };
 }
 
@@ -570,6 +644,166 @@ export function goalEta(currentKg: number | null, goalKg: number | undefined, ra
   const diff = goalKg - currentKg;
   if (Math.sign(diff) !== Math.sign(rateKgWeek) || Math.abs(diff) < 0.1) return null;
   return addDays(today, Math.ceil((diff / rateKgWeek) * 7));
+}
+
+// ------------------------------------------------------------------ v2: caffeine, spotlight nutrients
+
+/** Lightweight caffeine estimate (mg per typical serving) from a food name; 0 for decaf and everything else. */
+export function estimateCaffeineMg(name: string): number {
+  const n = ` ${norm(name)} `;
+  if (/\bdecaf\b|\bdecaffeinated\b|\bherbal\b|\brooibos\b|\bcaffeine free\b/.test(n)) return 0;
+  if (/\benergy drink\b|\bred bull\b|\bmonster\b|\bcelsius\b|\brockstar\b/.test(n)) return 160;
+  if (/\bespresso\b|\bdoppio\b|\bcortado\b|\bmacchiato\b/.test(n)) return 64;
+  if (/\blatte\b|\bcappuccino\b|\bflat white\b/.test(n)) return 80;
+  if (/\bcoffee\b|\bamericano\b|\bcold brew\b|\bmocha\b/.test(n)) return 95;
+  if (/\bmatcha\b/.test(n)) return 70;
+  if (/\btea\b|\bchai\b/.test(n)) return 40;
+  if (/\bcola\b|\bcoke\b|\bpepsi\b/.test(n)) return 34;
+  return 0;
+}
+
+export type SpotlightKey = 'added_sugar' | 'sodium' | 'protein' | 'fiber' | 'potassium' | 'sat_fat' | 'caffeine';
+
+export interface NutrientTarget {
+  key: SpotlightKey;
+  label: string;
+  unit: 'g' | 'mg';
+  /** cap: stay under; floor: reach toward. */
+  kind: 'cap' | 'floor';
+  target: number;
+  /** Cap before dynamic adjustments (sodium sweat headroom). */
+  base?: number;
+  headroom?: number;
+  /** Fiber: low-residue ceiling in Gentle Mode or before a long run. */
+  gentle?: boolean;
+  cutoff?: string;
+}
+export type NutrientTargets = Record<SpotlightKey, NutrientTarget>;
+
+const SWEAT_OFFSET: Record<NonNullable<Settings['sweat_profile']>, number> = { low: -100, average: 0, salty: 200 };
+
+/** Extra sodium (mg, 500..1000) for long and/or warm days; 0 on an ordinary day. */
+export function sweatHeadroomMg(trainingDay: Pick<TrainingDay, 'run_minutes'> | null | undefined, weatherHighF: number | null | undefined, profile: Settings['sweat_profile'] = 'average'): number {
+  const long = (trainingDay?.run_minutes ?? 0) >= 60;
+  const warm = typeof weatherHighF === 'number' && weatherHighF >= 75;
+  if (!long && !warm) return 0;
+  const base = long && warm ? 800 : long ? 600 : 500;
+  return Math.min(1000, Math.max(500, base + SWEAT_OFFSET[profile ?? 'average']));
+}
+
+export function computeNutrientTargets(settings: Settings, weightKg: number | null, trainingDay: TrainingDay | null | undefined, weatherHighF: number | null | undefined): NutrientTargets {
+  const baseSodium = settings.sodium_cap_mg ?? 2300;
+  const headroom = sweatHeadroomMg(trainingDay, weatherHighF, settings.sweat_profile);
+  const perKg = trainingDay?.protein_g_per_kg;
+  const ratio = typeof perKg === 'number' && perKg > 0 ? Math.min(2, Math.max(1.6, perKg)) : null;
+  const protein = ratio && weightKg ? Math.round(weightKg * ratio) : weightKg ? Math.round(weightKg * 1.2) : 60;
+  const gentle = Boolean(settings.gentle_mode) || (trainingDay?.tomorrow_long_run_min ?? 0) >= 60;
+  return {
+    added_sugar: { key: 'added_sugar', label: 'Added sugar', unit: 'g', kind: 'cap', target: settings.sugar_cap_g ?? 25 },
+    sodium: { key: 'sodium', label: 'Sodium', unit: 'mg', kind: 'cap', target: baseSodium + headroom, base: baseSodium, headroom },
+    protein: { key: 'protein', label: 'Protein', unit: 'g', kind: 'floor', target: protein },
+    fiber: gentle
+      ? { key: 'fiber', label: 'Fiber (gentle today)', unit: 'g', kind: 'cap', target: 18, gentle: true }
+      : { key: 'fiber', label: 'Fiber', unit: 'g', kind: 'floor', target: settings.fiber_goal_g ?? 28 },
+    potassium: { key: 'potassium', label: 'Potassium', unit: 'mg', kind: 'floor', target: settings.potassium_goal_mg ?? 3400 },
+    sat_fat: { key: 'sat_fat', label: 'Saturated fat', unit: 'g', kind: 'cap', target: settings.sat_fat_cap_g ?? 20 },
+    caffeine: { key: 'caffeine', label: 'Caffeine', unit: 'mg', kind: 'cap', target: settings.caffeine_cap_mg ?? 300, cutoff: settings.caffeine_cutoff || '14:00' },
+  };
+}
+
+export interface SpotlightRow extends NutrientTarget {
+  value: number;
+  /** value / target, uncapped. */
+  ratio: number;
+  /** Cap exceeded (calm "Above target" wording); floors are never "over". */
+  over: boolean;
+}
+export interface SpotlightSummary {
+  rows: Record<SpotlightKey, SpotlightRow>;
+  /** Sugar from intra-run fueling, shown but not counted against the cap. */
+  intraRunSugarG: number;
+  /** A caffeinated entry was logged after the cutoff. */
+  afterCutoff: boolean;
+}
+
+const hhmmToMin = (s: string): number => {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(s.trim());
+  return m ? Number(m[1]) * 60 + Number(m[2]) : 14 * 60;
+};
+
+/** Caffeine of an entry: the stored value, else a name-based estimate. */
+export const caffeineOf = (e: Pick<Entry, 'name' | 'caffeine_mg' | 'servings'>): number => (typeof e.caffeine_mg === 'number' ? e.caffeine_mg : estimateCaffeineMg(e.name) * (e.servings && e.servings > 0 ? e.servings : 1));
+
+/** True when `logged_at` (local clock) is after the HH:MM cutoff. */
+export function isAfterCutoff(loggedAt: string | undefined, cutoffHHMM: string): boolean {
+  if (!loggedAt) return false;
+  const d = new Date(loggedAt);
+  if (Number.isNaN(d.getTime())) return false;
+  return d.getHours() * 60 + d.getMinutes() > hhmmToMin(cutoffHHMM);
+}
+
+/** One day's entries against the targets. Intra-run sugar is tracked separately and excluded from the cap total. */
+export function summarizeSpotlightNutrients(entries: Entry[], targets: NutrientTargets, cutoffHHMM = '14:00'): SpotlightSummary {
+  const sum: Record<SpotlightKey, number> = { added_sugar: 0, sodium: 0, protein: 0, fiber: 0, potassium: 0, sat_fat: 0, caffeine: 0 };
+  let intraRunSugarG = 0;
+  let afterCutoff = false;
+  for (const e of entries) {
+    if (e.deleted) continue;
+    if (e.intra_run === true) intraRunSugarG += Number(e.added_sugar_g ?? e.sugar_g ?? 0);
+    else sum.added_sugar += Number(e.added_sugar_g ?? 0);
+    sum.sodium += Number(e.sodium_mg ?? 0);
+    sum.protein += Number(e.protein_g ?? 0);
+    sum.fiber += Number(e.fiber_g ?? 0);
+    sum.potassium += Number(e.potassium_mg ?? 0);
+    sum.sat_fat += Number(e.sat_fat_g ?? 0);
+    const c = caffeineOf(e);
+    sum.caffeine += c;
+    if (c > 0 && isAfterCutoff(e.logged_at, cutoffHHMM)) afterCutoff = true;
+  }
+  const rows = {} as Record<SpotlightKey, SpotlightRow>;
+  for (const k of Object.keys(targets) as SpotlightKey[]) {
+    const t = targets[k];
+    const value = round(sum[k], 1);
+    rows[k] = { ...t, value, ratio: t.target > 0 ? value / t.target : 0, over: t.kind === 'cap' && value > t.target };
+  }
+  return { rows, intraRunSugarG: round(intraRunSugarG, 1), afterCutoff };
+}
+
+/**
+ * Observational: do days with caffeine after the cutoff precede lower sleep quality (core_training_day.sleep_q,
+ * 1..5) than caffeinated days without it? Needs at least 3 days on each side; otherwise null.
+ */
+export interface CaffeineSleepInsight {
+  lateDays: number;
+  earlyDays: number;
+  lateAvgSleepQ: number;
+  earlyAvgSleepQ: number;
+  summary: string;
+}
+export function caffeineSleepInsight(entries: Entry[], trainingDays: TrainingDay[], cutoffHHMM = '14:00'): CaffeineSleepInsight | null {
+  const sleepBy = new Map<string, number>();
+  for (const t of trainingDays) if (typeof t.sleep_q === 'number') sleepBy.set(t.date, t.sleep_q);
+  const days = new Map<string, boolean>();
+  for (const e of entries) {
+    if (e.deleted || caffeineOf(e) <= 0) continue;
+    days.set(e.date, (days.get(e.date) ?? false) || isAfterCutoff(e.logged_at, cutoffHHMM));
+  }
+  const late: number[] = [];
+  const early: number[] = [];
+  for (const [date, isLate] of days) {
+    const q = sleepBy.get(addDays(date, 1));
+    if (q === undefined) continue;
+    (isLate ? late : early).push(q);
+  }
+  if (late.length < 3 || early.length < 3) return null;
+  const lateAvg = round(late.reduce((a, b) => a + b, 0) / late.length, 1);
+  const earlyAvg = round(early.reduce((a, b) => a + b, 0) / early.length, 1);
+  const rel = lateAvg < earlyAvg ? 'lower' : lateAvg > earlyAvg ? 'higher' : 'similar';
+  const summary =
+    rel === 'similar'
+      ? `Sleep quality was similar after days with late caffeine (${lateAvg}/5, ${late.length} days) and without (${earlyAvg}/5, ${early.length} days). Observational only.`
+      : `Sleep quality was ${rel} after days with caffeine past your cutoff (${lateAvg}/5 over ${late.length} days) than after days without (${earlyAvg}/5 over ${early.length} days). Observational only, not a diagnosis.`;
+  return { lateDays: late.length, earlyDays: early.length, lateAvgSleepQ: lateAvg, earlyAvgSleepQ: earlyAvg, summary };
 }
 
 // ------------------------------------------------------------------ ids

@@ -881,6 +881,30 @@ describe('The Aerie server archive (SA-2026-014 §8, ADR-023, AE-05, AE-06, AE-1
     expect((await api(`/api/collections/core_nutrition_day/records/${mine.body.items[0].id}`, { token: other })).status).toBe(404);
   });
 
+  it('P3-3 T-113/T-114: core_training_day and core_air_quality are owner-readable, refuse client writes, and a Stride activity projects the day', async () => {
+    for (const c of ['core_training_day', 'core_air_quality']) {
+      const col = await api(`/api/collections/${c}`, { token: su });
+      expect(col.status, c).toBe(200);
+      expect([col.body.createRule, col.body.updateRule, col.body.deleteRule], c).toEqual([null, null, null]);
+      expect((await api(`/api/collections/${c}/records`, { token: owner, body: { owner: ownerId, version: 1, date: '2026-12-01' } })).status, c).toBe(403);
+      for (const op of ['create', 'update', 'delete'] as const) {
+        const r = await post(owner, c, 'abcdefghij12345', op, { date: '2026-12-01' }, op === 'create' ? undefined : 1);
+        expect(r.status, `${c} ${op}`).toBe(403);
+        expect(r.body.code).toBe('SCOPE_DENIED');
+      }
+    }
+    // The hook projects a Stride activity into the owner's day: numbers and enums only.
+    const date = '2026-12-03';
+    expect((await post(owner, 'stride_activities', rid(), 'create', { sport: 'run', category: 'cardio', start: `${date}T07:00:00Z`, duration_s: 3600, distance_m: 10000, kcal: 700, notes: 'left knee twinge' })).status).toBe(200);
+    const mine = await api(`/api/collections/core_training_day/records?filter=${encodeURIComponent(`date="${date}"`)}`, { token: owner });
+    expect(mine.body.items).toHaveLength(1);
+    expect(mine.body.items[0]).toMatchObject({ date, active_kcal: 700, run_minutes: 60, run_distance_m: 10000, strength_minutes: 0, session_kind: 'cardio', recovery_state: 'elevated_protein', protein_g_per_kg: 1.9 });
+    expect(JSON.stringify(mine.body.items[0])).not.toContain('knee');
+    expect((await api('/api/collections/core_training_day/records', { token: other })).body.items).toEqual([]);
+    expect((await api(`/api/collections/core_training_day/records/${mine.body.items[0].id}`, { token: other })).status).toBe(404);
+    expect((await api('/api/collections/core_air_quality/records', { token: other })).body.items).toEqual([]);
+  });
+
   it('AE-06: reads are owner-only', async () => {
     const made = await api('/api/collections/aerie_items/records', { token: su, body: item({ title: 'Mine' }) });
     expect(made.status).toBe(200);

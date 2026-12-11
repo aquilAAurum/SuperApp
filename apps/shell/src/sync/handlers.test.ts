@@ -45,6 +45,16 @@ describe('shared core collections are app-owned per record (ADR-011)', () => {
     await expect(h['data.create']!(ctx('eatwell'), { collection: 'core_glances', data: g })).resolves.toBeTruthy();
   });
 
+  it('refuses client writes to server-derived read-only collections (Rule 11b)', () => {
+    const { h, ctx } = setup();
+    for (const collection of ['core_training_day', 'core_air_quality']) {
+      const denied = expect.objectContaining({ code: 'SCOPE_DENIED' });
+      expect(() => h['data.create']!(ctx('eatwell'), { collection, data: { date: '2026-12-01' } }), collection).toThrow(denied);
+      expect(() => h['data.update']!(ctx('eatwell'), { collection, id: 'abcdefghij12345', data: { date: '2026-12-01' } }), collection).toThrow(denied);
+      expect(() => h['data.delete']!(ctx('eatwell'), { collection, id: 'abcdefghij12345' }), collection).toThrow(denied);
+    }
+  });
+
   it('leaves other collections alone', async () => {
     const { h, ctx } = setup();
     await expect(h['data.create']!(ctx('hello'), { collection: 'hello_notes', data: { text: 'hi' } })).resolves.toBeTruthy();
