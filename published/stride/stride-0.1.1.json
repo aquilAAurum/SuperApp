@@ -1,7 +1,7 @@
 {
-  "id": "tasks",
-  "name": "Home Director",
-  "version": "0.2.0",
+  "id": "stride",
+  "name": "Stride",
+  "version": "0.1.1",
   "sdk": ">=1.6 <2.0",
   "entry": "index.html",
   "formFactors": [
@@ -16,21 +16,24 @@
     "optional": [
       "core.agenda.read",
       "core.glances.read",
-      "core.people.read",
+      "core.nutrition_day.read",
       "core.forecast.read",
+      "device.health.read",
       "files.read",
       "files.write",
-      "apps.launch",
       "device.haptics",
       "nav.open"
     ]
   },
   "collections": [
-    "tasks_assets",
-    "tasks_pm_rules",
-    "tasks_items",
-    "tasks_service_logs",
-    "tasks_weather_state"
+    "stride_activities",
+    "stride_workouts",
+    "stride_readiness",
+    "stride_recovery",
+    "stride_body_comp",
+    "stride_physiology",
+    "stride_goals",
+    "stride_settings"
   ],
   "events": {
     "emits": [],
@@ -38,9 +41,10 @@
   },
   "deepLinks": [
     "/today",
-    "/upcoming",
-    "/chores",
-    "/assets"
+    "/checkin",
+    "/log",
+    "/plan",
+    "/trends"
   ],
   "intents": [],
   "car": null,

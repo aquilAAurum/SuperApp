@@ -1,6 +1,7 @@
 // Stride shell integration: bottom nav, routing (deep links only navigate), theme, toasts and Android Back.
 // Screens live in today.ts, checkin.ts, log.ts, plan.ts and trends.ts; text only reaches the DOM via dom.ts.
 
+import { applyTheme } from './theme.ts';
 import { checkinView, initCheckin } from './checkin.ts';
 import { h } from './dom.ts';
 import { publish } from './glance.ts';
@@ -55,10 +56,12 @@ function queuePublish(): void {
   const hz = horizonNow();
   const input = { today: S.today, eventName: hz.eventName, weekN: hz.weekN, totalWeeks: hz.totalWeeks, plannedToday: todaySessions().filter((s) => s.status === 'planned' || s.status === undefined).length, openProposals: openProposals().length };
   const sessions = todaySessions();
-  const sig = JSON.stringify([input, sessions.map((s) => [s.id, s.name, s.minutes, s.hour, s.status])]);
+  // The whole plan rides along so a session moved off (or onto) a day moves its Agenda row too (0.1.1).
+  const plan = S.plan.map((s) => ({ ...s }));
+  const sig = JSON.stringify([input, sessions.map((s) => [s.id, s.name, s.minutes, s.hour, s.status]), plan.filter((s) => s.date >= S.today).map((s) => [s.id, s.date])]);
   if (sig === lastSig) return;
   lastSig = sig;
-  publishing = publishing.then(() => publish(sa.data, input, sessions)).catch(() => {
+  publishing = publishing.then(() => publish(sa.data, input, sessions, plan)).catch(() => {
     lastSig = '';
   });
 }
@@ -161,7 +164,7 @@ async function main(): Promise<void> {
   ui.go = go;
   render();
   const ctx = await sa.ready;
-  document.documentElement.dataset.theme = ctx.theme;
+  applyTheme(document.documentElement, ctx);
   await sa.app.setTitle('Stride');
   sa.app.onBack(onBack);
   sa.app.onNavigate((e) => openRoute(e.route));

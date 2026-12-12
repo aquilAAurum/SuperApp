@@ -3,6 +3,7 @@
 // Foods (own foods and favorites) and Goals. No ads, no coaching, no streak nagging.
 // Data: eatwell_* through @superapp/sdk (works offline from the shell's mirror). Activity: Health
 // Connect through the shell's device.health.* bridge (ADR-010). DOM via createElement/textContent only.
+import { applyTheme } from './theme.ts';
 import { connect, BridgeError, type BusEvent, type FoodProduct } from '@superapp/sdk';
 import { bars, line, ring } from './charts.ts';
 import { watchAll } from './data.ts';
@@ -2187,7 +2188,7 @@ function ensureBackground(): void {
 
 async function main(): Promise<void> {
   const ctx = await sa.ready;
-  document.documentElement.dataset.theme = ctx.theme;
+  applyTheme(document.documentElement, ctx);
   await sa.app.setTitle('EatWell');
   await health.refresh();
   // Packaged-food lookup needs shell API 1.5 (ADR-017); older shells simply don't show it.

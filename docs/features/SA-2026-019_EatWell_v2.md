@@ -125,6 +125,10 @@ Subapp-only change (Zero APK, ADR-009: ships through `published/`). No change to
 | EW-16 | Unit `plan.test.ts` (lossless export, unsent tracking); E2E "legacy recipe → meal plan …", "EW-16: Goals and Plan point to Recipe Book …", "EW-16: unsent EatWell recipes go to Recipe Book …" |
 | EW-17 | Manual on the phone (see §4.3) |
 
+## 5. Addendum B: EatWell 1.1.2, Veridian readiness
+
+**EatWell 1.1.2 (2026-12-12, subapp-only, zero APK):** Veridian readiness from Nick's request that Veridian carry through to subapps. The shell still sends `theme: 'dark'` for Veridian (V-5), so this release adds `src/theme.ts` (reads `palette` or `theme`; adds `data-palette="veridian"`) and a Veridian token block, with every text colour at least 4.5:1 and every control at least 3:1 on the Veridian surfaces. It paints Veridian as soon as the shell change CD-14 ships; until then nothing changes on the phone. Root cause, values and tests: [SA-2026-015 §5](SA-2026-015_Veridian_Dark_Mode.md). Tests: `theme.test.ts`; the EW-10 WCAG sweep at 360 px runs in Veridian too.
+
 ## Change log
 
 | Version | Date | Change |
@@ -132,3 +136,4 @@ Subapp-only change (Zero APK, ADR-009: ships through `published/`). No change to
 | 1.0 | 2026-12-08 | Approved by Nick (`EW-Q1..EW-Q4`); EatWell 1.0.0. |
 | 1.1 | 2026-12-12 | Addendum A (§4, `EW-11..EW-17`) from Nick's phone feedback: 12 oz water, searchable meal-slot logging (recent → list → rest, UPC lookup), scroll return, household portions, UPC grocery links, minimal event shopping, Recipes page retired in favour of Recipe Book (lossless automatic send). Shaw's app link blocked on a shell change (§4.3). EatWell 1.1.0, Jules. |
 | 1.2 | 2026-12-12 | Nick's decision: event planning lives in Recipe Book only. EatWell 1.1.1 removes 1.1.0's **Plan an event** (EW-15: sheet, `events.ts`, tests, `For <event>` label); everything else in 1.1.0 is kept, including the `;upc:` grocery UPCs. Recipe Book grocery items may carry a UPC (`;upc:` tag on the bus item name), stored on the row so store links search that product. Older `ev:` rows still display. EatWell 1.1.1, Jules. |
+| 1.3 | 2026-12-12 | Addendum B (§5): EatWell 1.1.2, Veridian readiness (SA-2026-015 §5; shell part CD-14). Jules with Qz. |

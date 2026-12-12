@@ -1,4 +1,5 @@
 import { connect, BridgeError } from '@superapp/sdk';
+import { applyTheme } from './theme.ts';
 import { runIsolationCheck } from './isolation.ts';
 
 const sa = connect({ appId: 'hello' });
@@ -22,7 +23,7 @@ function row(dl: HTMLElement, k: string, v: string): void {
 
 async function main(): Promise<void> {
   const ctx = await sa.ready;
-  document.documentElement.dataset.theme = ctx.theme;
+  applyTheme(document.documentElement, ctx);
   $('status').textContent = sa.isHosted ? 'Connected to the shell.' : 'Standalone mode (no shell).';
   $('status').dataset.testid = 'hello-status';
   $('status').dataset.connected = 'true';

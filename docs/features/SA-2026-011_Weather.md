@@ -32,3 +32,15 @@ In **Sprint P2-3**, Weather R1 completes its Pixel D10 checks (S1) and adds phon
 | WX-12 | Rain alerts stay silent until their shadow-mode score meets the target; score, events and switch visible in Diagnostics | Unit + integration; 4-week live log | Deferred (R2/nowcast) |
 | WX-13 | Every 15-min refresh updates the `weather/now` glance; Today's tile shows temperature, condition, any warning headline, and data time | Unit (projection) + E2E | R1 built · P2-3 S1 D10 |
 | WX-14 | `core_forecast` holds today and tomorrow in 15-min slots with verdicts; a timed Supra item or phone-calendar event overlapping a slot shows its weather indicator (or drive verdict if poor) on Today & Event sheet, and **no device-calendar data reaches the server** | Unit (slots, DST days, matcher) + E2E with recorded forecast + no-exfil test (`T-54`, `T-59`) | **P2-3 S2** |
+
+---
+
+## Addendum: Weather 0.1.1, Veridian readiness (2026-12-12)
+
+**Weather 0.1.1 (2026-12-12, subapp-only, zero APK):** Veridian readiness from Nick's request that Veridian carry through to subapps. The shell still sends `theme: 'dark'` for Veridian (V-5), so this release adds `src/theme.ts` (reads `palette` or `theme`; adds `data-palette="veridian"`) and a Veridian token block, with every text colour at least 4.5:1 and every control at least 3:1 on the Veridian surfaces. It paints Veridian as soon as the shell change CD-14 ships; until then nothing changes on the phone. Root cause, values and tests: [SA-2026-015 §5](SA-2026-015_Veridian_Dark_Mode.md). Tests: `theme.test.ts`; `weather.spec.ts` *home meets WCAG 2.1 AA in Dark and in Veridian*.
+
+## Change log
+
+| Version | Date | Change |
+| :-- | :-- | :-- |
+| 0.10 | 2026-12-12 | Weather 0.1.1: Veridian readiness (SA-2026-015 §5; shell part CD-14). Jules with Qz. |

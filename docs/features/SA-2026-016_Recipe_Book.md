@@ -3,7 +3,7 @@
 **Feature ID:** SA-2026-016
 **Status:** Approved (Nick, 2026-12-08; RB-Q1..RB-Q6 accepted as recommended)
 - **Doc ID:** D02 (PRD) · **Producer:** Qz (`gemini-antigravity`) · **Consumers:** Anansi (D03), Mara (D04), Priya (D18), Jane, Jules, Russ, Kumi Wai
-- **Version:** 1.2 · **Date:** 2026-12-12 (EST) (1.0 approved 2026-12-08; 1.1 adds the §9 addendum for Recipe Book `0.2.0`; 1.2 adds the §10 addendum for `0.3.0`)
+- **Version:** 1.3 · **Date:** 2026-12-12 (EST) (1.0 approved 2026-12-08; 1.1 adds the §9 addendum for Recipe Book `0.2.0`; 1.2 adds the §10 addendum for `0.3.0`; 1.3 adds §11 for `0.3.1`)
 - **Owner(s):** Qz (content), Nick (approval)
 - **Subapp id:** `recipes` · **Display name:** `Recipe Book` (`RB-Q1`)
 - **Depends on:** SA-2026-003 (data & sync), SA-2026-004 S4 (Share-to-Supra `share.receive`, `launcher.open`), SA-2026-005 (M5 inter-app message bus `bus.emit`/`bus.on` + `nav.open`), SA-2026-008 (EatWell menu planner, grocery list & trigger engine), ADR-009 (subapp updates by pull), ADR-017 / ADR-023 (Mini PC server-side fetch & SSRF hardening).
@@ -323,10 +323,15 @@ Unit `events.test.ts`: the three-field form, recipe scaling to the headcount, pr
 
 ---
 
+## 11. Addendum: Recipe Book 0.3.1, Veridian readiness (2026-12-12, Zero APK)
+
+**Recipe Book 0.3.1 (2026-12-12, subapp-only, zero APK):** Veridian readiness from Nick's request that Veridian carry through to subapps. The shell still sends `theme: 'dark'` for Veridian (V-5), so this release adds `src/theme.ts` (reads `palette` or `theme`; adds `data-palette="veridian"`) and a Veridian token block, with every text colour at least 4.5:1 and every control at least 3:1 on the Veridian surfaces. It paints Veridian as soon as the shell change CD-14 ships; until then nothing changes on the phone. Root cause, values and tests: [SA-2026-015 §5](SA-2026-015_Veridian_Dark_Mode.md). Tests: `theme.test.ts`; the RB-10 sweep (Library, Cook View, Events, add-item sheet, planner) runs in Veridian too.
+
 ## Change log
 
 | Version | Date | Change |
 | :-- | :-- | :-- |
+| 1.3 | 2026-12-12 | §11 addendum for Recipe Book `0.3.1` (Zero APK): Veridian readiness (SA-2026-015 §5; shell part CD-14). Jules with Qz. |
 | 1.2 | 2026-12-12 | §10 addendum for Recipe Book `0.3.0` (Zero APK): RB-5 simplified to event name, date, headcount, items (recipe scaled to the headcount, or a product by name, UPC lookup, scan or product search) and one **Add to shopping list** over `recipes.groceries.send`, UPCs carried as EatWell's `;upc:` tag. Guests, board, courses and the event menu send cut; older events stay readable. EatWell's own planner removed in EatWell `1.1.1` (SA-2026-019) |
 | 1.1 | 2026-12-12 | §9 addendum for Recipe Book `0.2.0` (Zero APK): EatWell recipe import over `eatwell.recipes.export` with full field mapping, automatic plus manual *Import from EatWell*, idempotent by derived ids; ingredients by UPC/barcode through `food.lookup` with the product stored on the line; search by ingredient, product, brand and UPC; *Open EatWell* opens EatWell's root. Sender-side follow-up for EatWell recorded in §9.1 |
 | 1.0 | 2026-12-08 | Approved by Nick; `RB-Q1`..`RB-Q6` accepted as recommended |

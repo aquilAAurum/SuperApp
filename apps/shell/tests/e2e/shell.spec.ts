@@ -61,6 +61,18 @@ test.describe('M2 acceptance', () => {
     expect(ms).toBeLessThan(500);
   });
 
+  test('hello paints Veridian once the shell sends the palette (CD-14 readiness)', async ({ page }) => {
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await openHello(page);
+    const html = helloFrame(page).locator('html');
+    // Today the shell sends 'dark' for both dark palettes (SA-2026-015 V-5).
+    await expect(html).toHaveAttribute('data-theme', 'dark');
+    await html.evaluate((el) => (el.dataset.palette = 'veridian'));
+    expect(await html.evaluate((el) => getComputedStyle(el).backgroundColor)).toBe('rgb(26, 30, 23)');
+    const r = await new AxeBuilder({ page }).include('iframe[data-app-id="hello"]').withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
+    expect(r.violations.map((v) => v.id)).toEqual([]);
+  });
+
   test('a forged hello from another frame is rejected and logged', async ({ page }) => {
     await openHello(page);
     // An attacker frame the shell did not create claims to be "hello".

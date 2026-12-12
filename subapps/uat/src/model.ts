@@ -2,7 +2,7 @@
 // the report generator, the UI and the unit tests share one definition.
 
 /** Keep equal to app.json and package.json (model.test.ts checks). */
-export const APP_VERSION = '0.1.2';
+export const APP_VERSION = '0.1.3';
 
 export type Severity = 'Critical' | 'High' | 'Medium' | 'Low';
 export type Result = '' | 'pass' | 'fail' | 'blocked' | 'na';

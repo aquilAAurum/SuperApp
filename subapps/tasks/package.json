@@ -1,6 +1,6 @@
 {
   "name": "@superapp/subapp-tasks",
-  "version": "0.3.0",
+  "version": "0.4.1",
   "private": true,
   "description": "Home Director: flexible soft-deadline tasks, kids' chores and residential CMMS (SA-2026-018).",
   "license": "UNLICENSED",

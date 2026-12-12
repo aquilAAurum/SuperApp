@@ -60,6 +60,17 @@ const axe = async (page: Page) => {
   expect(r.violations.map((v) => `${v.id}: ${v.nodes.map((x) => x.target.join(' ')).join(', ')}`)).toEqual([]);
 };
 
+/** Veridian readiness (CD-14): the shell still sends 'dark' for Veridian, so the test paints the palette the subapp will get. */
+const paint = async (page: Page, frame: string, p: 'light' | 'dark' | 'veridian') => {
+  const html = page.frameLocator(frame).locator('html');
+  await html.evaluate((el, v) => {
+    if (v !== 'light') el.dataset.theme = 'dark';
+    if (v === 'veridian') el.dataset.palette = 'veridian';
+  }, p);
+  // Polled: a reduced-motion rule may give the change a 0.01 ms transition. #1A1E17 is the Veridian canvas.
+  if (p === 'veridian') await expect.poll(() => html.evaluate(() => getComputedStyle(document.body).backgroundColor)).toBe('rgb(26, 30, 23)');
+};
+
 /** Holds a press on a row for longer than the 500 ms long-press threshold, with a real mouse (pointer events). */
 async function longPressRow(page: Page, title: string): Promise<void> {
   const box = await hd(page).locator('.task h3', { hasText: title }).boundingBox();
@@ -282,6 +293,39 @@ test.describe('Home Director subapp', () => {
     await expect.poll(() => byTitle(server, 'Sweep porch')[0]?.assignee, { timeout: 15_000 }).toBe('nick');
     await filter.getByRole('radio', { name: 'Everyone' }).click();
     await expect(f.locator('.task')).toHaveCount(3);
+  });
+
+  test('Who chips use the people palette (Sage, Peacock, Amethyst, Banana, Pumpkin): a pressed chip fills with the person\'s colour; axe is clean in Light, Dark and Veridian (0.4.1, mapping confirmed by Nick)', async ({ page, server }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    task(server, 'Take out recycling', { assignee: 'kid1', notes: '⟦x cat:partner⟧' });
+    await openTasks(page);
+    const f = hd(page);
+    await f.getByRole('button', { name: 'Details for Take out recycling' }).click();
+    const det = dialog(page, 'Take out recycling', true);
+    const whose = det.getByRole('group', { name: 'Whose item' });
+    const bg = (name: string) => whose.getByRole('button', { name, exact: true }).evaluate((el) => getComputedStyle(el).backgroundColor);
+    const paint = (p: 'light' | 'dark' | 'veridian') =>
+      f.locator('html').evaluate((el, v) => {
+        el.dataset.theme = v === 'light' ? 'light' : 'dark';
+        if (v === 'veridian') el.dataset.palette = 'veridian';
+        else delete el.dataset.palette;
+      }, p);
+    const want = {
+      light: { 'Kid 1': 'rgb(162, 111, 179)', Partner: 'rgb(3, 155, 229)' },
+      dark: { 'Kid 1': 'rgb(158, 105, 175)', Partner: 'rgb(3, 155, 229)' },
+      veridian: { 'Kid 1': 'rgb(164, 114, 181)', Partner: 'rgb(3, 155, 229)' },
+    } as const;
+    for (const p of ['light', 'dark', 'veridian'] as const) {
+      await paint(p);
+      expect(await bg('Kid 1')).toBe(want[p]['Kid 1']);
+      expect(await bg('Partner')).toBe(want[p].Partner);
+      // Distinct: the five swatches (and the five edges) are five different colours.
+      const swatches = await whose.locator('.chip-btn.cat').evaluateAll((els) => els.map((el) => getComputedStyle(el).getPropertyValue('--cat-fill').trim()));
+      const edges = await whose.locator('.chip-btn.cat').evaluateAll((els) => els.map((el) => getComputedStyle(el).borderLeftColor));
+      expect(new Set(edges).size).toBe(5);
+      expect(new Set(swatches).size).toBe(5);
+      await axe(page);
+    }
   });
 
   test('Appliances (formerly Home Assets): CRUD, Amazon links from the model and part with no serial leaking, Starter Kit opt-in by tier (HD-4, HD-5, HD-13)', async ({ page, server }) => {
@@ -653,9 +697,9 @@ test.describe('Home Director subapp', () => {
   });
 
 
-  for (const theme of ['light', 'dark'] as const) {
+  for (const theme of ['light', 'dark', 'veridian'] as const) {
     test(`Checklist, item details, repeat sheet, Who picker, Chores, Appliances, sheets and the starter kit meet WCAG 2.1 AA in the ${theme} theme with reduced motion (HD-10)`, async ({ page, server }) => {
-      await page.emulateMedia({ reducedMotion: 'reduce', colorScheme: theme });
+      await page.emulateMedia({ reducedMotion: 'reduce', colorScheme: theme === 'light' ? 'light' : 'dark' });
       const furnace = asset(server, { name: 'Furnace', category: 'hvac', location: 'Basement', make: 'Carrier', model_number: 'F96', serial_number: 'SN-1', warranty_until: '2027-01-15', installed_on: '2005-01-01', expected_life_years: 15 });
       seed(server, 'core_people', { displayName: 'Rose Gardner', phones: [], emails: [], sourceIds: {} }, 'ppl');
       seedForecast(server);
@@ -668,6 +712,7 @@ test.describe('Home Director subapp', () => {
       task(server, 'Make the bed', { kind: 'chore', assignee: 'kid1', soft_window: 'this_week' });
       task(server, 'Sweep porch', { status: 'done', completed_on: TODAY });
       await openTasks(page);
+      await paint(page, 'iframe[data-app-id="tasks"]', theme);
       const f = hd(page);
       await expect(f.getByRole('region', { name: 'Weather tips' })).toBeVisible({ timeout: 15_000 });
       await f.getByRole('button', { name: /Coming up \(1\)/ }).click();

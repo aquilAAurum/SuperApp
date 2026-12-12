@@ -38,6 +38,21 @@
         --danger: #ffb4ab;
         --focus: #9cc2ff;
       }
+      /* Veridian (SA-2026-015 tokens; Nick 2026-12-12, CD-14): painted when the shell sends the palette. WCAG AA on all three surfaces. */
+      :root[data-palette='veridian'] {
+        color-scheme: dark;
+        --bg: #1a1e17;
+        --surface: #252a23;
+        --raised: #2f352c;
+        --text: #e0e0d1;
+        --muted: #a8ac9a;
+        --border: #4a5245;
+        --accent: #daa520;
+        --accent-text: #1a1e17;
+        --warn: #f0a070;
+        --danger: #f28b82;
+        --focus: #9ccbf2;
+      }
       * { box-sizing: border-box; }
       html, body { height: 100%; }
       body { margin: 0; background: var(--bg); color: var(--text); font-size: 16px; line-height: 1.45; -webkit-font-smoothing: antialiased; }

@@ -908,10 +908,39 @@ Accessibility: evidence is a list with an accessible name; every action is a lab
 
 ---
 
+## 18. Contacts 0.12.0 — Calendar Context on People, and Veridian Readiness (Subapp-Only, Zero APK, No Migration)
+
+Nick's requests (2026-12-12): calendar items get quick **context** options (Work, Personal, Events…), and guest suggestions are filtered by context, with same-context people first but others still allowed. *Explore using Contacts' context for both.* He also asked to **remove "FYI" from People and use context instead.** Built inside `subapps/contacts` (`0.12.0`). No shell, contract, SDK, server or Android change.
+
+| ID | Feature | Concrete Specification |
+| :--- | :--- | :--- |
+| **C12-1** | **Calendar context on a person** | The card shows **Calendar context** under the context notice, with four toggle chips: **Work · Personal · Family · Events** (`aria-pressed`, 48 px, several allowed). One tap saves; the toast names the result. |
+| **C12-2** | **Storage (no migration)** | Entity tags on `contacts_entities.tags`, in Obsidian nested-tag form: `context/work`, `context/personal`, `context/family`, `context/events`. Every other tag is kept as written (`withLifeContexts`). Clearing all four stores `context/none`, so the person does not fall back to the suggestion. Written through the normal write path (`data.update` on the entity). |
+| **C12-3** | **Read-time suggestion from existing contexts** | With no context tag, the chips show a suggestion taken from the person's network contexts (§2.2, `contacts_memberships`): **Work** and **Professional** suggest **Work**; **Personal** suggests **Personal** (`derivedLifeContexts`). The chips show pressed with a dashed edge and the note "Suggested from their network context. Tap to keep or change." Nothing is written until the owner taps. The first tap saves the suggestion plus the change. |
+| **C12-4** | **Guest ranking rule for Agenda** | `rankForContext(people, contextsOf, ctx)` puts people in the item's context first, then everyone else, each group in its incoming order, and hides nobody. This is the rule Agenda's guest picker should use (CD-8). |
+| **C12-5** | **Colours** | Work **Blueberry**, Personal **Cherry Blossom**, Family **Pumpkin** (the same orange as the Family chip in SA-2026-018 §8), Events **Eucalyptus** (Google Calendar names). Each has an ink at least 4.5:1 on `--bg` and `--surface` and a swatch with at least 4.5:1 text, in Light, Dark and Veridian. Swatches: Light `#3F51B5`, `#D81B60`, `#EF6C00`, `#009688`; Dark `#6777C3`, `#DF3875`, `#EF6C00`, `#009688`; Veridian `#7180C7`, `#E44C84`, `#EF6C00`, `#009688`. A pressed chip fills with its swatch; an unpressed chip has a swatch dot and an ink edge. The word is always shown. |
+| **C12-6** | **Veridian readiness** | `src/theme.ts` and a Veridian token block, as for every subapp ([SA-2026-015 §5](SA-2026-015_Veridian_Dark_Mode.md)). |
+
+**Sharing with Agenda (finding).** Contacts reaches Agenda's guest picker only through `core_people`. The server projection `syncCorePerson()` (`server/pb_hooks/lib/contacts-core.js`, run by `server/pb_hooks/contacts.pb.js` on `contacts_people` and `contacts_contact_points` writes) copies the name, phones, emails and preferred channel. The shell's picker reads that projection (`Shell.quickAddPeople()` in `apps/shell/src/shell.ts`, used by QuickAdd's **+ Add person** and the Event sheet). `core_people` already has a `tags` JSON field that the projection never fills, and subapps cannot write `core_people`. Exposing the context to the picker therefore needs the server projection to copy the `context/*` tags into `core_people.tags`, plus a hook on `contacts_entities` updates. The shell then has to rank with C12-4. That is backlogged as **CD-8** (server deploy plus APK). Until then the context is kept and editable in Contacts, and nothing changes in Agenda.
+
+**FYI (finding and mapping).** Contacts has no FYI concept: no circle (`CIRCLES` is Inner, Acolyte, Active, Warm, Network, Dormant), no tag, no field. The only `fyi` string in `subapps/contacts` is the CSS class `c-fyi` for informational text. "FYI" in *People* is Agenda's sixth category, alongside You, Partner, Kid 1, Kid 2 and Family (`AgendaCategory` in `apps/shell/src/today/agenda.ts`, the **For** chips in `QuickAdd.svelte`, the Week **FYI** filter, `core_agenda.category = 'fyi'`, the `--color-cat-fyi` token). Removing it is core work, backlogged as **CD-11**. The proposed mapping is read-time only, with no data loss:
+
+- `category: 'fyi'` reads as **no family owner** plus `commitment: 'fyi'`. The item stays passive, as `isFyi()` already treats it.
+- A `cat:fyi` in the extras tag is dropped at read time.
+- The FYI week filter becomes context filters, while **FYI only (not a commitment)** stays as the commitment switch.
+- Nothing is rewritten until the owner edits the item. Home Director already ignores `fyi` (`subapps/tasks/src/family.ts`).
+
+**Tests.** `model.test.ts`: tag parsing (any case, `#` or not, display order), suggestions from Work, Professional and Personal, the owner's choice and `none` winning over a suggestion, toggling, tag preservation, and the ranking rule. `palette.test.ts`: every context ink and swatch pair plus body text, muted and accent in Light, Dark and Veridian. `contacts.spec.ts` *0.12.0*: suggested Personal (nothing written), tap Family (`context/personal`, `context/family`), focus stays on the tapped chip, untap both (`context/none`), and axe in Light, Dark and Veridian at 360 px with no horizontal scroll.
+
+**Phone checks (D10):** open someone with a Work context and confirm Work shows as suggested (dashed). Tap Family and confirm the toast says "Calendar context: Work, Family." and the chips stay filled after reopening the card. Untap both and confirm nothing comes back after reopening.
+
+---
+
 ## Appendix: Change Log
 
 | Version | Date | Change |
 | :-- | :-- | :-- |
+| 1.3 | 2026-12-12 | **Contacts 0.12.0 (§18, subapp-only, zero APK, no migration):** calendar context on people (Work, Personal, Family, Events) as one-tap chips stored as `context/*` entity tags, suggested at read time from network contexts, with the guest ranking rule for Agenda (same context first, nobody hidden). Colours checked in Light, Dark and Veridian. Findings: the guest picker reads the `core_people` projection (CD-8), and FYI is Agenda's category, not a Contacts concept (CD-11, read-time mapping). Veridian readiness. Jules with Qz. |
 | 1.2 | 2026-12-12 | **Contacts 0.11.0 (§17, subapp-only, zero APK, no migration):** Cleanup no longer proposes false merges: the duplicate detector needs strong evidence (an identifying email, phone or LinkedIn profile held by at most 3 records with non-contradicting names, or a ≥ 90% similar name plus a corroborating field), ignores blank, placeholder, role and shared values, never chains, and caps each record at 3 suggestions. Each suggestion shows its evidence; **Not the same** is remembered in `contacts_enrichment`. New **Names** Cleanup (before → after, edit, Fix, Skip, Fix all, Undo) and `readableName()` for new stubs, prefills and imports. |
 | 1.1.2 | 2026-12-11 | **Contacts 0.10.2 (§16, security fix, subapp-only):** record ids use a bitmask plus rejection (`b & 63`, accept < 36) with no `%`, `/` or rounding on crypto bytes, for the remaining CodeQL alert; tests updated in `model.test.ts`. |
 | 1.1.1 | 2026-12-11 | **Contacts 0.10.1 (§16, security fix, subapp-only):** unbiased record-id generator (rejection sampling, no `% 36` on crypto bytes) for the CodeQL High alert; unit-tested in `model.test.ts`. |

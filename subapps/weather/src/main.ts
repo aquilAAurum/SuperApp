@@ -2,6 +2,7 @@
 // snow amounts; NWS alerts; the 7 pm brief; settings. Everything is read from weather_* records the
 // mini PC writes (the app makes no network calls, WX-1). On open it reports the phone's rounded
 // position and time zone (PRD §3.3). DOM via createElement/textContent only.
+import { applyTheme } from './theme.ts';
 import { connect, BridgeError } from '@superapp/sdk';
 import {
   age,
@@ -407,7 +408,7 @@ function render(): void {
 
 async function main(): Promise<void> {
   const ctx = await sa.ready;
-  document.documentElement.dataset.theme = ctx.theme;
+  applyTheme(document.documentElement, ctx);
   await sa.app.setTitle('Weather');
   try {
     sa.app.onBack(() => go('home'));

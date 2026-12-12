@@ -21,6 +21,17 @@ const axeFor = async (page: Page, appId?: 'recipes' | 'eatwell') => {
   expect(r.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`)).toEqual([]);
 };
 
+/** Veridian readiness (CD-14): the shell still sends 'dark' for Veridian, so the test paints the palette the subapp will get. */
+const paint = async (page: Page, frame: string, p: 'light' | 'dark' | 'veridian') => {
+  const html = page.frameLocator(frame).locator('html');
+  await html.evaluate((el, v) => {
+    if (v !== 'light') el.dataset.theme = 'dark';
+    if (v === 'veridian') el.dataset.palette = 'veridian';
+  }, p);
+  // Polled: a reduced-motion rule may give the change a 0.01 ms transition. #1A1E17 is the Veridian canvas.
+  if (p === 'veridian') await expect.poll(() => html.evaluate(() => getComputedStyle(document.body).backgroundColor)).toBe('rgb(26, 30, 23)');
+};
+
 /** Seed saved recipes straight into the mocked server (what Test 1 does through the UI). */
 function seedRecipe(server: MockServer, id: string, title: string, ingredients: { qty?: number; unit?: string; name: string }[], collection = 'recipes_recipes'): void {
   server.ops.records.set(`${collection}/${id}`, {
@@ -250,11 +261,19 @@ test.describe('Recipe Book + EatWell bridge', () => {
     await expect(e.getByTestId('kcal-left')).toBeVisible({ timeout: 10_000 });
     await e.getByTestId('tab-plan').click();
     await expect(e.getByTestId('plan-item')).toHaveCount(2, { timeout: 15_000 });
+    const planned = await e.getByTestId('plan-item').count();
     await e.getByTestId('tab-list').click();
-    await expect.poll(() => e.getByTestId('grocery-item').count(), { timeout: 15_000 }).toBeGreaterThanOrEqual(4);
+    // Milk, pasta, green beans, garlic: one row each, never a second copy of a transfer.
+    await expect(e.getByTestId('grocery-item')).toHaveCount(4, { timeout: 15_000 });
     const groceries = await e.getByTestId('grocery-item').count();
+    // EatWell writes local-first; the shell's sync engine pushes to the server after a debounce (and later still under
+    // load), so the server catches up with what the list shows rather than matching it at once. Wait for exactly that.
+    await expect.poll(() => server.ops.liveRecords('eatwell_groceries').length, { timeout: 15_000 }).toBe(groceries);
+    await expect.poll(() => server.ops.liveRecords('eatwell_plan').length, { timeout: 15_000 }).toBe(planned);
+    // Appends once: after the push has landed, a further window brings no second write of the same transfer.
+    await page.waitForTimeout(1_500);
     expect(server.ops.liveRecords('eatwell_groceries').length).toBe(groceries);
-    const planned = server.ops.liveRecords('eatwell_plan').length;
+    expect(server.ops.liveRecords('eatwell_plan').length).toBe(planned);
 
     // Idempotent by transferId: reopening EatWell polls the same events again and adds nothing.
     await page.getByRole('button', { name: 'Back to launcher' }).click();
@@ -264,6 +283,10 @@ test.describe('Recipe Book + EatWell bridge', () => {
     await page.waitForTimeout(1_500);
     expect(server.ops.liveRecords('eatwell_groceries').length).toBe(groceries);
     expect(server.ops.liveRecords('eatwell_plan').length).toBe(planned);
+    // The local list agrees too (a replayed write would show here before it ever reached the server).
+    await eatwell(page).getByTestId('tab-list').click();
+    await expect(eatwell(page).getByTestId('grocery-item')).toHaveCount(groceries);
+    await eatwell(page).getByTestId('tab-today').click();
 
     // RB-8: saved Recipe Book recipes (core_recipes) appear in the food picker.
     await eatwell(page).getByRole('button', { name: 'Add food to Dinner' }).click();
@@ -419,9 +442,9 @@ test.describe('Recipe Book + EatWell bridge', () => {
   });
 
   // RB-10: axe WCAG 2.1 AA in both themes with reduced motion, and no horizontal scroll at 360 px.
-  for (const theme of ['light', 'dark'] as const) {
+  for (const theme of ['light', 'dark', 'veridian'] as const) {
     test(`Recipe Book screens and Settings meet WCAG 2.1 AA with no horizontal scroll at 360 px (${theme})`, async ({ page, server }) => {
-      await page.emulateMedia({ colorScheme: theme, reducedMotion: 'reduce' });
+      await page.emulateMedia({ colorScheme: theme === 'light' ? 'light' : 'dark', reducedMotion: 'reduce' });
       await page.setViewportSize({ width: 360, height: 780 });
       seedRecipe(server, MAC.id, MAC.title, MAC.ingredients);
       seedRecipe(server, BEANS.id, BEANS.title, BEANS.ingredients);
@@ -433,6 +456,7 @@ test.describe('Recipe Book + EatWell bridge', () => {
       };
 
       await openRecipes(page);
+      await paint(page, 'iframe[data-app-id="recipes"]', theme);
       const f = recipes(page);
       await expect(f.getByTestId('recipe-row')).toHaveCount(2, { timeout: 15_000 });
       await axeFor(page, 'recipes'); // Library

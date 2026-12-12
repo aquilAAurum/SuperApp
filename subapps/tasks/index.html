@@ -30,12 +30,21 @@
         --hd-nav: 64px;
         --hd-motion: 0.2s;
         --hd-vv: 100dvh;
-        /* Agenda family colours (shell tokens.css --color-cat-*), used only as the chip edge beside a name. */
-        --hd-cat-you: #3b82f6;
-        --hd-cat-partner: #f43f5e;
-        --hd-cat-kid1: #06b6d4;
-        --hd-cat-kid2: #f59e0b;
-        --hd-cat-family: #10b981;
+        /* Family colours, "people palette" (0.4.0, Nick 2026-12-12): his Google Calendar colours. --hd-cat-* is the
+           text- and edge-safe ink (>= 4.5:1 on every surface); --hd-catfill-* the vivid swatch, with --hd-cat-on on it
+           (>= 4.5:1). You Sage, Partner Peacock (Kaylin), Kid 1 Amethyst (Ryleigh), Kid 2 Banana (Addy), Family Pumpkin
+           (orange); mapping confirmed by Nick 2026-12-12 (0.4.1). */
+        --hd-cat-you: #237c52;
+        --hd-cat-partner: #0274ac;
+        --hd-cat-kid1: #8b5c9a;
+        --hd-cat-kid2: #876915;
+        --hd-cat-family: #b35100;
+        --hd-catfill-you: #33b679;
+        --hd-catfill-partner: #039be5;
+        --hd-catfill-kid1: #a26fb3;
+        --hd-catfill-kid2: #f6bf26;
+        --hd-catfill-family: #ef6c00;
+        --hd-cat-on: #111827;
         font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
       }
       :root[data-theme='dark'] {
@@ -53,11 +62,46 @@
         --hd-attention: #f59e0b;
         --hd-danger: #f87171;
         --hd-scrim: rgb(0 0 0 / 0.6);
-        --hd-cat-you: #7db4e8;
-        --hd-cat-partner: #ee86a6;
-        --hd-cat-kid1: #4fc3c7;
-        --hd-cat-kid2: #b4cb5e;
-        --hd-cat-family: #7fd39a;
+        --hd-cat-you: #33b679;
+        --hd-cat-partner: #039be5;
+        --hd-cat-kid1: #a878b7;
+        --hd-cat-kid2: #f6bf26;
+        --hd-cat-family: #ef6c00;
+        --hd-catfill-you: #33b679;
+        --hd-catfill-partner: #039be5;
+        --hd-catfill-kid1: #9e69af;
+        --hd-catfill-kid2: #f6bf26;
+        --hd-catfill-family: #ef6c00;
+        --hd-cat-on: #0b0e14;
+      }
+      /* Veridian (SA-2026-015 tokens; Nick 2026-12-12, CD-14): painted when the shell sends the palette. WCAG AA on all three surfaces. */
+      :root[data-palette='veridian'] {
+        --hd-bg: #1a1e17;
+        --hd-surface: #252a23;
+        --hd-surface-2: #2f352c;
+        --hd-text: #e0e0d1;
+        --hd-muted: #a8ac9a;
+        --hd-border: #4a5245;
+        --hd-border-control: #78826e;
+        --hd-accent: #daa520;
+        --hd-accent-fill: #c4803f;
+        --hd-accent-text: #1a1e17;
+        --hd-accent-soft: rgb(218 165 32 / 0.12);
+        --hd-focus: #9ccbf2;
+        --hd-ok: #6fcf97;
+        --hd-attention: #e8a33d;
+        --hd-danger: #f28b82;
+        --hd-cat-you: #33b679;
+        --hd-cat-partner: #1aa4e7;
+        --hd-cat-kid1: #b58dc2;
+        --hd-cat-kid2: #f6bf26;
+        --hd-cat-family: #f17b19;
+        --hd-catfill-you: #33b679;
+        --hd-catfill-partner: #039be5;
+        --hd-catfill-kid1: #a472b5;
+        --hd-catfill-kid2: #f6bf26;
+        --hd-catfill-family: #ef6c00;
+        --hd-cat-on: #1a1e17;
       }
       @media (prefers-reduced-motion: reduce) {
         :root { --hd-motion: 0s; }
@@ -200,11 +244,16 @@
       .chips { display: flex; flex-wrap: wrap; gap: 8px; }
       .chip-btn { min-height: var(--hd-tap); border-radius: 999px; border-left: 4px solid var(--cat, var(--hd-border-control)); }
       .chip-btn[aria-pressed='true'] { background: var(--hd-accent-fill); color: var(--hd-accent-text); border-color: var(--hd-accent-fill); border-left-color: var(--cat, var(--hd-accent-fill)); }
-      .cat-you { --cat: var(--hd-cat-you); }
-      .cat-partner { --cat: var(--hd-cat-partner); }
-      .cat-kid1 { --cat: var(--hd-cat-kid1); }
-      .cat-kid2 { --cat: var(--hd-cat-kid2); }
-      .cat-family { --cat: var(--hd-cat-family); }
+      /* Who chips (0.4.0): a swatch dot beside the name; pressed, the chip fills with the person's colour. */
+      .chip-btn.cat { display: inline-flex; align-items: center; gap: 8px; }
+      .chip-btn.cat::before { content: ''; flex: none; width: 14px; height: 14px; border-radius: 50%; background: var(--cat-fill); box-shadow: 0 0 0 2px var(--cat); }
+      .chip-btn.cat[aria-pressed='true'] { background: var(--cat-fill); color: var(--hd-cat-on); border-color: var(--cat); font-weight: 600; }
+      .chip-btn.cat[aria-pressed='true']::before { background: var(--hd-cat-on); box-shadow: none; width: 8px; height: 8px; }
+      .cat-you { --cat: var(--hd-cat-you); --cat-fill: var(--hd-catfill-you); }
+      .cat-partner { --cat: var(--hd-cat-partner); --cat-fill: var(--hd-catfill-partner); }
+      .cat-kid1 { --cat: var(--hd-cat-kid1); --cat-fill: var(--hd-catfill-kid1); }
+      .cat-kid2 { --cat: var(--hd-cat-kid2); --cat-fill: var(--hd-catfill-kid2); }
+      .cat-family { --cat: var(--hd-cat-family); --cat-fill: var(--hd-catfill-family); }
       .step { flex-direction: row; align-items: center; gap: 12px; padding: 8px 12px; }
       .step .step-title { flex: 1 1 auto; min-width: 0; }
       .step.is-done .step-title { text-decoration: line-through; }

@@ -1,7 +1,7 @@
 {
   "id": "recipes",
   "name": "Recipe Book",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "sdk": ">=1.8 <2.0",
   "entry": "index.html",
   "formFactors": [

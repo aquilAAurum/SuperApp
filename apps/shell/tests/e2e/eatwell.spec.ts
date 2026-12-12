@@ -16,6 +16,17 @@ const axe = async (page: Page) => {
   expect(r.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`)).toEqual([]);
 };
 
+/** Veridian readiness (CD-14): the shell still sends 'dark' for Veridian, so the test paints the palette the subapp will get. */
+const paint = async (page: Page, frame: string, p: 'light' | 'dark' | 'veridian') => {
+  const html = page.frameLocator(frame).locator('html');
+  await html.evaluate((el, v) => {
+    if (v !== 'light') el.dataset.theme = 'dark';
+    if (v === 'veridian') el.dataset.palette = 'veridian';
+  }, p);
+  // Polled: a reduced-motion rule may give the change a 0.01 ms transition. #1A1E17 is the Veridian canvas.
+  if (p === 'veridian') await expect.poll(() => html.evaluate(() => getComputedStyle(document.body).backgroundColor)).toBe('rgb(26, 30, 23)');
+};
+
 test.describe('EatWell subapp', () => {
   // Requesting `server` installs the mocked PocketBase for this page (lazy fixture).
   test.beforeEach(async ({ page, server }) => {
@@ -499,7 +510,7 @@ test.describe('EatWell v2', () => {
     await expect(f.getByTestId('grocery-item')).toHaveCount(2);
   });
 
-  for (const theme of ['light', 'dark'] as const) {
+  for (const theme of ['light', 'dark', 'veridian'] as const) {
     test(`EW-10: EatWell v2 screens meet WCAG 2.1 AA at 360 px with no horizontal scroll (${theme})`, async ({ page, server }) => {
       seed(server, 'eatwell_settings', { gentle_mode: true });
       seedEnv(server, { active_kcal: 620, run_minutes: 75, session_kind: 'strength', recovery_state: 'repair', protein_g_per_kg: 1.8, sleep_q: 2, tomorrow_long_run_min: 90 });
@@ -507,9 +518,10 @@ test.describe('EatWell v2', () => {
       seed(server, 'eatwell_groceries', { name: 'Greek yogurt', unit: '', aisle: 'Dairy', checked: false, source: 'eatwell' });
       seed(server, 'eatwell_symptoms', { date: TODAY, at: '2026-12-08T13:15:00.000Z', overall: 4, scores: { bloating: 3 }, bristol: null, notes: '', context: { tags: ['after_run'], meds: [] } });
       await page.setViewportSize({ width: 360, height: 780 });
-      await page.emulateMedia({ reducedMotion: 'reduce', colorScheme: theme });
+      await page.emulateMedia({ reducedMotion: 'reduce', colorScheme: theme === 'light' ? 'light' : 'dark' });
       await signIn(page);
       await openEatWell(page);
+      await paint(page, 'iframe[data-app-id="eatwell"]', theme);
       const f = eatwell(page);
       const check = async () => {
         await axe(page);

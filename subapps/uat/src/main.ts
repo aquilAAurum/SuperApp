@@ -3,6 +3,7 @@
 // results live in this app's synced collections (uat_runs, uat_results). Bridge API 1.5 only:
 // app.*, sys.capabilities, data.*, device.info, nav.share, files.upload. DOM via createElement and
 // textContent only (no innerHTML), no dialogs, no network.
+import { applyTheme } from './theme.ts';
 import { connect, BridgeError } from '@superapp/sdk';
 import { CHECKLISTS } from './checklists/index.ts';
 import {
@@ -493,7 +494,7 @@ async function loadEnv(): Promise<void> {
 
 async function main(): Promise<void> {
   const ctx = await sa.ready;
-  document.documentElement.dataset.theme = ctx.theme;
+  applyTheme(document.documentElement, ctx);
   document.documentElement.lang = ctx.locale || 'en';
   await sa.app.setTitle('Test checklist');
   try {
