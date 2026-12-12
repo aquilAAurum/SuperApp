@@ -81,4 +81,15 @@ describe('rankFoods', () => {
     const hits = rankFoods({ query: 'x', entries: [{ ...entry('d', 'Xanthan', 'snack', today), deleted: true }], foods: [{ id: 'f', name: 'Xylitol', builtin_ref: 'b:oats' }] });
     expect(hits.filter((h) => h.tier <= 3)).toEqual([]);
   });
+
+  it('EW-12 recentFirst: logged foods rank ahead of the list, and a food in both shows as recent', () => {
+    const hits = rankFoods({ ...base, query: 'greek', recentFirst: true });
+    expect(hits[0]).toMatchObject({ tier: 2, name: 'Greek yogurt', source: 'entry' });
+    const tiers = hits.map((h) => h.tier);
+    const order = [2, 1, 3, 4];
+    expect(tiers.map((t) => order.indexOf(t))).toEqual([...tiers.map((t) => order.indexOf(t))].sort((a, b) => a - b));
+    expect(hits.filter((h) => ['greek yogurt', 'greek yogurts'].includes(h.name.toLowerCase()))).toHaveLength(1);
+    // The list still follows the recents, ahead of Recipe Book and the starter DB.
+    expect(hits.find((h) => h.tier === 1)?.name).toBe('Greek chicken bowl');
+  });
 });

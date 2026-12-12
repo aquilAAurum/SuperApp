@@ -44,7 +44,7 @@ Out of scope: ads, coaching, social features, a subscription tier, AI photo calo
 | `eatwell_settings` | Profile and goals (units, sex, birth year, height, activity, goal weight, weekly rate, override, macro split, water goal, toggles) | One live record |
 | `eatwell_recipes` | Recipes: name, servings made, ingredient lines `[{qty, unit, name}]`, per-serving nutrients, notes, favorite | R3, migration `1764633600_eatwell_plan.js` |
 | `eatwell_plan` | Planned meals: date, meal, recipe or food ref, servings, per-serving nutrients copied at planning time, `logged_entry` once logged | R3 |
-| `eatwell_groceries` | Shopping list: name, qty, unit, aisle, checked, source (`manual` or `plan:<week>`) | R3 |
+| `eatwell_groceries` | Shopping list: name, qty, unit, aisle, checked, source (`manual`, `plan:<week>`, `eatwell`, `recipes:<label>`, `ev:<event>`; a known UPC as a `;upc:<digits>` suffix since 1.1.0, SA-2026-019 §4.2) | R3 |
 
 All are synced collections (version, soft delete, owner-only rules, writes only through `/api/sa/ops`). Health Connect readings are **not** stored (ADR-010 §8).
 

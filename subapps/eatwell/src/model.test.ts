@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { BUILTIN_FOODS } from './foods.ts';
 import {
+  addRouteMode,
+  waterStep,
+  ML_PER_FLOZ,
   parseAddRoute,
   prefillSource,
   addDays,
@@ -321,5 +324,29 @@ describe('v2 spotlight nutrients', () => {
     expect(r.summary).toMatch(/lower/);
     expect(caffeineSleepInsight(entries.slice(0, 5), days)).toBeNull();
     expect(caffeineSleepInsight([], [])).toBeNull();
+  });
+});
+
+describe('EW-11 hydration step', () => {
+  it('one tap is 12 fl oz of water (355 ml in metric)', () => {
+    expect(Math.round(waterStep('imperial') / ML_PER_FLOZ)).toBe(12);
+    expect(waterStep('imperial')).toBe(355);
+    expect(waterStep('metric')).toBe(355);
+    expect(fmtWater(waterStep('imperial'), 'imperial')).toBe('12 fl oz');
+  });
+});
+
+describe('EW-12 /add route mode', () => {
+  it('a meal-only link (Supra Today meal slot) opens search; name or kcal opens Quick add', () => {
+    expect(addRouteMode('/add?meal=lunch')).toBe('search');
+    expect(addRouteMode('/add')).toBe('search');
+    expect(addRouteMode('/add?kcal=550')).toBe('quick');
+    expect(addRouteMode('/add?kcal=abc')).toBe('quick');
+    expect(addRouteMode('/add?name=Toast&meal=snack')).toBe('quick');
+    expect(addRouteMode('/')).toBeNull();
+    expect(addRouteMode('/addx?meal=lunch')).toBeNull();
+  });
+  it('the meal still comes from parseAddRoute', () => {
+    expect(parseAddRoute('/add?meal=dinner', 8)!.meal).toBe('dinner');
   });
 });

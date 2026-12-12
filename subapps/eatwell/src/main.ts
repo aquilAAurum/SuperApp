@@ -15,7 +15,9 @@ import { buildEnvSnapshot, estimateGutFlags, type Symptom } from './gut.ts';
 import { electrolyteToRecords, type ElectrolyteDrink } from './electrolytes.ts';
 import { blankElectrolyteDraft, dinnerBanner, electrolyteSheet, hydrationCard, intraRunToggle, restock, restockButton, spotlightCard, strideCard, usualMeal, signature, v2GoalsFields, type ElectrolyteSheetState, type TodayCtx } from './v2-today.ts';
 import { buildGutRecord, caffeineSleepCard, exportSheet, gutSheet, gutTimelineCard, newGutState, triggersSection, type ExportSheetState, type GutSheetState } from './v2-gut.ts';
-import { tieredResults } from './v2-search.ts';
+import { LOG_ORDER, PLAN_ORDER, tieredResults } from './v2-search.ts';
+import { amountText, G_PER_OZ, householdPortions, portionFood, portionLabel, type Portion } from './portions.ts';
+import { addEventItem, emptyEvent, EVENT_LIMITS, eventGroceries, eventOf, eventProblem, parseHeadcount, type EventDraft, type EventItem } from './events.ts';
 import { avoidHits, TRIGGERS, type TriggerCategory } from './triggers.ts';
 import {
   coreRecipeFoods,
@@ -25,6 +27,8 @@ import {
   legacyExportPayloads,
   legacyRecipes,
   rememberHandled,
+  sentKey,
+  unsentRecipes,
   TOPIC_EXPORT,
   TOPIC_GROCERIES_SEND,
   TOPIC_MENU_SEND,
@@ -38,6 +42,11 @@ import {
   formatIngredient,
   GROCERY_STORES,
   groceriesForWeek,
+  itemKey,
+  normalizeUpc,
+  upcFromRef,
+  upcOf,
+  withUpc,
   storeSearchUrl,
   type GroceryStoreId,
   groupByAisle,
@@ -56,6 +65,7 @@ import {
   MEALS,
   MEAL_LABEL,
   addDays,
+  addRouteMode,
   average,
   budgetFor,
   catalog,
@@ -85,6 +95,7 @@ import {
   recentFoods,
   round,
   scale,
+  searchFoods,
   settingsOf,
   validateFood,
   waterStep,
@@ -141,11 +152,14 @@ function errorText(err: unknown): string {
 
 // ------------------------------------------------------------------ state
 
-type Tab = 'today' | 'plan' | 'list' | 'trends' | 'goals' | 'foods' | 'recipes';
-type RecipeDraft = { name: string; yield_servings: string; ingredients: string; kcal: string; protein_g: string; carbs_g: string; fat_g: string; notes: string };
+// EW-16: the Recipes page is retired; recipes live in Recipe Book. eatwell_recipes rows stay readable (search, plan,
+// groceries, the one-tap send to Recipe Book) and are never deleted here.
+type Tab = 'today' | 'plan' | 'list' | 'trends' | 'goals' | 'foods';
+/** A product found by name or UPC for the shopping list or an event (EW-15). */
+type ProductPick = { name: string; brand?: string; upc?: string };
 type Sheet =
-  /** `plan` set: picking puts the food on the meal plan for that date instead of the diary. */
-  | { kind: 'add'; meal: Meal; list: 'recent' | 'favorites' | 'mine'; query: string; plan?: string; online?: { query: string; items?: Loggable[]; error?: string } }
+  /** `plan` set: picking puts the food on the meal plan for that date instead of the diary. `note`: opened by a link (EW-12). */
+  | { kind: 'add'; meal: Meal; list: 'recent' | 'favorites' | 'mine'; query: string; plan?: string; note?: string; online?: { query: string; items?: Loggable[]; error?: string } }
   | { kind: 'barcode'; meal: Meal; plan?: string; code: string; note: string; busy: boolean }
   /** `servings` is a serving count, or for by-weight foods (per 100 g) an amount in `unit`. */
   | { kind: 'serving'; food: Loggable; meal: Meal; servings: string; unit?: string; entry?: Entry; plan?: string; planItem?: PlanItem; intraRun?: boolean }
@@ -157,7 +171,8 @@ type Sheet =
   | ExportSheetState
   | ElectrolyteSheetState
   | { kind: 'import'; plan: ImportPlan; file: string; busy: boolean }
-  | { kind: 'recipe'; recipe?: Recipe; draft: RecipeDraft; error: string };
+  /** Product search for the shopping list (`grocery`) or an event (`event`, EW-15): by name, UPC or the server's lookup. */
+  | { kind: 'products'; mode: 'grocery' | 'event'; event: EventDraft; query: string; online?: { query: string; items?: ProductPick[]; error?: string }; error: string; busy: boolean };
 
 let raw: Raw = emptyRaw();
 /** Read-only Stride / Open-Meteo / forecast / agenda data (best effort; empty when a scope is missing). */
@@ -183,7 +198,13 @@ const foodCatalog = (): Loggable[] => [...coreFoods, ...catalog(raw)];
 const settings = () => settingsOf(raw);
 const units = () => settings().units;
 const sheet = () => sheets[sheets.length - 1];
-function openSheet(s: Sheet): void {
+/**
+ * Where the owner was when the first sheet opened (EW-13 scroll, Nick 2026-12-12): the tab, its scroll offset and,
+ * from a meal card, the meal. Closing the last sheet puts them back there instead of at the top of the page.
+ */
+let returnTo: { tab: Tab; scrollTop: number; meal?: Meal } | null = null;
+function openSheet(s: Sheet, from?: { meal?: Meal }): void {
+  if (sheets.length === 0) returnTo = { tab, scrollTop: $('main').scrollTop, meal: from?.meal };
   sheets.push(s);
   render();
 }
@@ -191,8 +212,30 @@ function closeSheet(all = false): void {
   if (all) sheets = [];
   else sheets.pop();
   render();
-  if (sheets.length === 0) ensureBackground();
+  if (sheets.length === 0) {
+    restoreReturn();
+    ensureBackground();
+  }
 }
+/** Back to the section the owner came from: scroll offset first, then the meal card in view with focus on its Add button. */
+function restoreReturn(): void {
+  const r = returnTo;
+  returnTo = null;
+  if (!r || r.tab !== tab) return;
+  const main = $('main');
+  main.scrollTop = r.scrollTop;
+  if (!r.meal) return;
+  const card = main.querySelector(`[data-meal="${r.meal}"]`) as HTMLElement | null;
+  if (!card) return;
+  const box = card.getBoundingClientRect();
+  const view = main.getBoundingClientRect();
+  if (box.top < view.top || box.bottom > view.bottom) main.scrollTop += box.top - view.top - 8;
+  (card.querySelector('button.add') as HTMLElement | null)?.focus({ preventScroll: true });
+}
+/** The meal a save landed in becomes the place to return to (the owner may have changed the Meal select). */
+const landIn = (meal: Meal): void => {
+  if (returnTo && returnTo.tab === 'today') returnTo.meal = meal;
+};
 
 // ------------------------------------------------------------------ writes
 
@@ -445,17 +488,17 @@ function mealCard(meal: Meal, kcal: number, entries: Entry[]): HTMLElement {
         h(
           'button',
           { type: 'button', class: 'entry', 'data-testid': 'entry', onclick: () => editEntry(e) },
-          h('span', { class: 'entry-main' }, h('span', { class: 'entry-name' }, e.name), h('span', { class: 'muted small' }, [e.brand, isByWeight(e) ? fmtAmount((e.servings ?? 1) * 100) : e.servings && e.servings !== 1 ? `${e.servings} × ${e.serving_label ?? 'serving'}` : e.serving_label].filter(Boolean).join(' · '))),
+          h('span', { class: 'entry-main' }, h('span', { class: 'entry-name' }, e.name), h('span', { class: 'muted small', 'data-testid': 'entry-amount' }, [e.brand, entryAmount(e)].filter(Boolean).join(' · '))),
           h('span', { class: 'entry-kcal' }, fmtNum(e.kcal ?? 0)),
         ),
-        restockButton(e.name, () => run(restockEntry(e.name))),
+        restockButton(e.name, () => run(restockEntry(e.name, upcFromRef(e.food_ref)))),
       ),
     ),
   );
   return h(
     'section',
     { class: 'card meal', 'aria-labelledby': `meal-${meal}`, 'data-meal': meal },
-    h('div', { class: 'meal-head' }, h('h2', { id: `meal-${meal}` }, MEAL_LABEL[meal]), h('span', { class: 'muted' }, kcal ? `${fmtNum(kcal)} cal` : ''), btn('Add', () => openSheet({ kind: 'add', meal, list: 'recent', query: '' }), 'add', { 'aria-label': `Add food to ${MEAL_LABEL[meal]}` })),
+    h('div', { class: 'meal-head' }, h('h2', { id: `meal-${meal}` }, MEAL_LABEL[meal]), h('span', { class: 'muted' }, kcal ? `${fmtNum(kcal)} cal` : ''), btn('Add', () => openSheet({ kind: 'add', meal, list: 'recent', query: '' }, { meal }), 'add', { 'aria-label': `Add food to ${MEAL_LABEL[meal]}`, id: `add-${meal}` })),
     entries.length ? list : mealStarters(meal),
   );
 }
@@ -485,8 +528,8 @@ async function copyWithUndo(entries: Entry[], meal: Meal): Promise<void> {
 }
 
 /** `+ Restock`: puts a logged food on the Shopping List (deduped), with Undo. */
-async function restockEntry(name: string): Promise<void> {
-  const r = await restock({ save, remove: async (c, id) => void (await sa.data.delete(c, id)) }, raw.groceries, name);
+async function restockEntry(name: string, upc: string | null): Promise<void> {
+  const r = await restock({ save, remove: async (c, id) => void (await sa.data.delete(c, id)) }, raw.groceries, name, upc);
   toast(r.message, 'ok', r.undo);
 }
 
@@ -512,11 +555,24 @@ async function copyMeal(entries: Entry[], meal: Meal): Promise<string[]> {
 }
 
 function editEntry(e: Entry): void {
+  const from = { meal: e.meal };
+  // A reference food logged by weight or by one of its household portions reopens with all its units (EW-13).
+  const full = e.food_ref ? foodCatalog().find((f) => f.ref === e.food_ref && isByWeight(f)) : undefined;
+  if (full) {
+    if (isByWeight(e)) return openSheet({ kind: 'serving', food: full, meal: e.meal, servings: String(round((e.servings ?? 1) * 100)), unit: 'g', entry: e }, from);
+    const i = householdPortions(full).findIndex((p) => e.serving_label === portionLabel(p, units()) || (e.serving_label ?? '').startsWith(`${p.label} (`));
+    if (i >= 0) return openSheet({ kind: 'serving', food: full, meal: e.meal, servings: String(e.servings ?? 1), unit: `p${i}`, entry: e }, from);
+  }
   const per = perServing(e);
   const builtin = e.food_ref ? BUILTIN_BY_REF.get(e.food_ref) : undefined;
   const food: Loggable = { ref: e.food_ref ?? '', name: e.name, brand: e.brand, serving_label: e.serving_label || builtin?.serving || '1 serving', source: 'recent', favorite: false, ...per };
-  if (isByWeight(food)) openSheet({ kind: 'serving', food, meal: e.meal, servings: String(round((e.servings ?? 1) * 100)), unit: 'g', entry: e });
-  else openSheet({ kind: 'serving', food, meal: e.meal, servings: String(e.servings ?? 1), entry: e });
+  if (isByWeight(food)) openSheet({ kind: 'serving', food, meal: e.meal, servings: String(round((e.servings ?? 1) * 100)), unit: 'g', entry: e }, from);
+  else openSheet({ kind: 'serving', food, meal: e.meal, servings: String(e.servings ?? 1), entry: e }, from);
+}
+
+/** "2 eggs (100 g)", "1 sm piece (1 oz)", or for older by-weight rows "4 oz (113 g)" (EW-13). */
+function entryAmount(e: { servings?: number; serving_label?: string }): string {
+  return isByWeight(e) ? fmtAmount((e.servings ?? 1) * 100) : amountText(e.servings, e.serving_label);
 }
 
 // ------------------------------------------------------------------ Add food sheet
@@ -541,9 +597,9 @@ function foodRow(f: Loggable, onPick: () => void): HTMLElement {
       h('span', { class: 'entry-main' }, h('span', { class: 'entry-name' }, f.name), h('span', { class: 'muted small' }, [f.brand, isByWeight(f) ? 'per 100 g' : f.serving_label].filter(Boolean).join(' · '))),
       hits.length ? h('span', { class: 'chip warn', 'data-testid': 'avoid-chip' }, `Has ${hits.map((x) => x.label.toLowerCase()).join(', ')}`) : null,
       gentle && !hits.length ? h('span', { class: 'chip', title: 'Gentle choice' }, 'Gentle') : null,
-      h('span', { class: 'entry-kcal' }, fmtNum(f.kcal)),
+      h('span', { class: 'entry-kcal' }, f.source === 'list' ? '' : fmtNum(f.kcal)),
     ),
-    f.source !== 'recent' && f.source !== 'off'
+    f.source !== 'recent' && f.source !== 'off' && f.source !== 'list'
       ? btn(f.favorite ? '★' : '☆', () => run(toggleFavorite(f), f.favorite ? 'Removed from favorites' : 'Added to favorites'), 'icon star', { 'aria-label': `${f.favorite ? 'Remove' : 'Add'} ${f.name} ${f.favorite ? 'from' : 'to'} favorites`, 'aria-pressed': String(f.favorite) })
       : null,
   );
@@ -555,8 +611,9 @@ function addSheet(s: Extract<Sheet, { kind: 'add' }>): HTMLElement {
     let items: Loggable[];
     let empty: string;
     if (s.query.trim()) {
-      // Shopping-list-first tiers (EW-7): pantry / list, recent, Recipe Book, Starter DB. The online lookup is tier 5 and stays a button.
-      const groups = tieredResults({ query: s.query, meal: s.meal, raw, coreFoods, catalog: foodCatalog(), planItem: planLoggable, gentle: settings().gentle_mode, isGentle });
+      // Tiers (EW-7): pantry / list, recent, Recipe Book, Starter DB; the online lookup is tier 5 and stays a button.
+      // Logging what was eaten shows recent foods first, then the list (EW-12); planning keeps the list first.
+      const groups = tieredResults({ query: s.query, meal: s.meal, raw, coreFoods, catalog: foodCatalog(), planItem: planLoggable, gentle: settings().gentle_mode, isGentle, order: s.plan ? PLAN_ORDER : LOG_ORDER });
       empty = `Nothing matches "${s.query.trim()}". Try a simpler word (e.g. "yogurt"), create it as your own food, or quick add calories.`;
       results.replaceChildren(
         ...(groups.length
@@ -593,7 +650,7 @@ function addSheet(s: Extract<Sheet, { kind: 'add' }>): HTMLElement {
   const lists = h('div', { class: 'segs', role: 'group', 'aria-label': 'Lists' }, chip('recent', 'Recent'), chip('favorites', 'Favorites'), chip('mine', 'My foods'));
   lists.hidden = Boolean(s.query.trim());
   const online = h('div', { class: 'online', 'data-testid': 'online' });
-  const fillOnline = () => online.replaceChildren(...onlineSection(s));
+  const fillOnline = () => online.replaceChildren(...upcSection(s), ...onlineSection(s));
   const baseFill = fill;
   const fillAll = () => {
     baseFill();
@@ -605,6 +662,7 @@ function addSheet(s: Extract<Sheet, { kind: 'add' }>): HTMLElement {
     'div',
     { class: 'sheet', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'sheet-title' },
     sheetHeader(s.plan ? `Plan ${MEAL_LABEL[s.meal].toLowerCase()}, ${dayLabel(s.plan, localToday())}` : `Add to ${MEAL_LABEL[s.meal]}`),
+    s.note ? h('p', { class: 'muted small', 'data-testid': 'add-source' }, s.note) : null,
     h('div', { class: 'row' }, h('label', { for: 'add-meal' }, 'Meal'), mealSelect(s.meal, (m) => ((s.meal = m), render()), 'add-meal')),
     canLookup ? h('div', { class: 'row gap' }, btn('Scan barcode', () => run(scanBarcode(s.meal, s.plan)), 'ghost', { 'data-testid': 'scan-barcode' }), btn('Enter barcode', () => openSheet({ kind: 'barcode', meal: s.meal, plan: s.plan, code: '', note: '', busy: false }), 'ghost', { 'data-testid': 'enter-barcode' })) : null,
     input,
@@ -612,29 +670,39 @@ function addSheet(s: Extract<Sheet, { kind: 'add' }>): HTMLElement {
     results,
     online,
     s.plan
-      ? h('div', { class: 'row gap' }, btn('Create a recipe', () => openSheet({ kind: 'recipe', draft: blankRecipe(s.query), error: '' }), 'ghost'))
+      ? h('div', { class: 'row gap' }, recipeBookButton('New recipes: Recipe Book'))
       : h('div', { class: 'row gap' }, btn('Quick add calories', () => openSheet({ kind: 'quick', meal: s.meal }), 'ghost'), btn('Create a food', () => openSheet({ kind: 'food', draft: blankDraft(s.query), errors: {}, thenLog: s.meal }), 'ghost')),
   );
 }
 
 function openServing(food: Loggable, meal: Meal, plan?: string): void {
+  if (food.source === 'list') {
+    // A Shopping List item the catalog does not know (EW-12): its UPC through the lookup, else create it by name.
+    const g = raw.groceries.find((x) => `g:${x.id}` === food.ref);
+    const upc = g ? upcOf(g) : null;
+    if (upc && canLookup) return run(lookupAndOpen(upc, meal, plan));
+    return openSheet({ kind: 'food', draft: blankDraft(food.name), errors: {}, thenLog: plan ? undefined : meal });
+  }
   if (isByWeight(food)) {
-    // Household measure first ("1 cup, chopped"), else a typical weight.
-    if (food.portions?.length) return openSheet({ kind: 'serving', food, meal, servings: '1', unit: 'p0', plan });
+    // Household portion first ("1 sm piece", "1 cup, chopped", "1 serving (½ cup)"), else a typical weight (EW-13).
+    if (householdPortions(food).length) return openSheet({ kind: 'serving', food, meal, servings: '1', unit: 'p0', plan });
     const oz = units() === 'imperial';
     openSheet({ kind: 'serving', food, meal, servings: oz ? '4' : '100', unit: oz ? 'oz' : 'g', plan });
   } else openSheet({ kind: 'serving', food, meal, servings: '1', plan });
 }
 
-/** Grams in one of the sheet's units: g, oz, or a household portion p0..p2. */
-function gramsPerUnit(food: Loggable, unit: string | undefined): number {
-  if (unit === 'oz') return G_PER_OZ;
-  const m = /^p(\d)$/.exec(unit ?? '');
-  const portion = m ? food.portions?.[Number(m[1])] : undefined;
-  return portion ? portion[1] : 1;
+/** The household portion behind a sheet unit `p<i>`, or undefined for g / oz. */
+function portionOf(food: Loggable, unit: string | undefined): Portion | undefined {
+  const m = /^p(\d+)$/.exec(unit ?? '');
+  return m ? householdPortions(food)[Number(m[1])] : undefined;
 }
 
-const G_PER_OZ = 28.3495;
+/** Grams in one of the sheet's units: g, oz, or a household portion p0..pN. */
+function gramsPerUnit(food: Loggable, unit: string | undefined): number {
+  if (unit === 'oz') return G_PER_OZ;
+  return portionOf(food, unit)?.grams ?? 1;
+}
+
 const fmtAmount = (grams: number) => (units() === 'imperial' ? `${round(grams / G_PER_OZ, 1)} oz (${Math.round(grams)} g)` : `${Math.round(grams)} g`);
 
 /** Serving count to store: plain servings, or grams / 100 for by-weight foods. */
@@ -684,12 +752,18 @@ function servingSheet(s: Extract<Sheet, { kind: 'serving' }>): HTMLElement {
   const submit = () => {
     const n = servingsOf(s);
     if (n === null) return showTotals();
+    // By a household portion: stored as that many portions with the portion as the serving label (EW-13).
+    // By g / oz: stored by weight as before ('100 g', grams / 100), so older readers are unchanged.
+    const portion = byWeight ? portionOf(s.food, s.unit) : undefined;
+    const food = portion ? portionFood(s.food, portion, units()) : s.food;
+    const count = portion ? round(n / (portion.grams / 100), 3) : n;
     if (s.plan || s.planItem) {
-      run(savePlanItem(s.food, s.meal, n, s.planItem?.date ?? s.plan!, s.planItem).then(() => closeSheet(true)), s.planItem ? 'Plan updated' : 'Added to the plan');
+      run(savePlanItem(food, s.meal, count, s.planItem?.date ?? s.plan!, s.planItem).then(() => closeSheet(true)), s.planItem ? 'Plan updated' : 'Added to the plan');
       return;
     }
+    landIn(s.meal);
     run(
-      addEntry(s.food, s.meal, n, s.entry, undefined, s.intraRun ?? s.entry?.intra_run).then(() => closeSheet(true)),
+      addEntry(food, s.meal, count, s.entry, undefined, s.intraRun ?? s.entry?.intra_run).then(() => closeSheet(true)),
       s.entry ? 'Saved' : `Added to ${MEAL_LABEL[s.meal]}`,
     );
   };
@@ -707,7 +781,7 @@ function servingSheet(s: Extract<Sheet, { kind: 'serving' }>): HTMLElement {
             render();
           },
         },
-        ...(s.food.portions ?? []).map(([label, g], i) => h('option', { value: `p${i}`, selected: s.unit === `p${i}` }, `× ${label} (${Math.round(g)} g)`)),
+        ...householdPortions(s.food).map((p, i) => h('option', { value: `p${i}`, selected: s.unit === `p${i}` }, `× ${portionLabel(p, units())}`)),
         h('option', { value: 'g', selected: s.unit === 'g' || !s.unit }, 'g'),
         h('option', { value: 'oz', selected: s.unit === 'oz' }, 'oz'),
       )
@@ -1076,7 +1150,7 @@ function goalsView(): HTMLElement {
     'div',
     { class: 'view' },
     h('div', { class: 'daybar' }, h('h1', null, 'Goals')),
-    h('div', { class: 'row gap' }, btn('My foods & favorites', () => switchTab('foods'), 'ghost', { 'data-testid': 'open-foods' }), btn('Recipes', () => switchTab('recipes'), 'ghost', { 'data-testid': 'open-recipes' })),
+    h('div', { class: 'row gap' }, btn('My foods & favorites', () => switchTab('foods'), 'ghost', { 'data-testid': 'open-foods' }), recipeBookButton('Recipe Book')),
     h(
       'section',
       { class: 'card hero-sm', 'aria-labelledby': 'gb-h' },
@@ -1150,6 +1224,13 @@ function goalsView(): HTMLElement {
     ),
     h(
       'section',
+      { class: 'card', 'aria-labelledby': 'rbs-h' },
+      h('h2', { id: 'rbs-h' }, 'Recipes'),
+      h('p', { class: 'muted small' }, `Recipes live in Recipe Book. ${legacyRecipes(raw.recipes).length ? `EatWell still keeps your ${legacyRecipes(raw.recipes).length} older recipe${legacyRecipes(raw.recipes).length === 1 ? '' : 's'} for planning; sending them again is safe (no duplicates).` : 'EatWell has no older recipes to send.'}`),
+      btn('Send recipes to Recipe Book', () => run(sendLegacyRecipes(raw.recipes).then((n) => toast(n ? `Sent ${n} ${n === 1 ? 'recipe' : 'recipes'} to Recipe Book` : 'No recipes to send'))), 'ghost wide', { 'data-testid': 'recipes-send', disabled: !legacyRecipes(raw.recipes).length }),
+    ),
+    h(
+      'section',
       { class: 'card', 'aria-labelledby': 'imp-h' },
       h('h2', { id: 'imp-h' }, 'Bring over the old EatWell app'),
       h('p', { class: 'muted small' }, 'Pick a backup file (eatwell-backup-YYYY-MM-DD.json, saved daily in Documents/EatWell by the old app). Meals, weights, water, recipes, the meal plan and your profile are added; nothing here is overwritten, and importing the same file twice adds nothing new.'),
@@ -1177,6 +1258,13 @@ function offLoggable(p: FoodProduct): Loggable {
     ingredients: p.ingredients,
     ...p.per100,
   };
+}
+
+/** Typed digits are a UPC / barcode: one tap looks the product up through the server (the existing food.lookup, EW-12). */
+function upcSection(s: Extract<Sheet, { kind: 'add' }>): HTMLElement[] {
+  const code = normalizeUpc(s.query);
+  if (!canLookup || !code || !/^[\d\s-]+$/.test(s.query.trim())) return [];
+  return [btn(`Look up UPC ${code}`, () => run(lookupAndOpen(s.query.replace(/[\s-]/g, ''), s.meal, s.plan)), 'primary wide', { 'data-testid': 'upc-lookup' })];
 }
 
 function onlineSection(s: Extract<Sheet, { kind: 'add' }>): HTMLElement[] {
@@ -1552,7 +1640,7 @@ function planView(): HTMLElement {
                     'span',
                     { class: 'entry-main' },
                     h('span', { class: 'entry-name' }, p.name),
-                    h('span', { class: 'muted small' }, [MEAL_LABEL[p.meal], isByWeight(p) ? fmtAmount((p.servings ?? 1) * 100) : p.servings && p.servings !== 1 ? `${p.servings} servings` : '', p.logged_entry ? '✓ Logged' : ''].filter(Boolean).join(' · ')),
+                    h('span', { class: 'muted small' }, [MEAL_LABEL[p.meal], (p.servings ?? 1) === 1 && (!p.serving_label || p.serving_label === '1 serving') ? '' : entryAmount(p), p.logged_entry ? '✓ Logged' : ''].filter(Boolean).join(' · ')),
                   ),
                   h('span', { class: 'entry-kcal' }, fmtNum((p.kcal ?? 0) * (p.servings ?? 1))),
                 ),
@@ -1576,12 +1664,13 @@ function planView(): HTMLElement {
     h(
       'div',
       { class: 'row gap wrap' },
-      btn('Recipes', () => switchTab('recipes'), 'ghost'),
+      recipeBookButton('Recipe Book'),
       btn('Add week to groceries', () => run(addWeekToGroceries(planWeek)), 'ghost', { 'data-testid': 'plan-to-groceries' }),
       lastWeekCount
         ? btn('Copy last week', () => run(copyLastWeek(), `Copied ${lastWeekCount} planned item${lastWeekCount === 1 ? '' : 's'}`), 'ghost')
         : null,
     ),
+    recipesMovedCard(),
     ...days.map(dayCard),
   );
 }
@@ -1661,130 +1750,122 @@ async function startBridge(): Promise<void> {
   }
 }
 
-/** RB-9: one tap sends the legacy recipes to Recipe Book (idempotent there) and opens it. Nothing is deleted here. */
-async function moveLegacyRecipes(): Promise<void> {
-  const payloads = legacyExportPayloads(raw.recipes);
+const SENT_KEY = 'eatwell.recipes.sent';
+function sentRecipes(): string[] {
+  try {
+    const v: unknown = JSON.parse(localStorage.getItem(SENT_KEY) ?? '[]');
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string').slice(-2000) : [];
+  } catch {
+    return [];
+  }
+}
+function rememberSent(recipes: readonly Recipe[]): void {
+  try {
+    localStorage.setItem(SENT_KEY, JSON.stringify([...new Set([...sentRecipes(), ...recipes.map(sentKey)])].slice(-2000)));
+  } catch {
+    /* private mode: the next launch sends again, and Recipe Book dedupes by recipe id */
+  }
+}
+
+/** Sends recipes to Recipe Book over the durable bus (RB-9). Recipe Book dedupes by recipe id. Nothing is deleted here. */
+async function sendLegacyRecipes(recipes: readonly Recipe[]): Promise<number> {
+  const payloads = legacyExportPayloads(recipes);
   for (const p of payloads) await sa.bus.emit(TOPIC_EXPORT, p.payload, { transferId: p.transferId, targetApp: 'recipes' });
+  rememberSent(legacyRecipes(recipes));
+  return legacyRecipes(recipes).length;
+}
+
+/** One tap: send every EatWell recipe (again) and open Recipe Book on its main screen. */
+async function moveLegacyRecipes(): Promise<void> {
+  await sendLegacyRecipes(raw.recipes);
   await sa.nav.open('superapp://recipes/');
 }
 
-// ------------------------------------------------------------------ Recipes
-
-const blankRecipe = (name = ''): RecipeDraft => ({ name, yield_servings: '4', ingredients: '', kcal: '', protein_g: '', carbs_g: '', fat_g: '', notes: '' });
-const recipeDraftOf = (r: Recipe): RecipeDraft => {
-  const n = (v: number | undefined) => (typeof v === 'number' ? String(v) : '');
-  return {
-    name: r.name,
-    yield_servings: String(r.yield_servings ?? 1),
-    ingredients: (r.ingredients ?? []).map(formatIngredient).join('\n'),
-    kcal: n(r.kcal),
-    protein_g: n(r.protein_g),
-    carbs_g: n(r.carbs_g),
-    fat_g: n(r.fat_g),
-    notes: r.notes ?? '',
-  };
-};
-
-function recipesView(): HTMLElement {
-  const list = raw.recipes.filter((r) => !r.deleted).sort((a, b) => Number(Boolean(b.favorite)) - Number(Boolean(a.favorite)) || a.name.localeCompare(b.name));
-  return h(
-    'div',
-    { class: 'view' },
-    h('div', { class: 'daybar' }, btn('←', () => switchTab('plan'), 'icon', { 'aria-label': 'Back to Plan' }), h('h1', null, 'Recipes'), btn('New', () => openSheet({ kind: 'recipe', draft: blankRecipe(), error: '' }), 'add', { 'data-testid': 'recipe-new' })),
-    legacyRecipes(raw.recipes).length
-      ? h(
-          'section',
-          { class: 'card' },
-          h('p', { class: 'muted small' }, 'Your saved recipes can live in Recipe Book. They stay here too until you delete them.'),
-          btn('Move legacy recipes to Recipe Book', () => run(moveLegacyRecipes(), 'Sent to Recipe Book'), 'wide', { 'data-testid': 'recipes-move-legacy' }),
-        )
-      : null,
-    h(
-      'section',
-      { class: 'card' },
-      list.length
-        ? h(
-            'ul',
-            { class: 'foods' },
-            ...list.map((r) =>
-              h(
-                'li',
-                { class: 'food' },
-                h(
-                  'button',
-                  { type: 'button', class: 'food-pick', onclick: () => openSheet({ kind: 'recipe', recipe: r, draft: recipeDraftOf(r), error: '' }) },
-                  h('span', { class: 'entry-main' }, h('span', { class: 'entry-name' }, `${r.favorite ? '★ ' : ''}${r.name}`), h('span', { class: 'muted small' }, `Makes ${r.yield_servings ?? 1} · ${(r.ingredients ?? []).length} ingredients`)),
-                  h('span', { class: 'entry-kcal' }, r.kcal ? `${fmtNum(r.kcal)}` : '—'),
-                ),
-              ),
-            ),
-          )
-        : h('p', { class: 'muted' }, 'Save the meals you cook. Their ingredients go to the grocery list when you plan them.'),
-    ),
-  );
+/**
+ * EW-16: recipes not yet sent in their current version go to Recipe Book automatically, so the retired Recipes page
+ * leaves nothing behind. Checked when the background work starts (never under a link's sheet) and again when data
+ * arrives from sync; each recipe version is sent once (remembered on this device; Recipe Book also dedupes by id).
+ * Stays in EatWell (no navigation). After a failure (older shell, refused) it stops trying until the next launch.
+ */
+let autoSendBusy = false;
+let autoSendOff = false;
+async function autoSendRecipes(): Promise<void> {
+  if (autoSendBusy || autoSendOff || !backgroundStarted) return;
+  const todo = unsentRecipes(raw.recipes, sentRecipes());
+  if (!todo.length) return;
+  autoSendBusy = true;
+  try {
+    const n = await sendLegacyRecipes(todo);
+    toast(`Sent ${n} ${n === 1 ? 'recipe' : 'recipes'} to Recipe Book`);
+  } catch (err) {
+    autoSendOff = true;
+    void sa.sys.log('warn', 'eatwell.recipes_autosend_failed', { code: err instanceof BridgeError ? err.code : 'error' });
+  } finally {
+    autoSendBusy = false;
+  }
 }
 
-function recipeSheet(s: Extract<Sheet, { kind: 'recipe' }>): HTMLElement {
-  const d = s.draft;
-  const input = (k: keyof RecipeDraft, label: string, opts: Record<string, unknown> = {}) =>
-    h('div', { class: 'field' }, h('label', { for: `recipe-${k}` }, label), h('input', { id: `recipe-${k}`, value: d[k], oninput: (ev: Event) => (d[k] = (ev.currentTarget as HTMLInputElement).value), ...opts }));
-  const num = { type: 'number', inputMode: 'decimal', min: '0', step: 'any' };
-  const ingredients = h('textarea', { id: 'recipe-ingredients', rows: 8, placeholder: '2 cups brown rice\n1 lb chicken breast\n1 red bell pepper\nsoy sauce', oninput: (ev: Event) => (d.ingredients = (ev.currentTarget as HTMLTextAreaElement).value) });
-  ingredients.value = d.ingredients;
-  const notes = h('textarea', { id: 'recipe-notes', rows: 3, maxLength: 5000, oninput: (ev: Event) => (d.notes = (ev.currentTarget as HTMLTextAreaElement).value) });
-  notes.value = d.notes;
-  const submit = () => {
-    const name = d.name.trim();
-    const yieldN = Number(d.yield_servings);
-    const lines = d.ingredients.split('\n').map(parseIngredient).filter((x): x is NonNullable<typeof x> => x !== null);
-    const nums: Record<string, number> = {};
-    const problems: string[] = [];
-    if (!name) problems.push('Give the recipe a name.');
-    if (!Number.isFinite(yieldN) || yieldN < 1 || yieldN > 100) problems.push('Servings must be 1 to 100.');
-    if (lines.length > 100) problems.push('Keep it to 100 ingredient lines.');
-    for (const [k, max] of [['kcal', 20000], ['protein_g', 2000], ['carbs_g', 2000], ['fat_g', 2000]] as const) {
-      if (!d[k].trim()) continue;
-      const v = Number(d[k]);
-      if (!Number.isFinite(v) || v < 0 || v > max) problems.push(`Check ${k === 'kcal' ? 'calories' : k.replace('_g', '')}.`);
-      else nums[k] = k === 'kcal' ? Math.round(v) : round(v, 1);
-    }
-    if (problems.length) {
-      s.error = problems.join(' ');
-      render();
-      return;
-    }
-    run(
-      save(COLLECTIONS.recipes, { name: name.slice(0, 120), yield_servings: Math.round(yieldN), ingredients: lines, notes: d.notes.trim().slice(0, 5000), ...nums }, s.recipe).then(() => closeSheet()),
-      s.recipe ? 'Recipe saved' : 'Recipe created',
-    );
-  };
+// ------------------------------------------------------------------ Recipes → Recipe Book (EW-16)
+
+/** Opens Recipe Book (nav.open, Bridge API 1.6). Recipes are made and kept there now. */
+async function openRecipeBook(): Promise<void> {
+  try {
+    await sa.nav.open('superapp://recipes/');
+  } catch (err) {
+    const code = err instanceof BridgeError ? err.code : '';
+    toast(code === 'SCOPE_DENIED' ? 'Opening other apps is off for EatWell. Turn it on in Supra → Settings → Permissions.' : 'Recipe Book is not available. Open it from the Supra home screen.', 'error');
+  }
+}
+
+function recipeBookButton(label: string): HTMLElement {
+  return btn(label, () => void openRecipeBook(), 'ghost', { 'data-testid': 'open-recipe-book', 'aria-label': `${label} (opens Recipe Book)` });
+}
+
+/**
+ * The pointer that replaced the Recipes page: recipes live in Recipe Book. EatWell's own eatwell_recipes rows are
+ * never deleted here; they can still be planned and searched, and one tap sends them to Recipe Book (RB-9).
+ */
+function recipesMovedCard(): HTMLElement {
+  const legacy = legacyRecipes(raw.recipes).length;
   return h(
-    'div',
-    { class: 'sheet', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'sheet-title' },
-    sheetHeader(s.recipe ? 'Edit recipe' : 'New recipe'),
+    'section',
+    { class: 'card', 'aria-labelledby': 'rb-h', 'data-testid': 'recipes-moved' },
+    h('h2', { id: 'rb-h' }, 'Recipes are in Recipe Book'),
+    h('p', { class: 'muted small' }, legacy ? `Make and keep recipes in Recipe Book. Your ${legacy} EatWell recipe${legacy === 1 ? '' : 's'} stay${legacy === 1 ? 's' : ''} here for planning until you send them over.` : 'Make and keep recipes in Recipe Book; saved ones show up here when you plan a meal.'),
     h(
-      'form',
-      { class: 'form', novalidate: true, onsubmit: (ev: Event) => (ev.preventDefault(), submit()) },
-      input('name', 'Name', { maxLength: 120, autocomplete: 'off' }),
-      input('yield_servings', 'Makes (servings)', { ...num, min: '1', step: '1' }),
-      h('div', { class: 'field' }, h('label', { for: 'recipe-ingredients' }, 'Ingredients, one per line'), ingredients, h('span', { class: 'muted small' }, 'Amounts like "1 1/2 cups" or "400 g" are read for the grocery list.')),
-      h('h2', null, 'Per serving (optional)'),
-      h('div', { class: 'grid2' }, input('kcal', 'Calories', { ...num, step: '1' }), input('protein_g', 'Protein (g)', num), input('carbs_g', 'Carbs (g)', num), input('fat_g', 'Fat (g)', num)),
-      h('div', { class: 'field' }, h('label', { for: 'recipe-notes' }, 'Notes'), notes),
-      h('p', { class: 'error', role: 'alert' }, s.error),
-      h('button', { type: 'submit', class: 'primary wide', 'data-testid': 'recipe-save' }, 'Save recipe'),
+      'div',
+      { class: 'row gap wrap' },
+      btn('Open Recipe Book', () => void openRecipeBook(), 'ghost', { 'data-testid': 'recipes-open-book' }),
+      legacy ? btn(`Send ${legacy} to Recipe Book`, () => run(moveLegacyRecipes(), 'Sent to Recipe Book'), 'ghost', { 'data-testid': 'recipes-move-legacy' }) : null,
     ),
-    s.recipe ? btn(s.recipe.favorite ? 'Remove from favorites' : 'Add to favorites', () => run(save(COLLECTIONS.recipes, { favorite: !s.recipe!.favorite }, s.recipe).then(() => closeSheet())), 'ghost wide') : null,
-    s.recipe ? btn('Delete recipe', () => run(sa.data.delete(COLLECTIONS.recipes, s.recipe!.id).then(() => closeSheet()), 'Recipe deleted'), 'danger wide') : null,
   );
 }
 
 // ------------------------------------------------------------------ Groceries
 
 async function addGrocery(text: string): Promise<void> {
+  // A typed barcode is a product number: look it up (food.lookup) and keep its UPC for the store links (EW-14).
+  if (/^[\d\s-]+$/.test(text) && normalizeUpc(text)) {
+    if (!canLookup) throw new Error('Looking up a barcode needs a newer Supra. Type the item name instead.');
+    const { product } = await sa.food.lookup(text.replace(/[\s-]/g, ''));
+    await addGroceryProduct({ name: product.name, brand: product.brand || undefined, upc: product.barcode ?? text });
+    return;
+  }
   const parsed = parseIngredient(text);
   if (!parsed) return;
   await save(COLLECTIONS.groceries, { name: parsed.name, ...(parsed.qty !== undefined ? { qty: parsed.qty } : {}), unit: parsed.unit ?? '', aisle: aisleFor(parsed.name), checked: false, source: 'manual' });
+}
+
+/** One product on the list, with its UPC; an open row with the same name gets the UPC instead of a duplicate. */
+async function addGroceryProduct(p: ProductPick, source = 'manual', qty?: number): Promise<void> {
+  const name = p.name.replace(/\s+/g, ' ').trim().slice(0, 80);
+  if (!name) return;
+  const open = raw.groceries.find((g) => !g.deleted && !g.checked && itemKey(g.name, g.unit) === itemKey(name));
+  if (open) {
+    await save(COLLECTIONS.groceries, { source: withUpc(open.source, p.upc), ...(qty ? { qty: (open.qty ?? 0) + qty } : {}) }, open);
+    return;
+  }
+  await save(COLLECTIONS.groceries, { name, ...(qty ? { qty } : {}), unit: '', aisle: aisleFor(name), checked: false, source: withUpc(source, p.upc) });
 }
 
 /** Small decorative "opens elsewhere" icon (T-91: the label carries the meaning). */
@@ -1798,10 +1879,14 @@ function externalIcon(): SVGElement {
   return svg;
 }
 
-/** Hand the store search to the shell's launcher (apps.launch, asked on first use). Only the item name is sent (T-91). */
-async function openStore(store: GroceryStoreId, label: string, name: string, pill: HTMLElement): Promise<void> {
+/**
+ * Hand the store search to the shell's launcher (apps.launch, asked on first use). With a known UPC only that number
+ * is sent, else only the item name (T-91, EW-14). Shaw's opens on its website: launcher.open accepts https links and
+ * allowlisted packages only, so the subapp cannot target the Shaw's app itself (EW-17, blocker in SA-2026-019 §4).
+ */
+async function openStore(store: GroceryStoreId, label: string, g: Grocery, pill: HTMLElement): Promise<void> {
   if (pill.getAttribute('aria-disabled') === 'true') return;
-  const url = storeSearchUrl(store, name);
+  const url = storeSearchUrl(store, g.name, upcOf(g));
   if (!url) return;
   try {
     await sa.call('launcher.open', { target: url }, { timeoutMs: 60_000 });
@@ -1835,6 +1920,8 @@ function groceriesView(): HTMLElement {
   };
   const row = (g: Grocery) => {
     const cleaned = cleanSearchName(g.name);
+    const upc = upcOf(g);
+    const ev = eventOf(g);
     const helperId = `grocery-help-${g.id}`;
     const pills = GROCERY_STORES.map((s) =>
       h(
@@ -1843,10 +1930,11 @@ function groceriesView(): HTMLElement {
           type: 'button',
           class: 'store-pill',
           'data-testid': `grocery-store-${s.id}`,
-          'aria-label': cleaned ? `Search ${cleaned} at ${s.label}` : `Search at ${s.label}`,
-          'aria-disabled': cleaned ? null : 'true',
-          'aria-describedby': cleaned ? null : helperId,
-          onclick: (ev: Event) => openStore(s.id, s.label, g.name, ev.currentTarget as HTMLElement),
+          'aria-label': upc ? `Find ${cleaned || 'item'} (UPC ${upc}) at ${s.label}` : cleaned ? `Search ${cleaned} at ${s.label}` : `Search at ${s.label}`,
+          'aria-disabled': cleaned || upc ? null : 'true',
+          'aria-describedby': cleaned || upc ? null : helperId,
+          'data-upc': upc ?? undefined,
+          onclick: (e: Event) => openStore(s.id, s.label, g, e.currentTarget as HTMLElement),
         },
         s.label,
         externalIcon(),
@@ -1861,7 +1949,8 @@ function groceriesView(): HTMLElement {
         h('span', { class: 'box', 'aria-hidden': 'true' }, g.checked ? '✓' : ''),
         h('span', { class: 'grocery-name' }, formatIngredient(g)),
       ),
-      h('div', { class: 'grocery-stores' }, ...pills, cleaned ? null : h('span', { id: helperId, class: 'muted small' }, 'Add a name to search.')),
+      upc || ev ? h('p', { class: 'muted small grocery-meta', 'data-testid': 'grocery-meta' }, [ev ? `For ${ev}` : '', upc ? `UPC ${upc}` : ''].filter(Boolean).join(' · ')) : null,
+      h('div', { class: 'grocery-stores' }, ...pills, cleaned || upc ? null : h('span', { id: helperId, class: 'muted small' }, 'Add a name to search.')),
       btn('×', () => run(sa.data.delete(COLLECTIONS.groceries, g.id)), 'icon', { 'aria-label': `Remove ${g.name}` }),
     );
   };
@@ -1870,6 +1959,12 @@ function groceriesView(): HTMLElement {
     { class: 'view' },
     h('div', { class: 'daybar' }, h('h1', null, 'Groceries'), h('span', { class: 'muted', 'data-testid': 'grocery-count' }, open ? `${open} to get` : '')),
     h('form', { class: 'row add-row', onsubmit: (ev: Event) => (ev.preventDefault(), add()) }, field, h('button', { type: 'submit', class: 'primary' }, 'Add')),
+    h(
+      'div',
+      { class: 'row gap wrap' },
+      canLookup ? btn('Find a product', () => openSheet({ kind: 'products', mode: 'grocery', event: emptyEvent(), query: '', error: '', busy: false }), 'ghost', { 'data-testid': 'grocery-find' }) : null,
+      btn('Plan an event', () => openEventSheet(), 'ghost', { 'data-testid': 'event-open' }),
+    ),
     h('div', { class: 'row gap wrap' }, btn("Add this week's plan", () => run(addWeekToGroceries(weekStart(localToday()))), 'ghost'), checked.length ? btn(`Clear ${checked.length} checked`, () => run(clearChecked(checked), 'Cleared'), 'ghost', { 'data-testid': 'grocery-clear' }) : null),
     groups.length
       ? h('div', { class: 'aisles' }, ...groups.map((g) => h('section', { class: 'card', 'aria-label': g.aisle }, h('h2', null, g.aisle), h('ul', { class: 'groceries' }, ...g.items.map(row)))))
@@ -1879,6 +1974,216 @@ function groceriesView(): HTMLElement {
 
 async function clearChecked(items: Grocery[]): Promise<void> {
   for (const g of items) await sa.data.delete(COLLECTIONS.groceries, g.id);
+}
+
+// ------------------------------------------------------------------ Product search and event shopping (EW-15)
+
+const EVENT_KEY = 'eatwell.event.draft';
+/** The event being planned on this device (a convenience only; the Shopping List rows are what syncs). */
+function loadEventDraft(): EventDraft {
+  try {
+    const v: unknown = JSON.parse(localStorage.getItem(EVENT_KEY) ?? 'null');
+    if (v && typeof v === 'object') {
+      const o = v as Record<string, unknown>;
+      const items = (Array.isArray(o.items) ? o.items : []).reduce<EventItem[]>((acc, it) => {
+        const x = it as Record<string, unknown> | null;
+        return x && typeof x.name === 'string' ? addEventItem(acc, { name: x.name, qty: Number(x.qty) || 1, upc: typeof x.upc === 'string' ? x.upc : undefined, brand: typeof x.brand === 'string' ? x.brand : undefined }) : acc;
+      }, []);
+      return { name: String(o.name ?? '').slice(0, EVENT_LIMITS.name), date: String(o.date ?? '').slice(0, 10), headcount: String(o.headcount ?? '').slice(0, 3), items };
+    }
+  } catch {
+    /* private mode or a damaged draft: start fresh */
+  }
+  return emptyEvent();
+}
+function saveEventDraft(d: EventDraft | null): void {
+  try {
+    if (d) localStorage.setItem(EVENT_KEY, JSON.stringify(d));
+    else localStorage.removeItem(EVENT_KEY);
+  } catch {
+    /* the draft just won't survive a restart */
+  }
+}
+function openEventSheet(): void {
+  openSheet({ kind: 'products', mode: 'event', event: loadEventDraft(), query: '', error: '', busy: false });
+}
+
+async function addEventToList(d: EventDraft): Promise<number> {
+  const { add, bump } = eventGroceries(d, raw.groceries);
+  for (const g of add) await save(COLLECTIONS.groceries, g as unknown as Record<string, unknown>);
+  for (const b of bump) await save(COLLECTIONS.groceries, { qty: b.qty }, b.item);
+  saveEventDraft(null);
+  return add.length + bump.length;
+}
+
+function productsSheet(s: Extract<Sheet, { kind: 'products' }>): HTMLElement {
+  const isEvent = s.mode === 'event';
+  const d = s.event;
+  const keep = () => isEvent && saveEventDraft(d);
+  const pick = (p: ProductPick) => {
+    if (isEvent) {
+      d.items = addEventItem(d.items, { name: p.name, qty: 1, upc: p.upc, brand: p.brand });
+      s.query = '';
+      s.online = undefined;
+      s.error = '';
+      keep();
+      render();
+      ($('main').querySelector('#product-search') as HTMLElement | null)?.focus();
+      return;
+    }
+    run(addGroceryProduct(p).then(() => closeSheet()), `Added ${p.name.slice(0, 60)} to the list`);
+  };
+  const results = h('div', { class: 'product-results', 'aria-live': 'polite', 'data-testid': 'product-results' });
+  const fill = () => {
+    const q = s.query.trim();
+    const parts: HTMLElement[] = [];
+    if (q) {
+      const code = /^[\d\s-]+$/.test(q) ? normalizeUpc(q) : null;
+      if (code && canLookup) {
+        parts.push(
+          btn(`Look up UPC ${code}`, () => {
+            s.busy = true;
+            render();
+            sa.food
+              .lookup(q.replace(/[\s-]/g, ''))
+              .then(({ product }) => pick({ name: product.name, brand: product.brand || undefined, upc: product.barcode ?? code }))
+              .catch((err) => {
+                s.error = err instanceof BridgeError && err.code === 'NOT_FOUND' ? `No product found for UPC ${code}. Add it by name instead.` : errorText(err);
+                if (sheet() === s) render();
+              })
+              .finally(() => {
+                s.busy = false;
+                if (sheet() === s) render();
+              });
+          }, 'primary wide', { 'data-testid': 'product-upc', disabled: s.busy }),
+        );
+      }
+      if (!code) {
+        const local = searchFoods(foodCatalog(), q, 6);
+        if (local.length)
+          parts.push(
+            h('ul', { class: 'foods', 'data-testid': 'product-local' }, ...local.map((f) => h('li', { class: 'food' }, btn(f.name, () => pick({ name: f.name, brand: f.brand }), 'food-pick', { 'data-testid': 'product-result' })))),
+          );
+        parts.push(btn(`Add “${q.slice(0, 40)}” as typed`, () => pick({ name: q }), 'ghost wide', { 'data-testid': 'product-typed' }));
+      }
+      const o = s.online?.query === q ? s.online : undefined;
+      if (canLookup && !code && q.length >= 2) {
+        const search = () => {
+          s.online = { query: q };
+          render();
+          sa.food
+            .search(q)
+            .then((r) => (s.online = { query: q, items: r.products.map((p) => ({ name: p.name, brand: p.brand || undefined, upc: p.barcode ?? undefined })) }))
+            .catch((err) => (s.online = { query: q, error: errorText(err) }))
+            .finally(() => sheet() === s && render());
+        };
+        if (!o) parts.push(btn(`Search products for “${q.slice(0, 40)}”`, search, 'ghost wide', { 'data-testid': 'product-online' }));
+        else if (o.error) parts.push(h('p', { class: 'error', role: 'alert' }, o.error), btn('Try again', search, 'ghost wide'));
+        else if (!o.items) parts.push(h('p', { class: 'muted', role: 'status' }, 'Searching products…'));
+        else
+          parts.push(
+            h('h2', { class: 'sub' }, 'Products'),
+            o.items.length
+              ? h(
+                  'ul',
+                  { class: 'foods', 'data-testid': 'product-online-results' },
+                  ...o.items.map((p) =>
+                    h('li', { class: 'food' }, h('button', { type: 'button', class: 'food-pick', 'data-testid': 'product-result', onclick: () => pick(p) }, h('span', { class: 'entry-main' }, h('span', { class: 'entry-name' }, p.name), h('span', { class: 'muted small' }, [p.brand, p.upc ? `UPC ${normalizeUpc(p.upc) ?? p.upc}` : ''].filter(Boolean).join(' · '))))),
+                  ),
+                )
+              : h('p', { class: 'muted' }, `No products for “${q.slice(0, 40)}”. Add it as typed.`),
+          );
+      }
+    }
+    results.replaceChildren(...parts);
+  };
+  const search = h('input', {
+    id: 'product-search',
+    type: 'search',
+    autocomplete: 'off',
+    maxLength: 80,
+    placeholder: 'Name or UPC',
+    value: s.query,
+    'aria-label': 'Search products by name or UPC',
+    oninput: (ev: Event) => {
+      s.query = (ev.currentTarget as HTMLInputElement).value;
+      fill();
+    },
+  });
+  fill();
+  const field = (id: string, label: string, el: HTMLElement) => h('div', { class: 'field' }, h('label', { for: id }, label), el);
+  const headcount = parseHeadcount(d.headcount);
+  const items = isEvent
+    ? h(
+        'ul',
+        { class: 'event-items', 'data-testid': 'event-items' },
+        ...d.items.map((it, i) =>
+          h(
+            'li',
+            { class: 'event-item', 'data-testid': 'event-item' },
+            h('span', { class: 'entry-main' }, h('span', { class: 'entry-name' }, it.name), h('span', { class: 'muted small' }, [it.brand, it.upc ? `UPC ${it.upc}` : ''].filter(Boolean).join(' · '))),
+            h('input', {
+              id: `event-qty-${i}`,
+              type: 'number',
+              inputMode: 'numeric',
+              min: '1',
+              max: String(EVENT_LIMITS.qtyMax),
+              value: String(it.qty),
+              'aria-label': `How many ${it.name}`,
+              oninput: (ev: Event) => {
+                const v = Math.round(Number((ev.currentTarget as HTMLInputElement).value));
+                if (Number.isFinite(v) && v >= 1 && v <= EVENT_LIMITS.qtyMax) {
+                  it.qty = v;
+                  keep();
+                }
+              },
+            }),
+            btn('×', () => ((d.items = d.items.filter((_, j) => j !== i)), keep(), render()), 'icon', { 'aria-label': `Remove ${it.name}` }),
+          ),
+        ),
+      )
+    : null;
+  const submit = () => {
+    const problem = eventProblem(d);
+    if (problem) {
+      s.error = problem;
+      render();
+      return;
+    }
+    const name = d.name.trim();
+    run(
+      addEventToList(d).then((n) => {
+        closeSheet();
+        toast(`Added ${n} ${n === 1 ? 'item' : 'items'} for ${name.slice(0, 40)} to the Shopping List`);
+      }),
+    );
+  };
+  return h(
+    'div',
+    { class: 'sheet', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'sheet-title', 'data-testid': isEvent ? 'event-sheet' : 'product-sheet' },
+    sheetHeader(isEvent ? 'Plan an event' : 'Find a product'),
+    isEvent
+      ? h(
+          'div',
+          { class: 'form' },
+          field('event-name', 'Event name', h('input', { id: 'event-name', maxLength: EVENT_LIMITS.name, autocomplete: 'off', value: d.name, oninput: (ev: Event) => ((d.name = (ev.currentTarget as HTMLInputElement).value), keep()) })),
+          h(
+            'div',
+            { class: 'grid2' },
+            field('event-date', 'Date', h('input', { id: 'event-date', type: 'date', value: d.date, oninput: (ev: Event) => ((d.date = (ev.currentTarget as HTMLInputElement).value), keep()) })),
+            field('event-headcount', 'Headcount', h('input', { id: 'event-headcount', type: 'number', inputMode: 'numeric', min: '1', max: String(EVENT_LIMITS.headcountMax), value: d.headcount, oninput: (ev: Event) => ((d.headcount = (ev.currentTarget as HTMLInputElement).value), keep()) })),
+          ),
+          h('h2', { class: 'sub' }, 'Items'),
+          h('p', { class: 'muted small' }, headcount ? `Quantities are for all ${headcount} people.` : 'Search by name or type the UPC under the barcode.'),
+        )
+      : h('p', { class: 'muted small' }, 'Search by name or type the UPC under the barcode. Store links then search that exact product.'),
+    search,
+    results,
+    items,
+    h('p', { class: 'error', role: 'alert', 'data-testid': 'product-error' }, s.error),
+    isEvent ? btn(d.items.length ? `Add ${d.items.length} ${d.items.length === 1 ? 'item' : 'items'} to shopping list` : 'Add to shopping list', submit, 'primary wide', { 'data-testid': 'event-submit' }) : null,
+    isEvent && (d.items.length || d.name) ? btn('Start over', () => ((s.event = emptyEvent()), saveEventDraft(null), (s.error = ''), render()), 'ghost wide') : null,
+  );
 }
 
 // ------------------------------------------------------------------ shell
@@ -1893,7 +2198,7 @@ function switchTab(t: Tab): void {
 }
 
 function tabBar(): HTMLElement {
-  const current = tab === 'foods' ? 'goals' : tab === 'recipes' ? 'plan' : tab;
+  const current = tab === 'foods' ? 'goals' : tab;
   const item = (t: Tab, label: string) =>
     h('button', { type: 'button', class: `tab${current === t ? ' on' : ''}`, 'aria-current': current === t ? 'page' : undefined, onclick: () => switchTab(t), 'data-testid': `tab-${t}` }, tabIcon(t), h('span', null, label));
   return h('nav', { class: 'tabs', 'aria-label': 'EatWell' }, item('today', 'Today'), item('plan', 'Plan'), item('list', 'Groceries'), item('trends', 'Trends'), item('goals', 'Goals'));
@@ -1906,7 +2211,6 @@ const TAB_ICON: Record<Tab, string> = {
   foods: 'M7 3v8a2 2 0 0 0 4 0V3 M9 11v10 M17 3c-2 2-2 6 0 8v10',
   plan: 'M4 6h16v14H4z M4 10h16 M8 3v4 M16 3v4',
   list: 'M9 6h11 M9 12h11 M9 18h11 M4 6l1 1 2-2 M4 12l1 1 2-2 M4 18l1 1 2-2',
-  recipes: 'M4 19V5a2 2 0 0 1 2-2h12v18H6a2 2 0 0 1-2-2z M8 7h6',
   goals: 'M12 21a9 9 0 1 0 0-18a9 9 0 0 0 0 18z M12 16a4 4 0 1 0 0-8a4 4 0 0 0 0 8z',
 };
 function tabIcon(t: Tab): SVGElement {
@@ -1927,18 +2231,18 @@ function render(): void {
   const focusId = active?.id;
   if (top) {
     const body =
-      top.kind === 'add' ? addSheet(top) : top.kind === 'serving' ? servingSheet(top) : top.kind === 'quick' ? quickSheet(top) : top.kind === 'food' ? foodSheet(top) : top.kind === 'recipe' ? recipeSheet(top) : top.kind === 'import' ? importSheet(top) : top.kind === 'symptom' ? symptomSheet(top) : top.kind === 'export' ? exportSheet(top, { header: sheetHeader('Export for clinician'), raw, eco, today: localToday(), rerender: render, toast: (text, kind) => toast(text, kind) }) : top.kind === 'electrolyte' ? electrolyteSheet(top, { header: sheetHeader('Electrolyte drink'), onPick: (d) => run(logElectrolyte(d).then(() => closeSheet(true))), rerender: render }) : top.kind === 'barcode' ? barcodeSheet(top) : weightSheet();
+      top.kind === 'add' ? addSheet(top) : top.kind === 'serving' ? servingSheet(top) : top.kind === 'quick' ? quickSheet(top) : top.kind === 'food' ? foodSheet(top) : top.kind === 'products' ? productsSheet(top) : top.kind === 'import' ? importSheet(top) : top.kind === 'symptom' ? symptomSheet(top) : top.kind === 'export' ? exportSheet(top, { header: sheetHeader('Export for clinician'), raw, eco, today: localToday(), rerender: render, toast: (text, kind) => toast(text, kind) }) : top.kind === 'electrolyte' ? electrolyteSheet(top, { header: sheetHeader('Electrolyte drink'), onPick: (d) => run(logElectrolyte(d).then(() => closeSheet(true))), rerender: render }) : top.kind === 'barcode' ? barcodeSheet(top) : weightSheet();
     main.replaceChildren(body);
     $('nav').replaceChildren();
   } else {
-    const views: Record<Tab, () => HTMLElement> = { today: todayView, plan: planView, list: groceriesView, trends: trendsView, goals: goalsView, foods: foodsView, recipes: recipesView };
+    const views: Record<Tab, () => HTMLElement> = { today: todayView, plan: planView, list: groceriesView, trends: trendsView, goals: goalsView, foods: foodsView };
     main.replaceChildren(views[tab]());
     $('nav').replaceChildren(tabBar());
   }
   // Keep the caret where the owner was typing; otherwise land on the sheet's first control.
   const again = focusId ? document.getElementById(focusId) : null;
   if (again) again.focus();
-  else if (top) (main.querySelector('#food-search, #servings, #quick-kcal, #food-name, #weight-value, #recipe-name') as HTMLElement | null)?.focus();
+  else if (top) (main.querySelector('#food-search, #servings, #quick-kcal, #food-name, #weight-value, #event-name, #product-search') as HTMLElement | null)?.focus();
 }
 
 /*
@@ -1955,8 +2259,16 @@ function openRoute(route: string, openedBy: string | undefined): void {
   }
   tab = 'today';
   date = localToday();
-  sheets = [{ kind: 'quick', meal: prefill.meal, prefill: { kcal: prefill.kcal, name: prefill.name, source: prefillSource(openedBy) } }];
-  render();
+  returnTo = null;
+  // A meal slot on Supra's Today sends only the meal: open the searchable Add food sheet (EW-12). Quick add keeps its prefill.
+  if (addRouteMode(route) === 'search') {
+    sheets = [{ kind: 'add', meal: prefill.meal, list: 'recent', query: '', note: openedBy === 'shell' ? 'From Supra Today. Search or pick a recent food; nothing is logged until you add it.' : 'Opened from a link. Nothing is logged until you add it.' }];
+    render();
+    returnTo = { tab: 'today', scrollTop: 0, meal: prefill.meal };
+  } else {
+    sheets = [{ kind: 'quick', meal: prefill.meal, prefill: { kcal: prefill.kcal, name: prefill.name, source: prefillSource(openedBy) } }];
+    render();
+  }
   focusTitle(20);
 }
 
@@ -1975,6 +2287,7 @@ function ensureBackground(): void {
   if (backgroundStarted) return;
   backgroundStarted = true;
   void startBridge();
+  void autoSendRecipes();
   // Stride / Open-Meteo / forecast / agenda: read-only, best effort. Never re-render under an open form or unsaved Goals edits.
   void watchEcosystem(sa, (next) => {
     eco = next;
@@ -2007,6 +2320,7 @@ async function main(): Promise<void> {
     if (first && pendingRoute) openRoute(pendingRoute.route, pendingRoute.openedBy);
     aimReminder();
     if (first) flushReminderActions();
+    void autoSendRecipes();
   });
   sa.notify.onAction((e) => {
     if (e.id === REMINDER_ID) onReminderAction(e.action);
