@@ -48,7 +48,7 @@ export function whoPicker(t: HomeTask, ui: WhoUi, onChange: (who: Who) => void, 
         'div',
         { class: 'chips' },
         ...FAMILY.map((c: FamilyCat) =>
-          h('button', { type: 'button', class: `chip-btn cat-${c}`, 'aria-pressed': who.cats.includes(c) ? 'true' : 'false', 'data-k': `who:${c}`, onclick: () => onChange(toggleCat(who, c)) }, familyLabel(c)),
+          h('button', { type: 'button', class: `chip-btn cat cat-${c}`, 'aria-pressed': who.cats.includes(c) ? 'true' : 'false', 'data-k': `who:${c}`, onclick: () => onChange(toggleCat(who, c)) }, familyLabel(c)),
         ),
       ),
     ),
