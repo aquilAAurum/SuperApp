@@ -3,8 +3,24 @@ import {
   activeAlert,
   alsoIn,
   apiAtLeast,
+  DEFAULT_FILTER,
   DEFAULT_SETTINGS,
+  emptyState,
   emptyText,
+  encodeItemState,
+  filterCount,
+  filterItems,
+  hasDetail,
+  HIDDEN_MAX,
+  isHiddenItem,
+  isRead,
+  parseItemState,
+  sourceOptions,
+  startsAt,
+  stateKey,
+  STATE_MAX_BYTES,
+  withHidden,
+  withRead,
   feedSourceId,
   groupByDay,
   headerStatus,
@@ -141,5 +157,127 @@ describe('status and routes', () => {
     expect(parseRoute('/section/news?x=1')).toEqual({ kind: 'section', section: 'news' });
     expect(parseRoute('/section/nope')).toBeNull();
     expect(parseRoute('/')).toBeNull();
+  });
+});
+
+describe('0.2.0 item page or straight to the article (§18.1)', () => {
+  it('has a page only with a summary, a meeting time or a place', () => {
+    expect(hasDetail({ title: 'A', excerpt: 'Avoid the area.' })).toBe(true);
+    expect(hasDetail({ title: 'A', excerpt: '' })).toBe(false); // Google News and YouTube items today
+    expect(hasDetail({ title: 'A', excerpt: '   ' })).toBe(false);
+    expect(hasDetail({ title: 'Same', excerpt: 'Same' })).toBe(false);
+    expect(hasDetail({ title: 'A', starts_at: '2026-12-09T19:00' })).toBe(true);
+    expect(hasDetail({ title: 'A', starts_at: 'soon' })).toBe(false);
+    expect(hasDetail({ title: 'A', location: 'Town Hall' })).toBe(true);
+  });
+
+  it('reads a meeting start as local time', () => {
+    expect(startsAt({ starts_at: '2026-12-09T19:00' })).toBe(new Date(2026, 11, 9, 19, 0).getTime());
+    expect(startsAt({ starts_at: '' })).toBe(0);
+  });
+
+  it('says where Open article goes', () => {
+    expect(linkAction({ link: 'https://www.milfordma.gov/a' }, '1.7')).toMatchObject({ kind: 'open', where: 'at milfordma.gov' });
+    expect(linkAction({ link: 'https://news.google.com/rss/articles/x' }, '1.7')).toMatchObject({ kind: 'open', where: 'via Google News' });
+  });
+});
+
+describe('0.2.0 read and hidden state (§18.2)', () => {
+  it('keys are 8 base-36 characters, stable and distinct', () => {
+    const keys = new Set<string>();
+    for (let i = 0; i < 2000; i++) {
+      const k = stateKey(`item${String(i).padStart(11, '0')}`);
+      expect(k).toMatch(/^[0-9a-z]{8}$/);
+      keys.add(k);
+    }
+    expect(keys.size).toBe(2000);
+    expect(stateKey('abc')).toBe(stateKey('abc'));
+  });
+
+  it('marks and unmarks without touching the original', () => {
+    const a = emptyState();
+    const b = withRead(a, 'x', true);
+    expect(isRead(a, 'x')).toBe(false);
+    expect(isRead(b, 'x')).toBe(true);
+    expect(isRead(withRead(b, 'x', false), 'x')).toBe(false);
+    const c = withHidden(b, 'y', true);
+    expect(isHiddenItem(c, 'y')).toBe(true);
+    expect(isRead(c, 'x')).toBe(true);
+    expect(isHiddenItem(withHidden(c, 'y', false), 'y')).toBe(false);
+  });
+
+  it('round-trips through the stored value, also as JSON text', () => {
+    const items = [item('a'), item('b'), item('c')];
+    const st = withHidden(withRead(withRead(emptyState(), 'a', true), 'b', true), 'c', true);
+    const stored = encodeItemState(st, items);
+    expect(stored.aerie_state).toBe(1);
+    for (const back of [parseItemState(stored), parseItemState(JSON.stringify(stored))]) {
+      expect(isRead(back, 'a') && isRead(back, 'b') && !isRead(back, 'c')).toBe(true);
+      expect(isHiddenItem(back, 'c')).toBe(true);
+    }
+  });
+
+  it('treats anything else in the field as no state', () => {
+    for (const raw of [null, undefined, '', '[]', ['Select Board'], { aerie_state: 2, read: '' }, { aerie_state: 1, read: 'short' }, { aerie_state: 1, read: 'ABCDEFGH' }, 'not json']) {
+      const st = parseItemState(raw);
+      expect(st.read.size + st.hidden.size).toBe(0);
+    }
+  });
+
+  it('drops items gone from the mirror, but never on an empty mirror', () => {
+    const st = withRead(withRead(emptyState(), 'a', true), 'gone', true);
+    expect(parseItemState(encodeItemState(st, [item('a'), item('del', { deleted: true })])).read.size).toBe(1);
+    expect(parseItemState(encodeItemState(st, [])).read.size).toBe(2);
+  });
+
+  it('stays within the 4 KB field: hidden capped, then the newest reads kept', () => {
+    const items = Array.from({ length: 900 }, (_, i) => item(`i${i}`, { published_at: at(i) }));
+    let st = emptyState();
+    for (const it of items) st = withRead(st, it.id, true);
+    for (const it of items.slice(0, 200)) st = withHidden(st, it.id, true);
+    const stored = encodeItemState(st, items);
+    expect(JSON.stringify(stored).length).toBeLessThanOrEqual(STATE_MAX_BYTES);
+    const back = parseItemState(stored);
+    expect(back.hidden.size).toBe(HIDDEN_MAX);
+    expect(isHiddenItem(back, 'i0')).toBe(true); // newest kept
+    expect(isRead(back, 'i0')).toBe(true);
+    expect(isRead(back, 'i899')).toBe(false); // oldest read forgotten first
+    expect(back.read.size).toBeGreaterThan(350);
+  });
+});
+
+describe('0.2.0 filter (§18.3)', () => {
+  const list = [
+    item('today', { source: 's1', source_name: 'Town', published_at: at(1) }),
+    item('two', { source: 's2', source_name: 'Free Press', published_at: at(50) }),
+    item('six', { source: 's1', source_name: 'Town', published_at: at(24 * 6) }),
+    item('old', { source: 's2', source_name: 'Free Press', published_at: at(24 * 10) }),
+  ];
+  const ids = (xs: AerieItem[]) => xs.map((x) => x.id);
+
+  it('filters by date', () => {
+    const st = emptyState();
+    expect(ids(filterItems(list, DEFAULT_FILTER, st, NOW))).toEqual(['today', 'two', 'six', 'old']);
+    expect(ids(filterItems(list, { ...DEFAULT_FILTER, date: 'today' }, st, NOW))).toEqual(['today']);
+    expect(ids(filterItems(list, { ...DEFAULT_FILTER, date: '3d' }, st, NOW))).toEqual(['today', 'two']);
+    expect(ids(filterItems(list, { ...DEFAULT_FILTER, date: 'week' }, st, NOW))).toEqual(['today', 'two', 'six']);
+  });
+
+  it('filters by source and read state, and leaves hidden items out unless asked', () => {
+    const st = withHidden(withRead(emptyState(), 'two', true), 'six', true);
+    expect(ids(filterItems(list, DEFAULT_FILTER, st, NOW))).toEqual(['today', 'two', 'old']);
+    expect(ids(filterItems(list, { ...DEFAULT_FILTER, showHidden: true }, st, NOW))).toEqual(['today', 'two', 'six', 'old']);
+    expect(ids(filterItems(list, { ...DEFAULT_FILTER, source: 's2' }, st, NOW))).toEqual(['two', 'old']);
+    expect(ids(filterItems(list, { ...DEFAULT_FILTER, read: 'unread' }, st, NOW))).toEqual(['today', 'old']);
+    expect(ids(filterItems(list, { ...DEFAULT_FILTER, read: 'read' }, st, NOW))).toEqual(['two']);
+  });
+
+  it('counts active choices and lists sources by name', () => {
+    expect(filterCount(DEFAULT_FILTER)).toBe(0);
+    expect(filterCount({ date: 'today', source: 's1', read: 'unread', showHidden: true })).toBe(4);
+    expect(sourceOptions(list)).toEqual([
+      { id: 's2', name: 'Free Press' },
+      { id: 's1', name: 'Town' },
+    ]);
   });
 });

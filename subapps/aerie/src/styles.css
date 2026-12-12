@@ -88,7 +88,8 @@ button[aria-disabled='true'] { opacity: 0.7; cursor: default; }
 .day { font-size: var(--font-size-md); font-weight: var(--weight-semibold); color: var(--color-text-muted); margin-top: var(--space-2); }
 .list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-2); }
 .item { display: grid; width: 100%; min-height: 56px; padding: var(--space-3) var(--space-4); text-align: left; gap: 2px; border-radius: var(--radius-md); background: var(--color-surface); }
-.item .t { font-weight: var(--weight-semibold); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.item .t { font-weight: var(--weight-bold); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.item.read .t { font-weight: 400; }
 .item .meta { font-size: var(--font-size-md); color: var(--color-text-muted); }
 .src { color: var(--color-domain-news); font-weight: var(--weight-bold); }
 .also { font-size: var(--font-size-sm); color: var(--color-text-muted); }
@@ -109,3 +110,31 @@ legend { font-weight: var(--weight-semibold); padding: 0; margin-bottom: var(--s
 .srcname { font-weight: var(--weight-semibold); }
 .toast { position: fixed; bottom: var(--space-3); left: 50%; transform: translateX(-50%); background: var(--color-surface-raised); color: var(--color-text); border-radius: 999px; padding: 0 var(--space-3); font-size: var(--font-size-md); max-width: 90%; min-height: 32px; display: flex; align-items: center; }
 .toast:empty { display: none; }
+/* 0.2.0 (§18): read and hidden items, swipe, the filter and Undo. Unread titles are bold, read titles normal
+   weight; screen readers also hear "Unread". The swipe hint under the row names the action, never colour alone. */
+.sr { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.swipe { position: relative; display: grid; gap: var(--space-1); }
+.swipe-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-1); align-items: stretch; }
+.swipe .item { touch-action: pan-y; }
+.swipe .item.dragging { cursor: grabbing; transition: none; }
+.swipe[data-dir]::before { position: absolute; inset: 0; display: flex; align-items: center; padding: 0 var(--space-4); border-radius: var(--radius-md); background: var(--color-surface-raised); color: var(--color-text); font-weight: var(--weight-semibold); font-size: var(--font-size-md); }
+.swipe[data-dir='left']::before { content: 'Hide'; justify-content: flex-end; }
+.swipe[data-dir='right']::before { content: 'Mark read'; justify-content: flex-start; }
+.swipe-row > * { position: relative; }
+.swipe.is-hidden .item { border-style: dashed; }
+.more { min-width: var(--tap-target); padding: 0 var(--space-2); font-size: var(--font-size-xl); color: var(--color-text-muted); }
+.more[aria-expanded='true'] { border: 2px solid var(--color-accent); color: var(--color-text); }
+.actions, .pair { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-2); }
+.filter-row { display: flex; align-items: center; gap: var(--space-3); }
+.filter-btn { flex: none; font-weight: var(--weight-semibold); }
+.filter-btn[aria-expanded='true'] { border: 2px solid var(--color-accent); }
+.hint { font-size: var(--font-size-sm); color: var(--color-text-muted); }
+.filters { grid-template-columns: 1fr 1fr; gap: var(--space-2) var(--space-3); }
+.filters .check, .filters > button { grid-column: 1 / -1; }
+.field { display: grid; gap: 2px; }
+.field label { font-size: var(--font-size-md); font-weight: var(--weight-semibold); }
+select { font: inherit; color: var(--color-text); background: var(--color-surface); border: 1px solid var(--color-text-muted); border-radius: var(--radius-md); min-height: var(--tap-target); padding: 0 var(--space-2); width: 100%; }
+.label { font-weight: var(--weight-semibold); }
+.toast { gap: var(--space-2); }
+.toast-btn { min-height: 40px; padding: 0 var(--space-3); font-weight: var(--weight-semibold); color: var(--color-accent); background: transparent; border: 0; }
+:root[data-theme='dark'] .toast-btn { color: #93c5fd; }

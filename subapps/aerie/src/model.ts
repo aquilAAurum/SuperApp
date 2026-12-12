@@ -1,6 +1,7 @@
-// The Aerie (SA-2026-014 R1 S4) pure helpers: record shapes, section mapping, day grouping, the
-// pinned alert, link-out decision (API 1.7, I-3), settings normalisation, status words and the
-// header's stale/offline text. No SDK, no DOM, no network (the app only reads aerie_* records).
+// The Aerie (SA-2026-014 R1 S4, 0.2.0 §18) pure helpers: record shapes, section mapping, day grouping,
+// the pinned alert, link-out decision (API 1.7, I-3), settings normalisation, status words, the header's
+// stale/offline text, read and hidden item state, and the list filter. No SDK, no DOM, no network (the
+// app only reads aerie_* records and writes aerie_settings).
 
 export const COLLECTIONS = {
   items: 'aerie_items',
@@ -38,6 +39,8 @@ export interface AerieItem {
   published_at: string;
   fetched_at?: string;
   starts_at?: string;
+  ends_at?: string;
+  location?: string;
   alert_level?: string;
   also_in?: { name: string; link?: string }[] | string | null;
   expires_at?: string;
@@ -292,7 +295,7 @@ export function apiAtLeast(version: string | undefined, min: string): boolean {
 }
 
 export type LinkAction =
-  | { kind: 'open'; url: string; label: string; name: string }
+  | { kind: 'open'; url: string; label: string; name: string; where: string }
   | { kind: 'share'; url: string; label: string; name: string; helper: string }
   | { kind: 'too-long'; label: string; name: string; helper: string }
   | { kind: 'none' };
@@ -310,7 +313,8 @@ export function linkAction(it: Pick<AerieItem, 'link' | 'link_host'>, apiVersion
   const name = isGoogleNews(host) ? 'Open via Google News' : `Open at ${host}`;
   if (url.length > LINK_MAX) return { kind: 'too-long', label: 'This link is too long to open.', name: 'This link is too long to open.', helper: '' };
   const direct = !launcherRefused && (apiAtLeast(apiVersion, LONG_LINK_API) || url.length <= SHORT_LINK_MAX);
-  if (direct) return { kind: 'open', url, label, name };
+  // `where` completes "Open article" on the item page: "via Google News" or "at milfordma.gov".
+  if (direct) return { kind: 'open', url, label, name, where: isGoogleNews(host) ? 'via Google News' : `at ${host}` };
   return { kind: 'share', url, label: 'Share link', name: 'Share link', helper: "This version of Supra can't open long links directly." };
 }
 
@@ -351,4 +355,156 @@ export function parseRoute(route: string | undefined): Route {
   const sec = /^\/section\/([a-z]+)\/?$/.exec(path);
   if (sec && isSection(sec[1]!)) return { kind: 'section', section: sec[1] as Section };
   return null;
+}
+
+// ---- the item page or straight to the article (0.2.0, §18.1) ------------------------------------------
+
+/** When a meeting or event starts, as epoch ms (the feed's local `YYYY-MM-DDTHH:MM`), or 0. */
+export const startsAt = (it: Pick<AerieItem, 'starts_at'>): number => (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(String(it.starts_at ?? '')) ? ms(it.starts_at) : 0);
+
+/**
+ * Whether the item page has something the list row does not: the feed's summary (plain text from RSS
+ * `description` or Atom `summary`, cut by the server) or a meeting's time or place. Without any of these
+ * a tap opens the article directly instead of an empty page.
+ */
+export function hasDetail(it: Pick<AerieItem, 'excerpt' | 'starts_at' | 'location' | 'title'>): boolean {
+  const ex = String(it.excerpt ?? '').trim();
+  return (ex.length > 0 && ex !== it.title.trim()) || startsAt(it) > 0 || String(it.location ?? '').trim().length > 0;
+}
+
+// ---- read and hidden items (0.2.0, §18.2) -----------------------------------------------------------------
+//
+// Stored on the owner's aerie_settings record, in its JSON field `followed_bodies` (4 KB, reserved for R2's
+// followed boards and unused until then): no new collection, so no PocketBase migration and nothing new in
+// the manifest. Each item is an 8-character key (a 40-bit hash of its id), concatenated, so about 480 items
+// fit. Keys of items that are gone from the mirror are dropped on every save; if the budget is still
+// exceeded, the oldest read items are forgotten first (they show as unread again). R2's `aerie_state`
+// collection (§8.4) replaces this.
+
+export const STATE_FIELD = 'followed_bodies';
+export const STATE_MAX_BYTES = 4000;
+export const HIDDEN_MAX = 120;
+const KEY_LEN = 8;
+
+export interface ItemState {
+  read: Set<string>;
+  hidden: Set<string>;
+}
+
+export interface StoredState {
+  aerie_state: 1;
+  read: string;
+  hidden: string;
+}
+
+function fnv1a(s: string, seed: number): number {
+  let h = seed >>> 0;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h >>> 0;
+}
+
+/** The stored key for an item id: 40 bits as 8 base-36 characters. */
+export function stateKey(id: string): string {
+  const v = fnv1a(id, 0x811c9dc5) * 256 + (fnv1a(id, 0x050c5d1f) & 0xff);
+  return v.toString(36).padStart(KEY_LEN, '0').slice(-KEY_LEN);
+}
+
+const splitKeys = (v: unknown): string[] => {
+  if (typeof v !== 'string' || v.length % KEY_LEN !== 0 || !/^[0-9a-z]*$/.test(v)) return [];
+  const out: string[] = [];
+  for (let i = 0; i < v.length; i += KEY_LEN) out.push(v.slice(i, i + KEY_LEN));
+  return out;
+};
+
+export const emptyState = (): ItemState => ({ read: new Set(), hidden: new Set() });
+
+/** Reads the stored state defensively: anything else in the field (an R2 list, junk) means "nothing yet". */
+export function parseItemState(raw: unknown): ItemState {
+  const v = parseJson(raw);
+  if (!isRecord(v) || v.aerie_state !== 1) return emptyState();
+  return { read: new Set(splitKeys(v.read)), hidden: new Set(splitKeys(v.hidden)) };
+}
+
+export const isRead = (st: ItemState, id: string): boolean => st.read.has(stateKey(id));
+export const isHiddenItem = (st: ItemState, id: string): boolean => st.hidden.has(stateKey(id));
+
+/** A copy of `st` with the item marked read (or unread). */
+export function withRead(st: ItemState, id: string, on: boolean): ItemState {
+  const read = new Set(st.read);
+  if (on) read.add(stateKey(id));
+  else read.delete(stateKey(id));
+  return { read, hidden: new Set(st.hidden) };
+}
+
+/** A copy of `st` with the item hidden (or shown again). */
+export function withHidden(st: ItemState, id: string, on: boolean): ItemState {
+  const hidden = new Set(st.hidden);
+  if (on) hidden.add(stateKey(id));
+  else hidden.delete(stateKey(id));
+  return { read: new Set(st.read), hidden };
+}
+
+/**
+ * The value to store. `items` is the mirror's list: keys of items no longer there are dropped (only when
+ * the list is not empty, so a mirror that has not caught up never wipes the state). Hidden keys keep the
+ * newest HIDDEN_MAX; read keys fill the rest of the byte budget, newest items first.
+ */
+export function encodeItemState(st: ItemState, items: AerieItem[]): StoredState {
+  const live = items.filter((it) => !it.deleted);
+  const order = (keys: Set<string>): string[] => {
+    if (!live.length) return [...keys];
+    const time = new Map<string, number>();
+    for (const it of live) time.set(stateKey(it.id), itemTime(it));
+    return [...keys].filter((k) => time.has(k)).sort((a, b) => time.get(b)! - time.get(a)! || a.localeCompare(b));
+  };
+  const hidden = order(st.hidden).slice(0, HIDDEN_MAX);
+  const overhead = JSON.stringify({ aerie_state: 1, read: '', hidden: '' }).length;
+  const room = Math.max(0, Math.floor((STATE_MAX_BYTES - overhead - hidden.length * KEY_LEN) / KEY_LEN));
+  const read = order(st.read).slice(0, room);
+  return { aerie_state: 1, read: read.join(''), hidden: hidden.join('') };
+}
+
+// ---- the list filter (0.2.0, §18.3) -----------------------------------------------------------------------
+
+export type DateRange = 'all' | 'today' | '3d' | 'week';
+export type ReadFilter = 'all' | 'unread' | 'read';
+export interface ListFilter {
+  date: DateRange;
+  /** A source id, or '' for every source. */
+  source: string;
+  read: ReadFilter;
+  showHidden: boolean;
+}
+
+export const DEFAULT_FILTER: ListFilter = { date: 'all', source: '', read: 'all', showHidden: false };
+export const DATE_LABEL: Record<DateRange, string> = { all: 'Any date', today: 'Today', '3d': 'Past 3 days', week: 'Past week' };
+export const READ_LABEL: Record<ReadFilter, string> = { all: 'Read and unread', unread: 'Unread', read: 'Read' };
+
+/** How many filter settings differ from the default (shown on the Filter button). */
+export const filterCount = (f: ListFilter): number => Number(f.date !== 'all') + Number(f.source !== '') + Number(f.read !== 'all') + Number(f.showHidden);
+
+/** Applies the filter to an already newest-first list. */
+export function filterItems(items: AerieItem[], f: ListFilter, st: ItemState, nowMs: number): AerieItem[] {
+  const today = dayKey(nowMs);
+  const span = f.date === '3d' ? 3 * DAY : f.date === 'week' ? 7 * DAY : 0;
+  return items.filter((it) => {
+    if (!f.showHidden && isHiddenItem(st, it.id)) return false;
+    if (f.source && it.source !== f.source) return false;
+    if (f.read === 'unread' && isRead(st, it.id)) return false;
+    if (f.read === 'read' && !isRead(st, it.id)) return false;
+    const t = itemTime(it);
+    if (f.date === 'today' && (!t || dayKey(t) !== today)) return false;
+    if (span && (!t || nowMs - t > span)) return false;
+    return true;
+  });
+}
+
+/** The sources in a list, by name, for the Source choice. */
+export function sourceOptions(items: AerieItem[]): { id: string; name: string }[] {
+  const seen = new Map<string, string>();
+  for (const it of items) if (it.source && !seen.has(it.source)) seen.set(it.source, it.source_name || 'Unknown source');
+  return [...seen].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
 }
