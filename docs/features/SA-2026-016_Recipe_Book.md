@@ -3,7 +3,7 @@
 **Feature ID:** SA-2026-016
 **Status:** Approved (Nick, 2026-12-08; RB-Q1..RB-Q6 accepted as recommended)
 - **Doc ID:** D02 (PRD) · **Producer:** Qz (`gemini-antigravity`) · **Consumers:** Anansi (D03), Mara (D04), Priya (D18), Jane, Jules, Russ, Kumi Wai
-- **Version:** 1.1 · **Date:** 2026-12-12 (EST) (1.0 approved 2026-12-08; 1.1 adds the §9 addendum for Recipe Book `0.2.0`)
+- **Version:** 1.2 · **Date:** 2026-12-12 (EST) (1.0 approved 2026-12-08; 1.1 adds the §9 addendum for Recipe Book `0.2.0`; 1.2 adds the §10 addendum for `0.3.0`)
 - **Owner(s):** Qz (content), Nick (approval)
 - **Subapp id:** `recipes` · **Display name:** `Recipe Book` (`RB-Q1`)
 - **Depends on:** SA-2026-003 (data & sync), SA-2026-004 S4 (Share-to-Supra `share.receive`, `launcher.open`), SA-2026-005 (M5 inter-app message bus `bus.emit`/`bus.on` + `nav.open`), SA-2026-008 (EatWell menu planner, grocery list & trigger engine), ADR-009 (subapp updates by pull), ADR-017 / ADR-023 (Mini PC server-side fetch & SSRF hardening).
@@ -76,6 +76,8 @@ To guarantee Recipe Book and EatWell never disagree on whether a dish is safe, b
 ---
 
 ### 3.4 Event Planner (Large Gatherings)
+
+> **Superseded by §10 (Recipe Book `0.3.0`, Nick 2026-12-12).** The planner is now: event name, date, headcount, items (recipes scaled to the headcount, or products by name / UPC), then one **Add to shopping list**. Guests and dietary cautions, the Confirmed/Maybe board, courses, the summary strip and the menu send below are cut. Kept as the 1.0 record.
 
 Built for holidays, family dinners, cookouts, and multi-course hosting where brainstorming ideas and locking down a final menu happen over days or weeks.
 
@@ -215,7 +217,7 @@ All synced collections carry standard Supra metadata (`owner`, `version`, `delet
 | **RB-2** | YouTube URL (`watch`, `youtu.be`, `shorts`, Share-to-Supra) extracts title, description ingredients/steps (or transcript fallback), and valid timestamp links into Draft Review. | Server unit tests with recorded YouTube fixtures |
 | **RB-3** | Copy-and-paste text parses offline into structured ingredients and steps and saves without network. | Subapp unit + Playwright E2E (offline) |
 | **RB-4** | Shared `@superapp/nutrition` engine flags all 5 Monash FODMAP groups, US top-9 allergens, sensitivities, and flare-safe status identically in Recipe Book and EatWell, with swap hints and medical disclaimer. | Shared package unit tests + Recipe Book & EatWell E2E |
-| **RB-5** | Event Planner supports gatherings with headcount, guest dietary restrictions, **Confirmed** vs **Maybe** dishes (linked recipes + ideas), 1-tap promote/demote with Undo, and conflict indicators per guest restriction. | Subapp unit + Playwright E2E |
+| **RB-5** | *(0.3.0, §10, supersedes the 1.0 wording)* Event Planner: an event has a name, date and headcount; items are recipes from the book (scaled to the headcount) or products found by name, UPC lookup or product search; one **Add to shopping list** sends them, with UPCs, to EatWell's groceries. Events saved by the older planner stay readable. | Subapp unit + Playwright E2E |
 | **RB-6** | **Send to Menu** emits durable `recipes.menu.send`; EatWell receives it (open or later), creates scaled `eatwell_plan` item(s), and ignores duplicate `transferId` deliveries. | Bridge + PocketBase integration + cross-app E2E |
 | **RB-7** | **Send to Grocery List** (recipe or Confirmed gathering menu) emits durable `recipes.groceries.send`; EatWell merges quantities into `eatwell_groceries` with aisles, where `Target` & `Shaw's` pills work immediately. | Bridge + cross-app E2E |
 | **RB-8** | **EatWell pulls from Recipe Book:** Saving/editing a recipe updates `core_recipes`; EatWell's Plan & Add-Food pickers list it alongside `eatwell_foods` and USDA SR28, working offline. | PocketBase hook integration + EatWell E2E |
@@ -287,11 +289,44 @@ The Library search is case-insensitive and matches parts of words. Every word ty
 
 Unit: `bridge.test.ts` (mapping, kept fields, bad rows, idempotency across repeats, replays and deletes) and `upc.test.ts` (barcode cleaning, product on the line, round trip, 32 KB fit, label flags, search). E2E (`apps/shell/tests/e2e/recipes.spec.ts`): three overlapping export events seeded into `core_events` import as exactly two recipes with every field mapped, all events acked, nothing added by *Import from EatWell* or on reopen; barcode add (known and unknown), save, Cook View, and search by ingredient, brand and UPC, with axe on the barcode dialog.
 
+## 10. Addendum: Recipe Book 0.3.0, simplified event planner (2026-12-12, Zero APK)
+
+Nick, on the phone: the RB-5 planner is "essentially unusable". His decision: one event planner, in Recipe Book; EatWell's 1.1.0 copy (SA-2026-019 EW-15) is removed in EatWell `1.1.1`. Built subapp-only (ADR-009): `subapps/recipes/**`, `subapps/eatwell/**`, their E2E specs, `published/` and docs. No shell, SDK, contracts, server or Android change.
+
+### 10.1 The flow (RB-5 as built)
+
+1. **Events → + New event:** *Event name*, *Date*, *Headcount (people)*, all three required (headcount 1 to 200). **Create event** opens it.
+2. **+ Add item:** one search box, *Recipe, product or UPC*. The sheet stays open, so items go in one after another (*Added …* is announced); **Done** closes it.
+   - **A recipe from the book** (same search as the Library: title, tag, ingredient, product, brand, UPC). It is scaled to the headcount: *Recipe · 12 servings (3×)*. Changing the headcount rescales it. Cook View → **Add to Event** adds the open recipe the same way.
+   - **A product by UPC:** typing 8 to 14 digits (spaces and dashes ignored) offers **Look up UPC …**, the same `sa.food.lookup` (owner's server, Open Food Facts) as *Add by barcode*; **Scan a barcode** reads a photo with `upc.ts`. An unknown barcode is kept on the next item typed by name.
+   - **A product by name:** **Search products for "…"** uses the server's product search (`sa.food.search`, the same optional `food.lookup` scope Recipe Book already declares), listing name, brand and UPC. **Add "…" as typed** adds a product with no UPC.
+   - Adding the same product again (same UPC, else same name) counts one more. A product's count can be typed on the event screen; **×** removes any item.
+3. **Add to shopping list (N items):** one durable `recipes.groceries.send` (the existing Recipe Book → EatWell channel, `sourceLabel` = event name). Recipe ingredients are scaled and merged by name and unit with the products; an ingredient added by barcode (0.2.0) carries its UPC too. The toast offers **Open EatWell**. The transfer id is fixed per visit of the event screen, so a double tap or a retry is one transfer.
+
+**Cut:** guests and dietary cautions, the conflict matrix and coverage check, Confirmed/Maybe, courses, reordering, who-brings-it, notes, status, the event menu send and the pantry-staples review. Cook View's **Send to Menu** / **Send to Groceries** for one recipe are unchanged.
+
+### 10.2 Storage (no schema change)
+
+- `recipes_events`: the form writes `title`, `date`, `headcount` only; a new event gets `status: planning`, `notes: ''`. Edits leave older `notes` and `status` as they are.
+- `recipes_event_items`: a recipe item is `{ recipe_id, title, course: '' }` with no `servings`, so it follows the headcount. A product is `{ recipe_id: '', course: 'Product', title, servings: <how many>, notes: 'upc:<digits>' }`: the collection has no product or UPC column, and adding one is a server migration.
+- **Older events stay readable.** Items from the 0.1/0.2 planner are listed: a linked recipe with its fixed `servings` (kept, not rescaled), an idea as a plain item. They go on the list, except a dish a guest brings (`bringing`), which shows *<name> brings it, not bought* and is listed under *Not added*. Event notes are shown. Guest rows (`recipes_event_guests`) are kept and deleted with their event.
+
+### 10.3 UPCs to EatWell
+
+EatWell 1.1.0 keeps a grocery row's UPC as a `;upc:<digits>` suffix on `source` (`upcOf` / `withUpc`) and its Target / Shaw's links then search that number (EW-14), but its `recipes.groceries.send` consumer read only `qty`, `unit`, `name`, `aisle`. The shell also refuses any other key on a grocery item (`packages/contracts/src/bus.ts` `GROCERY_ITEM`). So Recipe Book sends the UPC as the same `;upc:<digits>` tag at the end of `name` (`groceryPayload`, at most 200 characters with the tag), and EatWell 1.1.1 (`splitUpcTag`) cuts it off before cleaning the name and writes `source` `recipes:<event>;upc:<digits>`. An EAN-13 with a leading 0 becomes the 12-digit UPC-A there. Ship both together: an EatWell older than 1.1.1 would show the tag in the item name. A `upc` key in the bus contract would be cleaner (shell change, APK), optional follow-up.
+
+### 10.4 Tests
+
+Unit `events.test.ts`: the three-field form, recipe scaling to the headcount, product writes with UPCs and repeat counting, the shopping lines (scaled ingredients, barcode UPCs, products, older ideas, guest-brought dishes left off), the `;upc:` tag in the payload and its shape. EatWell `plan.test.ts`: the tag is split off and stored on the row. E2E `recipes.spec.ts`: create an event → add a recipe and a UPC-looked-up product (and the same product again from the product search) → Add to shopping list → EatWell's groceries hold the scaled ingredients and the product with `UPC 818290011565` and its UPC store link, nothing added again on reopen, axe on the Add item sheet, the event screen and EatWell's list; an event saved by the older planner opens and shops; the 360 px axe pass covers the events list, the form, the Add item sheet and the event screen.
+
+---
+
 ---
 
 ## Change log
 
 | Version | Date | Change |
 | :-- | :-- | :-- |
+| 1.2 | 2026-12-12 | §10 addendum for Recipe Book `0.3.0` (Zero APK): RB-5 simplified to event name, date, headcount, items (recipe scaled to the headcount, or a product by name, UPC lookup, scan or product search) and one **Add to shopping list** over `recipes.groceries.send`, UPCs carried as EatWell's `;upc:` tag. Guests, board, courses and the event menu send cut; older events stay readable. EatWell's own planner removed in EatWell `1.1.1` (SA-2026-019) |
 | 1.1 | 2026-12-12 | §9 addendum for Recipe Book `0.2.0` (Zero APK): EatWell recipe import over `eatwell.recipes.export` with full field mapping, automatic plus manual *Import from EatWell*, idempotent by derived ids; ingredients by UPC/barcode through `food.lookup` with the product stored on the line; search by ingredient, product, brand and UPC; *Open EatWell* opens EatWell's root. Sender-side follow-up for EatWell recorded in §9.1 |
 | 1.0 | 2026-12-08 | Approved by Nick; `RB-Q1`..`RB-Q6` accepted as recommended |

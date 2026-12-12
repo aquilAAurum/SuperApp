@@ -4,17 +4,18 @@
 import { connect, type SuperApp } from '@superapp/sdk';
 import { assetHealth } from './engine.ts';
 import { localYmd } from './fmt.ts';
+import type { FamilyCat } from './family.ts';
 import { sanitizeText, type AssetCategory, type HomeAsset, type HomeTask, type ServiceLog, type WeatherStateRow, type Ymd } from './model.ts';
 
 export const sa: SuperApp = connect({ appId: 'tasks' });
 
 export type Rec = { id: string } & Record<string, unknown>;
-export type Tab = 'today' | 'upcoming' | 'chores' | 'assets';
-export const TABS: readonly { id: Tab; label: string; path: string }[] = [
-  { id: 'today', label: 'Today', path: '/today' },
-  { id: 'upcoming', label: 'Upcoming', path: '/upcoming' },
+/** 0.3.0: one simple Checklist (/today, and /upcoming for older links), Chores, and Appliances (/assets, /appliances). */
+export type Tab = 'today' | 'chores' | 'assets';
+export const TABS: readonly { id: Tab; label: string; path: string; alias?: string }[] = [
+  { id: 'today', label: 'Checklist', path: '/today', alias: '/upcoming' },
   { id: 'chores', label: 'Chores', path: '/chores' },
-  { id: 'assets', label: 'Home Assets', path: '/assets' },
+  { id: 'assets', label: 'Appliances', path: '/assets', alias: '/appliances' },
 ];
 
 export const COLLECTIONS = ['tasks_assets', 'tasks_pm_rules', 'tasks_items', 'tasks_service_logs', 'tasks_weather_state'] as const;
@@ -44,9 +45,26 @@ export const ui = {
 
 // ---------------------------------------------------------------- state
 
+/** Compact counts of a parsed manual, kept on the appliance row (`manual_file_ids`, 5,000-character field). */
+export interface ManualSummary {
+  /** Pages read. */
+  pages: number;
+  maintenance: number;
+  parts: number;
+  warranty: number;
+  troubleshooting: number;
+  toc: number;
+  /** Why no text came out: `scanned` (images only), `protected` (encrypted), `unreadable`. */
+  problem?: 'scanned' | 'protected' | 'unreadable';
+}
+
 export interface ManualRef {
   id: string;
   name: string;
+  mime?: string;
+  /** `core_files` id of the parsed JSON (manual-parse.ts) when the PDF was read. */
+  parsed?: string;
+  summary?: ManualSummary;
 }
 
 export const S = {
@@ -71,8 +89,13 @@ export const S = {
   moreOpen: new Set<string>(),
   trayOpen: null as boolean | null,
   catFilter: 'all' as 'all' | AssetCategory,
-  hardOnly: false,
   kid: 'kid1' as 'kid1' | 'kid2',
+  /** Checklist "Whose" filter (Agenda categories). */
+  whose: 'all' as 'all' | FamilyCat,
+  laterOpen: false,
+  doneOpen: false,
+  /** The add-by-title text, kept across re-renders (live sync must never clear what is being typed). */
+  draft: '',
 };
 
 /** `launcher.open`, `files.upload` ... exist on this shell? Unknown capability lists count as present (errors are handled at the call). */
@@ -93,13 +116,29 @@ export function toAsset(r: Rec): HomeAsset & { manual_files: ManualRef[] } {
   const manual = arr(o.manual_file_ids)
     .map((m) => (m && typeof m === 'object' ? (m as Record<string, unknown>) : {}))
     .filter((m) => typeof m.id === 'string')
-    .map((m) => ({ id: str(m.id), name: sanitizeText(str(m.name, 'File'), { max: 120 }) || 'File' }));
+    .map(toManualRef);
   return {
     ...(o as unknown as HomeAsset),
     consumables: arr(o.consumables).filter((c): c is string => typeof c === 'string'),
     manual_files: manual,
   };
 }
+const ID_RE = /^[A-Za-z0-9_-]{1,40}$/;
+const count = (v: unknown): number => (typeof v === 'number' && Number.isInteger(v) && v >= 0 && v < 1_000_000 ? v : 0);
+
+/** A stored manual entry, validated. Unknown keys are dropped; older `{ id, name }` rows read unchanged. */
+export function toManualRef(m: Record<string, unknown>): ManualRef {
+  const out: ManualRef = { id: str(m.id), name: sanitizeText(str(m.name, 'File'), { max: 120 }) || 'File' };
+  if (typeof m.mime === 'string' && /^[a-z]+\/[a-z0-9.+-]+$/i.test(m.mime)) out.mime = m.mime.toLowerCase();
+  if (typeof m.parsed === 'string' && ID_RE.test(m.parsed)) out.parsed = m.parsed;
+  const s = m.summary && typeof m.summary === 'object' ? (m.summary as Record<string, unknown>) : null;
+  if (s) {
+    out.summary = { pages: count(s.pages), maintenance: count(s.maintenance), parts: count(s.parts), warranty: count(s.warranty), troubleshooting: count(s.troubleshooting), toc: count(s.toc) };
+    if (s.problem === 'scanned' || s.problem === 'protected' || s.problem === 'unreadable') out.summary.problem = s.problem;
+  }
+  return out;
+}
+
 export const toLog = (r: Rec): ServiceLog & { id: string } => clean(r) as unknown as ServiceLog & { id: string };
 
 export const tasks = (): HomeTask[] => S.items.filter(live).map(toTask);
@@ -112,6 +151,14 @@ export const taskById = (id: string | undefined): HomeTask | null => {
   const r = id ? S.items.find((a) => a.id === id && live(a)) : undefined;
   return r ? toTask(r) : null;
 };
+/** Subtasks (0.3.0) are plain `task` rows pointing at their parent through the existing `parent_task` field. */
+export const isSubtask = (t: HomeTask): boolean => t.kind === 'task' && !!t.parent_task;
+export const subtasksOf = (parentId: string): HomeTask[] =>
+  tasks()
+    .filter((t) => isSubtask(t) && t.parent_task === parentId)
+    .map((t, i) => ({ t, i }))
+    .sort((a, b) => (a.t.created ?? '\uffff').localeCompare(b.t.created ?? '\uffff') || b.i - a.i)
+    .map((x) => x.t);
 export const logsFor = (assetId: string): Array<ServiceLog & { id: string }> =>
   S.logs
     .filter((l) => live(l) && l.asset === assetId)

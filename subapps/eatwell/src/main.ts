@@ -17,7 +17,6 @@ import { blankElectrolyteDraft, dinnerBanner, electrolyteSheet, hydrationCard, i
 import { buildGutRecord, caffeineSleepCard, exportSheet, gutSheet, gutTimelineCard, newGutState, triggersSection, type ExportSheetState, type GutSheetState } from './v2-gut.ts';
 import { LOG_ORDER, PLAN_ORDER, tieredResults } from './v2-search.ts';
 import { amountText, G_PER_OZ, householdPortions, portionFood, portionLabel, type Portion } from './portions.ts';
-import { addEventItem, emptyEvent, EVENT_LIMITS, eventGroceries, eventOf, eventProblem, parseHeadcount, type EventDraft, type EventItem } from './events.ts';
 import { avoidHits, TRIGGERS, type TriggerCategory } from './triggers.ts';
 import {
   coreRecipeFoods,
@@ -155,7 +154,7 @@ function errorText(err: unknown): string {
 // EW-16: the Recipes page is retired; recipes live in Recipe Book. eatwell_recipes rows stay readable (search, plan,
 // groceries, the one-tap send to Recipe Book) and are never deleted here.
 type Tab = 'today' | 'plan' | 'list' | 'trends' | 'goals' | 'foods';
-/** A product found by name or UPC for the shopping list or an event (EW-15). */
+/** A product found by name or UPC for the shopping list (EW-14). */
 type ProductPick = { name: string; brand?: string; upc?: string };
 type Sheet =
   /** `plan` set: picking puts the food on the meal plan for that date instead of the diary. `note`: opened by a link (EW-12). */
@@ -171,8 +170,8 @@ type Sheet =
   | ExportSheetState
   | ElectrolyteSheetState
   | { kind: 'import'; plan: ImportPlan; file: string; busy: boolean }
-  /** Product search for the shopping list (`grocery`) or an event (`event`, EW-15): by name, UPC or the server's lookup. */
-  | { kind: 'products'; mode: 'grocery' | 'event'; event: EventDraft; query: string; online?: { query: string; items?: ProductPick[]; error?: string }; error: string; busy: boolean };
+  /** Product search for the shopping list: by name, UPC or the server's lookup. Event planning lives in Recipe Book. */
+  | { kind: 'products'; query: string; online?: { query: string; items?: ProductPick[]; error?: string }; error: string; busy: boolean };
 
 let raw: Raw = emptyRaw();
 /** Read-only Stride / Open-Meteo / forecast / agenda data (best effort; empty when a scope is missing). */
@@ -1921,7 +1920,6 @@ function groceriesView(): HTMLElement {
   const row = (g: Grocery) => {
     const cleaned = cleanSearchName(g.name);
     const upc = upcOf(g);
-    const ev = eventOf(g);
     const helperId = `grocery-help-${g.id}`;
     const pills = GROCERY_STORES.map((s) =>
       h(
@@ -1949,7 +1947,7 @@ function groceriesView(): HTMLElement {
         h('span', { class: 'box', 'aria-hidden': 'true' }, g.checked ? '✓' : ''),
         h('span', { class: 'grocery-name' }, formatIngredient(g)),
       ),
-      upc || ev ? h('p', { class: 'muted small grocery-meta', 'data-testid': 'grocery-meta' }, [ev ? `For ${ev}` : '', upc ? `UPC ${upc}` : ''].filter(Boolean).join(' · ')) : null,
+      upc ? h('p', { class: 'muted small grocery-meta', 'data-testid': 'grocery-meta' }, `UPC ${upc}`) : null,
       h('div', { class: 'grocery-stores' }, ...pills, cleaned || upc ? null : h('span', { id: helperId, class: 'muted small' }, 'Add a name to search.')),
       btn('×', () => run(sa.data.delete(COLLECTIONS.groceries, g.id)), 'icon', { 'aria-label': `Remove ${g.name}` }),
     );
@@ -1962,8 +1960,7 @@ function groceriesView(): HTMLElement {
     h(
       'div',
       { class: 'row gap wrap' },
-      canLookup ? btn('Find a product', () => openSheet({ kind: 'products', mode: 'grocery', event: emptyEvent(), query: '', error: '', busy: false }), 'ghost', { 'data-testid': 'grocery-find' }) : null,
-      btn('Plan an event', () => openEventSheet(), 'ghost', { 'data-testid': 'event-open' }),
+      canLookup ? btn('Find a product', () => openSheet({ kind: 'products', query: '', error: '', busy: false }), 'ghost', { 'data-testid': 'grocery-find' }) : null,
     ),
     h('div', { class: 'row gap wrap' }, btn("Add this week's plan", () => run(addWeekToGroceries(weekStart(localToday()))), 'ghost'), checked.length ? btn(`Clear ${checked.length} checked`, () => run(clearChecked(checked), 'Cleared'), 'ghost', { 'data-testid': 'grocery-clear' }) : null),
     groups.length
@@ -1976,61 +1973,18 @@ async function clearChecked(items: Grocery[]): Promise<void> {
   for (const g of items) await sa.data.delete(COLLECTIONS.groceries, g.id);
 }
 
-// ------------------------------------------------------------------ Product search and event shopping (EW-15)
+// ------------------------------------------------------------------ Product search (EW-14)
 
-const EVENT_KEY = 'eatwell.event.draft';
-/** The event being planned on this device (a convenience only; the Shopping List rows are what syncs). */
-function loadEventDraft(): EventDraft {
-  try {
-    const v: unknown = JSON.parse(localStorage.getItem(EVENT_KEY) ?? 'null');
-    if (v && typeof v === 'object') {
-      const o = v as Record<string, unknown>;
-      const items = (Array.isArray(o.items) ? o.items : []).reduce<EventItem[]>((acc, it) => {
-        const x = it as Record<string, unknown> | null;
-        return x && typeof x.name === 'string' ? addEventItem(acc, { name: x.name, qty: Number(x.qty) || 1, upc: typeof x.upc === 'string' ? x.upc : undefined, brand: typeof x.brand === 'string' ? x.brand : undefined }) : acc;
-      }, []);
-      return { name: String(o.name ?? '').slice(0, EVENT_LIMITS.name), date: String(o.date ?? '').slice(0, 10), headcount: String(o.headcount ?? '').slice(0, 3), items };
-    }
-  } catch {
-    /* private mode or a damaged draft: start fresh */
-  }
-  return emptyEvent();
-}
-function saveEventDraft(d: EventDraft | null): void {
-  try {
-    if (d) localStorage.setItem(EVENT_KEY, JSON.stringify(d));
-    else localStorage.removeItem(EVENT_KEY);
-  } catch {
-    /* the draft just won't survive a restart */
-  }
-}
-function openEventSheet(): void {
-  openSheet({ kind: 'products', mode: 'event', event: loadEventDraft(), query: '', error: '', busy: false });
-}
-
-async function addEventToList(d: EventDraft): Promise<number> {
-  const { add, bump } = eventGroceries(d, raw.groceries);
-  for (const g of add) await save(COLLECTIONS.groceries, g as unknown as Record<string, unknown>);
-  for (const b of bump) await save(COLLECTIONS.groceries, { qty: b.qty }, b.item);
-  saveEventDraft(null);
-  return add.length + bump.length;
+// 1.1.1: EatWell's event planner (1.1.0 EW-15) was removed; event planning lives in Recipe Book only. A draft that
+// 1.1.0 kept on this device is dropped once. Grocery rows it already added (`source` `ev:<name>`) stay as normal rows.
+try {
+  localStorage.removeItem('eatwell.event.draft');
+} catch {
+  /* private mode: nothing was stored */
 }
 
 function productsSheet(s: Extract<Sheet, { kind: 'products' }>): HTMLElement {
-  const isEvent = s.mode === 'event';
-  const d = s.event;
-  const keep = () => isEvent && saveEventDraft(d);
   const pick = (p: ProductPick) => {
-    if (isEvent) {
-      d.items = addEventItem(d.items, { name: p.name, qty: 1, upc: p.upc, brand: p.brand });
-      s.query = '';
-      s.online = undefined;
-      s.error = '';
-      keep();
-      render();
-      ($('main').querySelector('#product-search') as HTMLElement | null)?.focus();
-      return;
-    }
     run(addGroceryProduct(p).then(() => closeSheet()), `Added ${p.name.slice(0, 60)} to the list`);
   };
   const results = h('div', { class: 'product-results', 'aria-live': 'polite', 'data-testid': 'product-results' });
@@ -2111,78 +2065,14 @@ function productsSheet(s: Extract<Sheet, { kind: 'products' }>): HTMLElement {
     },
   });
   fill();
-  const field = (id: string, label: string, el: HTMLElement) => h('div', { class: 'field' }, h('label', { for: id }, label), el);
-  const headcount = parseHeadcount(d.headcount);
-  const items = isEvent
-    ? h(
-        'ul',
-        { class: 'event-items', 'data-testid': 'event-items' },
-        ...d.items.map((it, i) =>
-          h(
-            'li',
-            { class: 'event-item', 'data-testid': 'event-item' },
-            h('span', { class: 'entry-main' }, h('span', { class: 'entry-name' }, it.name), h('span', { class: 'muted small' }, [it.brand, it.upc ? `UPC ${it.upc}` : ''].filter(Boolean).join(' · '))),
-            h('input', {
-              id: `event-qty-${i}`,
-              type: 'number',
-              inputMode: 'numeric',
-              min: '1',
-              max: String(EVENT_LIMITS.qtyMax),
-              value: String(it.qty),
-              'aria-label': `How many ${it.name}`,
-              oninput: (ev: Event) => {
-                const v = Math.round(Number((ev.currentTarget as HTMLInputElement).value));
-                if (Number.isFinite(v) && v >= 1 && v <= EVENT_LIMITS.qtyMax) {
-                  it.qty = v;
-                  keep();
-                }
-              },
-            }),
-            btn('×', () => ((d.items = d.items.filter((_, j) => j !== i)), keep(), render()), 'icon', { 'aria-label': `Remove ${it.name}` }),
-          ),
-        ),
-      )
-    : null;
-  const submit = () => {
-    const problem = eventProblem(d);
-    if (problem) {
-      s.error = problem;
-      render();
-      return;
-    }
-    const name = d.name.trim();
-    run(
-      addEventToList(d).then((n) => {
-        closeSheet();
-        toast(`Added ${n} ${n === 1 ? 'item' : 'items'} for ${name.slice(0, 40)} to the Shopping List`);
-      }),
-    );
-  };
   return h(
     'div',
-    { class: 'sheet', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'sheet-title', 'data-testid': isEvent ? 'event-sheet' : 'product-sheet' },
-    sheetHeader(isEvent ? 'Plan an event' : 'Find a product'),
-    isEvent
-      ? h(
-          'div',
-          { class: 'form' },
-          field('event-name', 'Event name', h('input', { id: 'event-name', maxLength: EVENT_LIMITS.name, autocomplete: 'off', value: d.name, oninput: (ev: Event) => ((d.name = (ev.currentTarget as HTMLInputElement).value), keep()) })),
-          h(
-            'div',
-            { class: 'grid2' },
-            field('event-date', 'Date', h('input', { id: 'event-date', type: 'date', value: d.date, oninput: (ev: Event) => ((d.date = (ev.currentTarget as HTMLInputElement).value), keep()) })),
-            field('event-headcount', 'Headcount', h('input', { id: 'event-headcount', type: 'number', inputMode: 'numeric', min: '1', max: String(EVENT_LIMITS.headcountMax), value: d.headcount, oninput: (ev: Event) => ((d.headcount = (ev.currentTarget as HTMLInputElement).value), keep()) })),
-          ),
-          h('h2', { class: 'sub' }, 'Items'),
-          h('p', { class: 'muted small' }, headcount ? `Quantities are for all ${headcount} people.` : 'Search by name or type the UPC under the barcode.'),
-        )
-      : h('p', { class: 'muted small' }, 'Search by name or type the UPC under the barcode. Store links then search that exact product.'),
+    { class: 'sheet', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'sheet-title', 'data-testid': 'product-sheet' },
+    sheetHeader('Find a product'),
+    h('p', { class: 'muted small' }, 'Search by name or type the UPC under the barcode. Store links then search that exact product.'),
     search,
     results,
-    items,
     h('p', { class: 'error', role: 'alert', 'data-testid': 'product-error' }, s.error),
-    isEvent ? btn(d.items.length ? `Add ${d.items.length} ${d.items.length === 1 ? 'item' : 'items'} to shopping list` : 'Add to shopping list', submit, 'primary wide', { 'data-testid': 'event-submit' }) : null,
-    isEvent && (d.items.length || d.name) ? btn('Start over', () => ((s.event = emptyEvent()), saveEventDraft(null), (s.error = ''), render()), 'ghost wide') : null,
   );
 }
 
@@ -2242,7 +2132,7 @@ function render(): void {
   // Keep the caret where the owner was typing; otherwise land on the sheet's first control.
   const again = focusId ? document.getElementById(focusId) : null;
   if (again) again.focus();
-  else if (top) (main.querySelector('#food-search, #servings, #quick-kcal, #food-name, #weight-value, #event-name, #product-search') as HTMLElement | null)?.focus();
+  else if (top) (main.querySelector('#food-search, #servings, #quick-kcal, #food-name, #weight-value, #product-search') as HTMLElement | null)?.focus();
 }
 
 /*

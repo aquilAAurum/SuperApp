@@ -14,8 +14,7 @@ Food diary for Supra: calories left against a daily budget, macros, meals, water
 | `src/data.ts` | Loads `eatwell_*` from the shell mirror, reloads on change |
 | `src/charts.ts` | SVG ring, bars, line (DOM APIs only) |
 | `src/portions.ts` | Household portions ("1 sm piece (1 oz)"), oz/g as the secondary weight, diary amount text (1.1.0, EW-13) |
-| `src/events.ts` | Event shopping: name, date, headcount, items with UPCs → Shopping List (1.1.0, EW-15) |
-| `src/main.ts` | Screens: Today, add food, serving, quick add, own food, weight, Plan, Groceries, product search / event, Trends, Foods, Goals. Recipes live in Recipe Book (1.1.0, EW-16) |
+| `src/main.ts` | Screens: Today, add food, serving, quick add, own food, weight, Plan, Groceries, product search, Trends, Foods, Goals. Recipes and event planning live in Recipe Book (1.1.0 EW-16, 1.1.1) |
 
 ```bash
 pnpm --filter @superapp/subapp-eatwell dev     # standalone with the SDK dev mock (fake Health Connect data)

@@ -2,14 +2,15 @@
 // overdue, no ranking between kids, no broken-streak language. Managed on the parent phone (HD-Q2).
 import { openAddTask, complete } from './actions.ts';
 import { button, glyph, h } from './dom.ts';
+import { familyLabel } from './family.ts';
 import { sanitizeText, type Assignee, type HomeTask } from './model.ts';
 import { weekStart } from './plan.ts';
 import { S, clearWeatherState, putTask, setWeatherState, tasks, ui, weatherStateRows } from './store.ts';
 import { empty, radios, type Opt } from './widgets.ts';
 
-const KIDS: readonly Opt<'kid1' | 'kid2'>[] = [
-  { value: 'kid1', label: 'Kid 1' },
-  { value: 'kid2', label: 'Kid 2' },
+const kids = (): Opt<'kid1' | 'kid2'>[] => [
+  { value: 'kid1', label: familyLabel('kid1') },
+  { value: 'kid2', label: familyLabel('kid2') },
 ];
 
 const PARENT_CHECK = 'chores:parent_check';
@@ -91,7 +92,7 @@ export function choresView(): HTMLElement[] {
   const days = new Set(finished.map((t) => t.completed_on));
   const out: HTMLElement[] = [
     h('h1', {}, 'Chores'),
-    radios('Whose chores', KIDS, S.kid, (v) => { S.kid = v; ui.render(`kid:${v}`); }, { key: 'kid' }),
+    radios('Whose chores', kids(), S.kid, (v) => { S.kid = v; ui.render(`kid:${v}`); }, { key: 'kid' }),
   ];
   out.push(parentSwitch(parent));
   if (days.size > 0) out.push(h('p', { class: 'streak' }, glyph('★'), ` ${days.size} day${days.size === 1 ? '' : 's'} this week`));

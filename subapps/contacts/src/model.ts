@@ -4,6 +4,8 @@
 // the importer's v_reach_out_schedule: due = next_touch, else latest touch + cadence, where the latest
 // touch is the newer of last_touch and the interaction log (excluding "Created" entries).
 
+import { needsReadableName, readableName } from './names.ts';
+
 export const COLLECTIONS = {
   entities: 'contacts_entities',
   people: 'contacts_people',
@@ -1183,7 +1185,8 @@ export function parseNewRoute(route: string): NewContactPrefill | null {
   if (!m) return null;
   const q = new URLSearchParams(m[1] ?? '');
   const email = (q.get('email') ?? '').trim().toLowerCase().slice(0, 254);
-  return { name: (q.get('name') ?? '').trim().slice(0, 200), email: EMAIL_OK.test(email) ? email : '' };
+  // 0.11.0: a lowercase or underscored name (often guessed from an address) is shown readable; the form stays editable.
+  return { name: readableName((q.get('name') ?? '').trim().slice(0, 200)), email: EMAIL_OK.test(email) ? email : '' };
 }
 
 /** The entity id of whoever already has this email address, so a second "Add" opens their card instead. */
@@ -1196,7 +1199,7 @@ export function entityWithEmail(m: Model, email: string): string | null {
 
 /** Records for a new person: entity, person and (when given) a primary email contact point. */
 export function newContactWrites(name: string, email: string): { ok: false; error: string } | { ok: true; entity: Record<string, unknown>; person: (entityId: string) => Record<string, unknown>; point: ((entityId: string) => Record<string, unknown>) | null } {
-  const title = name.trim().replace(/\s+/g, ' ').slice(0, 200);
+  const title = readableName(name.trim().replace(/\s+/g, ' ').slice(0, 200));
   if (!title) return { ok: false, error: 'Enter a name.' };
   const e = email.trim().toLowerCase();
   if (e && !EMAIL_OK.test(e)) return { ok: false, error: 'That email address does not look right.' };
@@ -1625,7 +1628,7 @@ export function linkEdge(fromId: string, fromKind: string, newId: string, kind: 
  * otherwise create it (with its person or organization record).
  */
 export function planLinkedAdd(m: Model, fromId: string | null, name: string, kind: AddKind, relation: string): { ok: false; error: string } | { ok: true; existing: string | null; title: string; edge: ((newId: string) => Record<string, unknown>) | null } {
-  const title = name.trim().replace(/\s+/g, ' ').slice(0, 200);
+  const title = readableName(name.trim().replace(/\s+/g, ' ').slice(0, 200));
   if (!title) return { ok: false, error: 'Enter a name.' };
   if (!ADD_KINDS.some(([k]) => k === kind)) return { ok: false, error: 'Pick a type.' };
   const from = fromId ? m.entities.get(fromId) : null;
@@ -1852,64 +1855,424 @@ const EXCLUDED_HUBS = new Set(['linkedin', 'linkedin network', 'linkedin content
 /** LinkedIn and Baypath catch-all hubs: everyone is "connected" through them, so they never count as shared background. */
 export const isExcludedHub = (title: string): boolean => EXCLUDED_HUBS.has(title.trim().replace(/\s+/g, ' ').toLowerCase());
 
-// ------------------------------------------------------------------ cleanup candidates (P25-C4)
+// ------------------------------------------------------------------ cleanup candidates (P25-C4; 0.11.0 strong evidence only)
+// 0.11.0: the old detector bucketed records by a raw value and paired everyone in a bucket, so one shared or
+// collapsed value (a role inbox, a LinkedIn "website", a lone first name, "Contact 12" → "contact") produced a
+// pair for every two records holding it. A suggestion now needs strong evidence: an identifying email, phone or
+// LinkedIn profile held by at most SHARED_VALUE_LIMIT records with names that do not contradict, or a very similar
+// name plus a corroborating field. Blank, placeholder and shared values are ignored; pairs never chain; and one
+// record is in at most MAX_PAIRS_PER_RECORD suggestions at a time.
 export interface DuplicatePair {
   key: string;
   kind: 'person' | 'organization';
   a: Entity;
   b: Entity;
+  /** Short category: "Same email", "Same phone", "Similar name, same company"… */
   reason: string;
+  /** Why, in words, strongest first: "Same email: dana@nw.example", "Name 92% similar + same company (Northwind)". */
+  evidence: string[];
+  /** 0..1, used to keep the strongest suggestions for a record. */
+  score: number;
 }
 export const pairKey = (a: string, b: string): string => (a < b ? `${a}|${b}` : `${b}|${a}`);
+/** A value (email, phone, name key) held by more records than this is shared (a role inbox, a switchboard), not identifying. */
+export const SHARED_VALUE_LIMIT = 3;
+/** Two organizations at most may share a website before it stops counting (brand families share one). */
+const SHARED_DOMAIN_LIMIT = 2;
+/** One record is in at most this many suggestions; more surface once these are reviewed. */
+export const MAX_PAIRS_PER_RECORD = 3;
+/** Name similarity (Jaro-Winkler, 0..1) needed for a name-based suggestion, which also needs a corroborating field. */
+export const NAME_SIMILARITY_MIN = 0.9;
+
+/** Jaro-Winkler similarity, 0..1. */
+export function jaroWinkler(a: string, b: string): number {
+  if (!a || !b) return 0;
+  if (a === b) return 1;
+  const range = Math.max(0, Math.floor(Math.max(a.length, b.length) / 2) - 1);
+  const am: boolean[] = new Array<boolean>(a.length).fill(false);
+  const bm: boolean[] = new Array<boolean>(b.length).fill(false);
+  let matches = 0;
+  for (let i = 0; i < a.length; i++) {
+    for (let j = Math.max(0, i - range); j < Math.min(b.length, i + range + 1); j++) {
+      if (bm[j] || a[i] !== b[j]) continue;
+      am[i] = bm[j] = true;
+      matches++;
+      break;
+    }
+  }
+  if (!matches) return 0;
+  let t = 0;
+  for (let i = 0, k = 0; i < a.length; i++) {
+    if (!am[i]) continue;
+    while (!bm[k]) k++;
+    if (a[i] !== b[k]) t++;
+    k++;
+  }
+  const jaro = (matches / a.length + matches / b.length + (matches - t / 2) / matches) / 3;
+  let p = 0;
+  while (p < 4 && p < a.length && p < b.length && a[p] === b[p]) p++;
+  return jaro + p * 0.1 * (1 - jaro);
+}
+
+const HONORIFICS = new Set(['mr', 'mrs', 'ms', 'miss', 'mx', 'dr', 'prof', 'sir', 'rev']);
+const GENERATIONAL = new Set(['jr', 'sr', 'ii', 'iii', 'iv']);
+const CREDENTIALS = new Set(['phd', 'md', 'mba', 'cpa', 'cfa', 'esq', 'dds', 'dvm', 'jd', 'pmp', 'cfp', 'rn', 'msc', 'bsc', 'pharmd']);
+const isNameSuffix = (w: string) => GENERATIONAL.has(w) || CREDENTIALS.has(w);
+const nameWords = (s: string) => s.replace(/['’]/g, '').split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+
+export interface ParsedName {
+  /** Folded words, honorifics and trailing suffixes removed; digits kept ("Contact 12" ≠ "Contact 13"). */
+  tokens: string[];
+  first: string;
+  /** '' for a one-word name. */
+  last: string;
+  middle: string[];
+  /** jr, sr, ii, iii, iv or ''. */
+  gen: string;
+  /** Text in parentheses ("Pia Quill (Acme)"): a disambiguator, so two different qualifiers mean two people. */
+  qual: string;
+  full: string;
+}
+/** A person's name for matching: accents and case folded, "Last, First" read as "First Last". */
+export function parsePersonName(s: string): ParsedName {
+  const quals: string[] = [];
+  const t = fold(String(s ?? '')).replace(/\(([^)]*)\)/g, (_m, q: string) => (quals.push(nameWords(q).join(' ')), ' '));
+  const parts = t.split(',').map(nameWords);
+  const rest = parts.slice(1).filter((p) => p.length);
+  const suffixParts = rest.filter((p) => p.every(isNameSuffix));
+  const other = rest.filter((p) => !p.every(isNameSuffix));
+  let tokens = other.length === 1 ? [...other[0]!, ...parts[0]!] : [...parts[0]!, ...other.flat()];
+  tokens = [...tokens, ...suffixParts.flat()];
+  while (tokens.length > 1 && HONORIFICS.has(tokens[0]!)) tokens.shift();
+  let gen = '';
+  while (tokens.length > 1 && isNameSuffix(tokens[tokens.length - 1]!)) {
+    const w = tokens.pop()!;
+    if (GENERATIONAL.has(w) && !gen) gen = w;
+  }
+  const first = tokens[0] ?? '';
+  const last = tokens.length > 1 ? tokens[tokens.length - 1]! : '';
+  return { tokens, first, last, middle: tokens.slice(1, -1), gen, qual: quals.filter(Boolean).join(' '), full: tokens.join(' ') };
+}
+/** "rob" / "robert": equal, or one a prefix (3+ letters) of the other. */
+const firstNamesMatch = (a: string, b: string) => a === b || (a.length >= 3 && b.startsWith(a)) || (b.length >= 3 && a.startsWith(b));
+const initialMatch = (a: string, b: string) => firstNamesMatch(a, b) || ((a.length === 1 || b.length === 1) && a[0] === b[0]);
+/** Names that say these are two different people (so a shared address is a household or a team, not a duplicate). */
+function namesContradict(x: ParsedName, y: ParsedName): boolean {
+  if (x.qual && y.qual && x.qual !== y.qual) return true;
+  if (x.gen && y.gen && x.gen !== y.gen) return true;
+  if (!x.tokens.length || !y.tokens.length) return false;
+  if (x.last && y.last) return x.last !== y.last && !initialMatch(x.first, y.first);
+  const one = x.last ? y : x, two = x.last ? x : y;
+  return !two.tokens.some((w) => initialMatch(w, one.first));
+}
+/** How alike two names are, 0..1: first and last name compared separately (so "Rob" / "Robert Lyle" is not penalised for length), a little off when the middle names differ. */
+export function nameSimilarity(x: ParsedName, y: ParsedName): number {
+  if (!x.last || !y.last) return jaroWinkler(x.full, y.full);
+  const base = 0.4 * jaroWinkler(x.first, y.first) + 0.6 * jaroWinkler(x.last, y.last);
+  return x.middle.join(' ') === y.middle.join(' ') ? base : base * 0.97;
+}
+/** Names close enough to be one person, when something else corroborates it. */
+function namesAgree(x: ParsedName, y: ParsedName): boolean {
+  if (x.tokens.length < 2 || y.tokens.length < 2 || namesContradict(x, y)) return false;
+  if (x.qual !== y.qual || x.gen !== y.gen || x.last !== y.last || !firstNamesMatch(x.first, y.first)) return false;
+  if (x.middle.length && y.middle.length) return x.middle.length === y.middle.length && x.middle.every((w, i) => initialMatch(w, y.middle[i]!));
+  // A middle initial on one side only is fine ("Dana M. Whitfield"); a whole extra word may be a second surname or another person.
+  return [...x.middle, ...y.middle].every((w) => w.length === 1);
+}
+
+const WEBMAIL = new Set(['gmail.com', 'googlemail.com', 'yahoo.com', 'hotmail.com', 'outlook.com', 'icloud.com', 'aol.com', 'me.com', 'mac.com', 'live.com', 'msn.com', 'proton.me', 'protonmail.com', 'comcast.net', 'gmx.com', 'mail.com', 'yandex.com', 'zoho.com']);
+/** Sites many organizations list as their "website" (a profile page, not their own domain). */
+const HOSTING = new Set(['linkedin.com', 'facebook.com', 'fb.com', 'instagram.com', 'twitter.com', 'x.com', 'youtube.com', 'tiktok.com', 'google.com', 'sites.google.com', 'goo.gl', 'bit.ly', 'linktr.ee', 'github.com', 'medium.com', 'substack.com', 'wordpress.com', 'wix.com', 'wixsite.com', 'squarespace.com', 'weebly.com', 'blogspot.com', 'tumblr.com', 'crunchbase.com', 'wikipedia.org', 'en.wikipedia.org', 'yelp.com', 'glassdoor.com', 'indeed.com', 'angel.co', 'wellfound.com', 'eventbrite.com', 'meetup.com']);
+const PLACEHOLDER_LOCAL = /^(?:none|noemail|no-?email|no-?reply|do-?not-?reply|donotreply|unknown|null|nil|na|n-a|tbd|test|email|mail|placeholder|example|sample|x+|0+)$/;
+const ROLE_LOCAL = new Set(['info', 'contact', 'contactus', 'hello', 'hi', 'office', 'admin', 'sales', 'support', 'team', 'hr', 'careers', 'jobs', 'press', 'media', 'billing', 'accounts', 'help', 'enquiries', 'inquiries', 'general', 'reception', 'marketing', 'events', 'membership', 'members', 'webmaster', 'postmaster', 'service', 'customerservice']);
+const PLACEHOLDER_DOMAIN = new Set(['none.com', 'noemail.com', 'email.com', 'test.com', 'unknown.com', 'na.com', 'example.invalid', 'invalid']);
+const EMAIL_SHAPE = /^[^\s@<>()[\]]+@[^\s@<>()[\]]+\.[^\s@<>()[\]]{2,}$/;
+
+/** An email that identifies one person, or '' for a blank, malformed, placeholder or role address. */
+export function identifyingEmail(v: string): string {
+  const e = String(v ?? '').trim().toLowerCase().replace(/^mailto:/, '');
+  if (!EMAIL_SHAPE.test(e)) return '';
+  const [local, domain] = [e.slice(0, e.lastIndexOf('@')), e.slice(e.lastIndexOf('@') + 1)];
+  if (PLACEHOLDER_LOCAL.test(local) || ROLE_LOCAL.has(local.replace(/[._-]/g, '')) || PLACEHOLDER_DOMAIN.has(domain)) return '';
+  return e;
+}
+/** Digits of a phone number in one form (10-digit NANP gets its 1), or '' for a short or placeholder number. */
+export function identifyingPhone(v: string): string {
+  const raw = String(v ?? '').split(/;ext=|\s(?:ext\.?|x)\s?\d/i)[0] ?? '';
+  let d = raw.replace(/\D/g, '');
+  if (d.length === 10 && !raw.trim().startsWith('+')) d = `1${d}`;
+  if (d.length < 8 || d.length > 15) return '';
+  if (/^(\d)\1+$/.test(d) || /(\d)\1{6}$/.test(d) || /0123456789|1234567890/.test(d)) return '';
+  return `+${d}`;
+}
+const PHONE_CHANNELS = new Set(['phone', 'mobile', 'google_voice', 'whatsapp', 'sms', 'cell', 'work_phone', 'home_phone']);
+function hostOf(v: string | undefined): string {
+  const s = String(v ?? '').trim().toLowerCase();
+  if (!s) return '';
+  try {
+    const host = new URL(/^[a-z][a-z0-9+.-]*:\/\//.test(s) ? s : `https://${s}`).hostname.replace(/^www\./, '');
+    return host.includes('.') ? host : '';
+  } catch {
+    return '';
+  }
+}
 
 const ORG_SUFFIX = /\b(incorporated|inc|llc|llp|ltd|limited|corp|corporation|co|company|plc|gmbh)\b/g;
-const orgKey = (s: string) => fold(s).replace(/&/g, ' and ').replace(ORG_SUFFIX, ' ').replace(/[^a-z0-9]+/g, ' ').trim();
-const emailsOf = (m: Model, id: string) => (m.points.get(id) ?? []).filter((p) => p.channel === 'email').map((p) => (p.value_norm || p.value).trim().toLowerCase()).filter(Boolean);
+/** Words that on their own name no particular organization. */
+const GENERIC_ORG = new Set(['the', 'and', 'of', 'group', 'partners', 'holdings', 'consulting', 'services', 'solutions', 'capital', 'ventures', 'labs', 'lab', 'foundation', 'university', 'college', 'school', 'bank', 'church', 'team', 'agency', 'studio', 'studios', 'associates', 'international', 'global', 'media', 'systems', 'technologies', 'technology', 'tech', 'network', 'club', 'society', 'association', 'council', 'institute', 'center', 'centre', 'hospital', 'clinic', 'office', 'department', 'enterprises', 'industries', 'trust', 'fund', 'llc', 'org', 'unknown', 'none', 'na', 'n', 'a', 'tbd', 'other', 'misc', 'self', 'freelance', 'self employed', 'employed']);
+/** An organization's name for matching, with the text in parentheses kept apart as a branch qualifier. */
+function parseOrgName(s: string): { key: string; qual: string } {
+  const quals: string[] = [];
+  const t = fold(String(s ?? '')).replace(/\(([^)]*)\)/g, (_m, q: string) => (quals.push(nameWords(q).join(' ')), ' '));
+  const words = nameWords(t.replace(/&/g, ' and ').replace(ORG_SUFFIX, ' ')).filter((w, i) => !(i === 0 && w === 'the'));
+  const key = words.join(' ');
+  const usable = key.replace(/ /g, '').length >= 3 && !words.every((w) => GENERIC_ORG.has(w)) && !/^\d+$/.test(key.replace(/ /g, ''));
+  return { key: usable ? key : '', qual: quals.filter(Boolean).join(' ') };
+}
 
-/** Possible duplicate people (same email, same or similar name) and organizations (same name key or domain). */
-export function findDuplicatePairs(m: Model, dismissed: Set<string> = new Set()): DuplicatePair[] {
-  const found = new Map<string, DuplicatePair>();
-  const add = (kind: DuplicatePair['kind'], x: string, y: string, reason: string) => {
-    const a = m.entities.get(x), b = m.entities.get(y);
-    const key = pairKey(x, y);
-    if (!a || !b || x === y || dismissed.has(key) || found.has(key)) return;
-    found.set(key, a.title.localeCompare(b.title) <= 0 ? { key, kind, a, b, reason } : { key, kind, a: b, b: a, reason });
+/** Pairs Nick said are not the same (`not_duplicate` rows in contacts_enrichment). */
+export const NOT_DUPLICATE_FIELD = 'not_duplicate';
+/** Names Nick chose to keep as they are (`name_fix_skipped`, value = the name skipped). */
+export const NAME_SKIP_FIELD = 'name_fix_skipped';
+export const CLEANUP_SOURCE = 'contacts-cleanup';
+/** Every pair answered "Not the same", as pairKey()s. */
+export function notSameKeys(m: Model): Set<string> {
+  return new Set(m.enrichment.filter((x) => !x.deleted && x.field === NOT_DUPLICATE_FIELD && x.status === 'rejected' && x.value).map((x) => pairKey(x.entity, x.value)));
+}
+/** "Not the same": one rejected row, so the pair is never suggested again (synced, every device). */
+export function planNotSame(m: Model, x: string, y: string, nowIso: string): PlanWrite[] {
+  if (x === y || notSameKeys(m).has(pairKey(x, y))) return [];
+  const [entity, value] = x < y ? [x, y] : [y, x];
+  return [{ op: 'create', collection: COLLECTIONS.enrichment, data: { entity, field: NOT_DUPLICATE_FIELD, value, mode: 'set', source: CLEANUP_SOURCE, status: 'rejected', decided_at: nowIso, observed_at: nowIso } }];
+}
+
+type Cand = { kind: DuplicatePair['kind']; x: string; y: string; reason: string; evidence: string[]; score: number };
+const bump = <K, V>(map: Map<K, Set<V>>, k: K, v: V) => {
+  const s = map.get(k);
+  if (s) s.add(v);
+  else map.set(k, new Set([v]));
+};
+const pct = (n: number) => `${Math.round(n * 100)}%`;
+const sameText = (a: string | undefined, b: string | undefined) => {
+  const x = fold(String(a ?? '')).replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  return x.length >= 2 && x === fold(String(b ?? '')).replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+};
+
+function personCandidates(m: Model, dismissed: Set<string>): Cand[] {
+  const ids = [...m.personByEntity.keys()].filter((id) => {
+    const e = m.entities.get(id);
+    return !!e && e.kind === 'person' && !e.is_ghost;
+  });
+  const name = new Map(ids.map((id) => [id, parsePersonName(m.personByEntity.get(id)!.display_name || m.entities.get(id)!.title)]));
+  const emails = new Map<string, Set<string>>(), phones = new Map<string, Set<string>>(), linkedin = new Map<string, Set<string>>();
+  const workDomains = new Map<string, Set<string>>();
+  for (const id of ids) {
+    for (const c of m.points.get(id) ?? []) {
+      const v = c.value_norm || c.value;
+      if (c.channel === 'email') {
+        const e = identifyingEmail(v);
+        if (e) bump(emails, e, id);
+        const d = e.split('@')[1];
+        if (d && !WEBMAIL.has(d)) bump(workDomains, id, d);
+      } else if (PHONE_CHANNELS.has(c.channel)) {
+        const p = identifyingPhone(v);
+        if (p) bump(phones, p, id);
+      } else if (c.channel === 'linkedin') {
+        const li = parseLinkedInShare(c.value || c.value_norm);
+        if (li.ok && li.kind === 'person') bump(linkedin, li.slug.toLowerCase(), id);
+      }
+    }
+  }
+  const strong = new Map<string, { a: string; b: string; ev: string[]; reason: string }>();
+  const addStrong = (holders: Map<string, Set<string>>, reason: string, line: (v: string) => string) => {
+    for (const [v, set] of holders) {
+      if (set.size < 2 || set.size > SHARED_VALUE_LIMIT) continue;
+      const list = [...set].sort();
+      for (let i = 0; i < list.length; i++) {
+        for (let j = i + 1; j < list.length; j++) {
+          const k = pairKey(list[i]!, list[j]!);
+          const s = strong.get(k) ?? { a: list[i]!, b: list[j]!, ev: [], reason };
+          if (!s.ev.includes(line(v))) s.ev.push(line(v));
+          strong.set(k, s);
+        }
+      }
+    }
   };
-  const people = [...m.personByEntity.values()].filter((p) => m.entities.get(p.entity) && !m.entities.get(p.entity)!.is_ghost);
-  const byEmail = new Map<string, string[]>();
-  for (const p of people) for (const em of new Set(emailsOf(m, p.entity))) byEmail.set(em, [...(byEmail.get(em) ?? []), p.entity]);
-  for (const ids of byEmail.values()) for (let i = 0; i < ids.length; i++) for (let j = i + 1; j < ids.length; j++) add('person', ids[i]!, ids[j]!, 'Same email');
-  // Names: bucket by surname so this stays cheap on a few thousand people.
-  const bySurname = new Map<string, { id: string; words: string[]; org?: string }[]>();
-  for (const p of people) {
-    const words = personNameKey(p.display_name || m.entities.get(p.entity)!.title).split(' ').filter(Boolean);
-    if (!words.length) continue;
-    const last = words[words.length - 1]!;
-    bySurname.set(last, [...(bySurname.get(last) ?? []), { id: p.entity, words, org: p.current_org }]);
+  addStrong(emails, 'Same email', (v) => `Same email: ${v}`);
+  addStrong(phones, 'Same phone', (v) => `Same phone: ${v}`);
+  addStrong(linkedin, 'Same LinkedIn profile', () => 'Same LinkedIn profile');
+  const out: Cand[] = [];
+  for (const [k, s] of strong) {
+    if (dismissed.has(k)) continue;
+    const nx = name.get(s.a)!, ny = name.get(s.b)!;
+    if (namesContradict(nx, ny)) continue;
+    const sim = nameSimilarity(nx, ny);
+    const ev = [...s.ev];
+    if (nx.full && ny.full) ev.push(sim === 1 ? 'Same name' : `Name ${pct(sim)} similar`);
+    out.push({ kind: 'person', x: s.a, y: s.b, reason: s.reason, evidence: ev, score: Math.min(1, 0.9 + 0.04 * s.ev.length + 0.02 * sim) });
+  }
+  // Name-based: bucket by surname (a blocking index only), then require agreement, similarity and corroboration.
+  const bySurname = new Map<string, string[]>();
+  for (const id of ids) {
+    const n = name.get(id)!;
+    if (n.tokens.length >= 2) bySurname.set(n.last, [...(bySurname.get(n.last) ?? []), id]);
   }
   for (const list of bySurname.values()) {
     for (let i = 0; i < list.length; i++) {
       for (let j = i + 1; j < list.length; j++) {
         const x = list[i]!, y = list[j]!;
-        if (x.words.join(' ') === y.words.join(' ')) add('person', x.id, y.id, 'Same name');
-        else if (x.words.length > 1 && y.words.length > 1 && x.words[0] === y.words[0]) add('person', x.id, y.id, 'Same first and last name');
-        else if (x.words.length > 1 && y.words.length > 1 && x.words[0]![0] === y.words[0]![0] && x.org && x.org === y.org) add('person', x.id, y.id, 'Similar name, same org');
+        const k = pairKey(x, y);
+        if (strong.has(k) || dismissed.has(k)) continue;
+        const nx = name.get(x)!, ny = name.get(y)!;
+        if (!namesAgree(nx, ny)) continue;
+        const sim = nameSimilarity(nx, ny);
+        if (sim < NAME_SIMILARITY_MIN) continue;
+        const px = m.personByEntity.get(x)!, py = m.personByEntity.get(y)!;
+        const why: [string, string][] = [];
+        const orgs = currentOrgIds(m, x).filter((o) => currentOrgIds(m, y).includes(o));
+        if (orgs.length) why.push(['company', m.entities.get(orgs[0]!)?.title ?? '']);
+        const dom = [...(workDomains.get(x) ?? [])].find((d) => workDomains.get(y)?.has(d));
+        if (dom) why.push(['work email domain', dom]);
+        if (sameText(px.location, py.location)) why.push(['location', (px.location ?? '').trim()]);
+        if (px.alma_mater && px.alma_mater === py.alma_mater) why.push(['school', m.entities.get(px.alma_mater)?.title ?? '']);
+        if (sameText(px.job_title, py.job_title)) why.push(['job title', (px.job_title ?? '').trim()]);
+        if (!why.length) continue;
+        const head = sim === 1 ? 'Same name' : `Name ${pct(sim)} similar`;
+        out.push({
+          kind: 'person', x, y,
+          reason: `${sim === 1 ? 'Same' : 'Similar'} name, same ${why[0]![0]}`,
+          evidence: [`${head} + ${why.map(([w, v]) => `same ${w}${v ? ` (${v})` : ''}`).join(' + ')}`],
+          score: 0.6 + 0.25 * sim + 0.05 * Math.min(2, why.length - 1),
+        });
       }
     }
   }
+  return out;
+}
+
+function orgCandidates(m: Model, dismissed: Set<string>): Cand[] {
   const orgs = [...m.entities.values()].filter((e) => e.kind === 'organization' && !e.is_ghost);
-  const byName = new Map<string, string[]>();
-  const byDomain = new Map<string, string[]>();
+  const parsed = new Map(orgs.map((e) => [e.id, parseOrgName(e.title)]));
+  const byKey = new Map<string, Set<string>>(), byDomain = new Map<string, Set<string>>();
   for (const e of orgs) {
-    const k = orgKey(e.title);
-    if (k) byName.set(k, [...(byName.get(k) ?? []), e.id]);
-    const d = m.orgByEntity.get(e.id)?.domain?.trim().toLowerCase().replace(/^www\./, '');
-    if (d) byDomain.set(d, [...(byDomain.get(d) ?? []), e.id]);
+    const p = parsed.get(e.id)!;
+    if (p.key) bump(byKey, `${p.key}|${p.qual}`, e.id);
+    const o = m.orgByEntity.get(e.id);
+    const d = hostOf(o?.domain) || hostOf(o?.website);
+    if (d && !HOSTING.has(d) && !WEBMAIL.has(d)) bump(byDomain, d, e.id);
   }
-  for (const [map, why] of [[byName, 'Same name'], [byDomain, 'Same website']] as const) {
-    for (const ids of map.values()) for (let i = 0; i < ids.length; i++) for (let j = i + 1; j < ids.length; j++) add('organization', ids[i]!, ids[j]!, why);
+  const found = new Map<string, Cand>();
+  const add = (set: Set<string>, limit: number, reason: string, line: (x: Entity, y: Entity) => string) => {
+    if (set.size < 2 || set.size > limit) return;
+    const list = [...set].sort();
+    for (let i = 0; i < list.length; i++) {
+      for (let j = i + 1; j < list.length; j++) {
+        const x = list[i]!, y = list[j]!, k = pairKey(x, y);
+        if (dismissed.has(k)) continue;
+        const px = parsed.get(x)!, py = parsed.get(y)!;
+        if (px.qual && py.qual && px.qual !== py.qual) continue;
+        const [ex, ey] = [m.entities.get(x)!, m.entities.get(y)!].sort((p, q) => p.title.localeCompare(q.title));
+        const c = found.get(k) ?? { kind: 'organization' as const, x, y, reason, evidence: [], score: 0.9 };
+        c.evidence.push(line(ex!, ey!));
+        c.score = Math.min(1, 0.86 + 0.06 * c.evidence.length);
+        found.set(k, c);
+      }
+    }
+  };
+  for (const set of byKey.values()) add(set, SHARED_VALUE_LIMIT, 'Same name', (x, y) => `Same name: ${x.title} = ${y.title}`);
+  for (const [d, set] of byDomain) add(set, SHARED_DOMAIN_LIMIT, 'Same website', () => `Same website: ${d}`);
+  return [...found.values()];
+}
+
+/**
+ * Possible duplicates, as pairs (never chained into groups): people with the same identifying email, phone or
+ * LinkedIn profile (names not contradicting), or a very similar name plus a corroborating field; organizations
+ * with the same name once legal forms are ignored, or the same website. Pairs answered "Not the same" (and any in
+ * `dismissed`) are left out; each record is in at most MAX_PAIRS_PER_RECORD pairs, strongest kept.
+ */
+export function findDuplicatePairs(m: Model, dismissed: Set<string> = new Set()): DuplicatePair[] {
+  const skip = new Set([...dismissed, ...notSameKeys(m)]);
+  const cands = [...personCandidates(m, skip), ...orgCandidates(m, skip)].sort((p, q) => q.score - p.score || pairKey(p.x, p.y).localeCompare(pairKey(q.x, q.y)));
+  const per = new Map<string, number>();
+  const out: DuplicatePair[] = [];
+  for (const c of cands) {
+    if ((per.get(c.x) ?? 0) >= MAX_PAIRS_PER_RECORD || (per.get(c.y) ?? 0) >= MAX_PAIRS_PER_RECORD) continue;
+    per.set(c.x, (per.get(c.x) ?? 0) + 1);
+    per.set(c.y, (per.get(c.y) ?? 0) + 1);
+    const [a, b] = [m.entities.get(c.x)!, m.entities.get(c.y)!].sort((p, q) => p.title.localeCompare(q.title));
+    out.push({ key: pairKey(c.x, c.y), kind: c.kind, a: a!, b: b!, reason: c.reason, evidence: c.evidence, score: Math.round(c.score * 100) / 100 });
   }
-  return [...found.values()].sort((p, q) => p.a.title.localeCompare(q.a.title) || p.b.title.localeCompare(q.b.title));
+  return out.sort((p, q) => p.a.title.localeCompare(q.a.title) || p.b.title.localeCompare(q.b.title));
+}
+
+// ------------------------------------------------------------------ readable names (0.11.0)
+export type UnreadableName = { entity: Entity; before: string; after: string };
+const NAME_KINDS = new Set(['person', 'organization', 'project']);
+/** Names Nick chose to keep: entity → the name skipped (a new name brings the suggestion back). */
+function skippedNames(m: Model): Map<string, string> {
+  return new Map(m.enrichment.filter((x) => !x.deleted && x.field === NAME_SKIP_FIELD && x.status === 'rejected').map((x) => [x.entity, x.value]));
+}
+/** People, organizations and projects whose name (title, display name or organization name) is all lowercase or underscored. Read-only: nothing is rewritten on load. */
+export function findUnreadableNames(m: Model): UnreadableName[] {
+  const skipped = skippedNames(m);
+  const out: UnreadableName[] = [];
+  for (const e of m.entities.values()) {
+    if (!NAME_KINDS.has(e.kind)) continue;
+    const bad = [e.title, m.personByEntity.get(e.id)?.display_name, m.orgByEntity.get(e.id)?.name].find((s): s is string => typeof s === 'string' && needsReadableName(s));
+    if (!bad || skipped.get(e.id) === bad) continue;
+    out.push({ entity: e, before: bad, after: needsReadableName(e.title) ? readableName(e.title) : e.title });
+  }
+  return out.sort((a, b) => a.before.localeCompare(b.before) || a.entity.id.localeCompare(b.entity.id));
+}
+/**
+ * The writes that rename a record to `name`: its title (the old one kept as an alias when it differs by more than
+ * case, so [[old_name]] links still resolve), and the person's display name or the organization's name. Each write
+ * carries its Undo.
+ */
+export function planNameFix(m: Model, entityId: string, name: string): PlanWrite[] {
+  const e = m.entities.get(entityId);
+  const title = clean(String(name ?? '')).trim().replace(/\s+/g, ' ').slice(0, 200);
+  if (!e || !title) return [];
+  const writes: PlanWrite[] = [];
+  const old = e.title;
+  if (title !== old) {
+    const aliases = asStrings(e.aliases);
+    const keep = old.trim().toLowerCase() !== title.toLowerCase() && !aliases.some((x) => x.toLowerCase() === old.trim().toLowerCase());
+    const data: Record<string, unknown> = { title, title_key: title.toLowerCase() };
+    const undo: Record<string, unknown> = { title: old, title_key: str((e as unknown as Record<string, unknown>).title_key) || old.toLowerCase() };
+    if (keep) {
+      data.aliases = [...aliases, old];
+      undo.aliases = aliases;
+    }
+    writes.push({ op: 'update', collection: COLLECTIONS.entities, id: e.id, data, undo });
+  }
+  const follow = (v: string | undefined) => (v === undefined || v === '' ? v : v === old ? title : needsReadableName(v) ? readableName(v) : v);
+  const p = m.personByEntity.get(entityId);
+  if (p) {
+    const data: Record<string, unknown> = {}, undo: Record<string, unknown> = {};
+    const set = (k: 'display_name' | 'first_name' | 'last_name', v: string | undefined, next: string | undefined) => {
+      if (next !== undefined && next !== v) [data[k], undo[k]] = [next, v ?? ''];
+    };
+    set('display_name', p.display_name, follow(p.display_name) || (p.display_name ? undefined : title));
+    for (const k of ['first_name', 'last_name'] as const) set(k, p[k], p[k] && needsReadableName(p[k]!) ? readableName(p[k]!) : undefined);
+    if (Object.keys(data).length) writes.push({ op: 'update', collection: COLLECTIONS.people, id: p.id, data, undo });
+  }
+  const o = m.orgByEntity.get(entityId);
+  if (o) {
+    const next = follow(o.name) || (o.name ? undefined : title);
+    if (next !== undefined && next !== o.name) writes.push({ op: 'update', collection: COLLECTIONS.organizations, id: o.id, data: { name: next }, undo: { name: o.name ?? '' } });
+  }
+  return writes;
+}
+/** "Skip": keep this name as it is (one rejected row holding the name skipped). */
+export function planSkipName(m: Model, entityId: string, nowIso: string): PlanWrite[] {
+  const e = m.entities.get(entityId);
+  const bad = findUnreadableNames(m).find((x) => x.entity.id === entityId)?.before;
+  if (!e || !bad) return [];
+  const row = m.enrichment.find((x) => !x.deleted && x.entity === entityId && x.field === NAME_SKIP_FIELD);
+  const data = { value: bad, status: 'rejected', decided_at: nowIso, observed_at: nowIso };
+  if (!row) return [{ op: 'create', collection: COLLECTIONS.enrichment, data: { entity: entityId, field: NAME_SKIP_FIELD, value: bad, mode: 'set', source: CLEANUP_SOURCE, status: 'rejected', decided_at: nowIso, observed_at: nowIso } }];
+  return [{ op: 'update', collection: COLLECTIONS.enrichment, id: row.id, data, undo: { value: row.value, status: row.status, decided_at: row.decided_at ?? '', observed_at: row.observed_at ?? '' } }];
 }
 
 /** People with no email or phone, or no organization (ghosts included: they are stubs by definition). */
@@ -2260,7 +2623,8 @@ export interface WikilinkPlan {
   unresolved: string[];
   /** Edges to create to entities that already exist (stub edges are made after their stub exists). */
   addEdges: { source: string; target: string; relation: 'mentions'; origin: 'body' }[];
-  createStubs: { name: string; kind: 'person'; title: string; title_key: string; is_ghost: true }[];
+  /** 0.11.0: a readable title ("[[john_smith]]" → "John Smith"), the link text kept as an alias when it differs. */
+  createStubs: { name: string; kind: 'person'; title: string; title_key: string; is_ghost: true; aliases?: string[] }[];
   /** Only `origin: 'body'` edges that the note no longer references. */
   removeEdgeIds: string[];
 }
@@ -2270,7 +2634,7 @@ export function planWikilinkSync(m: Model, entityId: string, body: string): Wiki
   const resolved: WikilinkPlan['resolved'] = [];
   const unresolved: string[] = [];
   for (const name of names) {
-    const id = findByTitle(m, name);
+    const id = findByTitle(m, name) ?? (needsReadableName(name) ? findByTitle(m, readableName(name)) : null);
     const e = id ? m.entities.get(id) : undefined;
     if (id && e) resolved.push({ name, targetId: id, kind: e.kind });
     else unresolved.push(name);
@@ -2283,7 +2647,10 @@ export function planWikilinkSync(m: Model, entityId: string, body: string): Wiki
     if (existing.some((x) => x.target === r.targetId && x.relation === 'mentions')) continue;
     addEdges.push({ source: entityId, target: r.targetId, relation: 'mentions', origin: 'body' });
   }
-  const createStubs = unresolved.map((name) => ({ name, kind: 'person' as const, title: name, title_key: name.toLowerCase(), is_ghost: true as const }));
+  const createStubs = unresolved.map((name) => {
+    const title = readableName(name);
+    return { name, kind: 'person' as const, title, title_key: title.toLowerCase(), is_ghost: true as const, ...(title.toLowerCase() !== name.toLowerCase() ? { aliases: [name] } : {}) };
+  });
   const removeEdgeIds = existing.filter((x) => x.origin === 'body' && !wanted.has(x.target)).map((x) => x.id);
   return { resolved, unresolved, addEdges, createStubs, removeEdgeIds };
 }

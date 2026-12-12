@@ -56,47 +56,38 @@ import { classifyShared, parsePaste } from './parser.ts';
 import { importPlan, importSummary, TOPIC_EXPORT } from './bridge.ts';
 import { readBarcode } from './upc.ts';
 import {
-  boardGroups,
-  CELL_TEXT,
-  coverage,
-  dishLine,
   draftOfEvent,
   emptyEventDraft,
   eventBlocker,
   eventRecord,
-  EVENT_COURSES,
+  eventShopping,
   EVENT_LIMITS,
-  EVENT_STATUSES,
   EVENTS_COLLECTION,
+  GROCERIES_MAX_ITEMS,
   GUESTS_COLLECTION,
   groceryPayload,
-  GUEST_RESTRICTIONS,
-  isLowFodmap,
   isStaple,
+  itemKind,
+  itemMeta,
   ITEMS_COLLECTION,
-  LOW_FODMAP_IDS,
   lineText,
-  matrixByGuest,
   menuPayload,
   mergeIngredients,
-  nextSortOrder,
+  nextOrder,
   normalizeEvent,
   normalizeGuest,
   normalizeItem,
-  reorder,
-  restrictionWords,
+  parseQty,
+  productWrite,
+  recipeItemRecord,
   sortEvents,
-  suggestedServings,
-  summarize,
   TOPIC_GROCERIES_SEND,
   TOPIC_MENU_SEND,
-  UNDO_MS,
-  type DishStatus,
-  type EventCourse,
   type EventDraft,
   type EventItem,
   type GatheringEvent,
   type Guest,
+  type ProductPick,
 } from './events.ts';
 
 const sa = connect({ appId: 'recipes' });
@@ -177,11 +168,15 @@ interface Cook {
 type Screen = { kind: 'library' } | { kind: 'cook' } | { kind: 'review' } | { kind: 'settings' } | { kind: 'events' } | { kind: 'event' };
 
 let events: GatheringEvent[] = [];
-let dishes: EventItem[] = [];
-let guests: Guest[] = [];
+let eventItems: EventItem[] = [];
+/** 0.1/0.2 guest rows: not shown any more, read only so deleting an event deletes them too. */
+let guestRows: Guest[] = [];
 let eventsLoaded = false;
 let eventId = '';
-/** Where the Cook View's back button goes (the Library, or the gathering it was opened from). */
+/** Per visit of an event screen: makes its Add to shopping list idempotent (transferId). */
+let sendNonce = '';
+let sending = false;
+/** Where the Cook View's back button goes (the Library, or the event it was opened from). */
 let returnTo: Screen = { kind: 'library' };
 /** False once the shell says the durable bus is not available on this version (B5.3). */
 let sendAvailable = true;
@@ -958,7 +953,7 @@ function cookView(r: Recipe, c: Cook): HTMLElement {
   return h(
     'div',
     { class: 'view', 'data-testid': 'cook' },
-    h('div', { class: 'bar' }, btn(returnTo.kind === 'event' ? '← Gathering' : '← Recipes', () => go(returnTo, returnTo.kind === 'event' ? `dish-${dishes.find((d) => d.recipe_id === r.id && d.event_id === eventId)?.id ?? ''}` : `row-${r.id}`), 'raised', { 'data-testid': 'back' })),
+    h('div', { class: 'bar' }, btn(returnTo.kind === 'event' ? '← Event' : '← Recipes', () => go(returnTo, returnTo.kind === 'event' ? `item-${eventItems.find((d) => d.recipe_id === r.id && d.event_id === eventId)?.id ?? ''}` : `row-${r.id}`), 'raised', { 'data-testid': 'back' })),
     h('div', { class: 'bar' }, title(r.title), btn(r.favorite ? '★ Favorite' : '☆ Favorite', () => void toggleFavorite(r), 'raised', { 'aria-pressed': String(r.favorite), 'data-testid': 'favorite' })),
     sourceLine,
     meta ? h('p', { class: 'muted' }, meta) : null,
@@ -1000,13 +995,13 @@ function cookView(r: Recipe, c: Cook): HTMLElement {
     h(
       'div',
       { class: 'card' },
-      h('h2', null, 'EatWell and gatherings'),
+      h('h2', null, 'EatWell and events'),
       h(
         'div',
         { class: 'row' },
         sendAvailable ? btn('Send to Menu', () => openMenuSend({ title: r.title, date: '', rows: [{ recipeId: r.id, name: r.title, servings: Math.max(1, Math.round(shown)) }], scope: `recipe-${r.id}`, ideas: [] }), 'raised', { 'data-testid': 'send-menu', 'data-fk': 'send-menu' }) : null,
         sendAvailable ? btn('Send to Groceries', () => openGrocerySend({ label: r.title, scope: `recipe-${r.id}`, dishes: [{ key: r.id, title: r.title, recipe: r, servings: Math.max(1, Math.round(shown)), group: 'confirmed' }] }), 'raised', { 'data-testid': 'send-groceries', 'data-fk': 'send-groceries' }) : null,
-        btn('Add to Event', () => openAddToEvent(r, Math.max(1, Math.round(shown))), 'raised', { 'data-testid': 'add-to-event', 'data-fk': 'add-to-event' }),
+        btn('Add to Event', () => openAddToEvent(r), 'raised', { 'data-testid': 'add-to-event', 'data-fk': 'add-to-event' }),
       ),
       sendAvailable ? null : h('p', { class: 'muted small' }, 'Sending to EatWell is not available on this version.'),
     ),
@@ -1103,17 +1098,20 @@ function settingsView(): HTMLElement {
   );
 }
 
-// ------------------------------------------------------------------ Events tab: gatherings (RB-5)
+// ------------------------------------------------------------------ Events tab (RB-5, simplified in 0.3.0)
+// The whole flow: New event (name, date, headcount) → Add item (a recipe from the book, scaled to the headcount, or a
+// product by name, UPC lookup, camera scan or the server's product search) → Add to shopping list (one durable
+// `recipes.groceries.send` to EatWell, UPCs included). Guests, the Confirmed/Maybe board, courses and the menu send of
+// 0.1/0.2 are gone; their rows are kept, and older items still show and still count (unless a guest brings them).
 
 const evById = (id: string): GatheringEvent | undefined => events.find((e) => e.id === id);
-const dishesOf = (id: string): EventItem[] => dishes.filter((d) => d.event_id === id);
-const guestsOf = (id: string): Guest[] => guests.filter((g) => g.event_id === id);
+const itemsOf = (id: string): EventItem[] => eventItems.filter((d) => d.event_id === id).sort((a, b) => a.sort_order - b.sort_order);
 const todayYmd = (): string => {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 };
 const longDate = (ymd: string): string => (ymd ? new Date(`${ymd}T12:00:00`).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }) : 'No date');
-const STATUS_WORD: Record<string, string> = { planning: 'Planning', finalized: 'Finalized', archived: 'Archived' };
+const people = (n: number | null): string => (n ? `${n} ${n === 1 ? 'person' : 'people'}` : 'No headcount');
 
 function tabBar(active: 'recipes' | 'events'): HTMLElement {
   return h(
@@ -1138,25 +1136,28 @@ async function write(p: Promise<unknown>): Promise<boolean> {
 
 function eventsView(): HTMLElement {
   const { upcoming, past } = sortEvents(events, todayYmd());
-  const row = (e: GatheringEvent) =>
-    h(
+  const row = (e: GatheringEvent) => {
+    const n = itemsOf(e.id).length;
+    return h(
       'li',
       null,
       h(
         'button',
         { type: 'button', class: 'recipe-row', 'data-fk': `ev-${e.id}`, 'data-testid': 'event-row', onclick: () => openEvent(e.id) },
         h('span', { class: 'title' }, e.title),
-        h('span', { class: 'muted small' }, [longDate(e.date), e.headcount ? `${e.headcount} guests` : 'Set headcount', STATUS_WORD[e.status]].join(' · ')),
+        h('span', { class: 'muted small' }, [longDate(e.date), people(e.headcount), `${n} ${n === 1 ? 'item' : 'items'}`].join(' · ')),
       ),
     );
+  };
   return h(
     'div',
     { class: 'view', 'aria-busy': String(!eventsLoaded), 'data-testid': 'events' },
-    h('div', { class: 'bar' }, title('Events'), btn('+ New gathering', () => openEventForm(), 'primary', { 'data-testid': 'new-event', 'data-fk': 'new-event' })),
+    h('div', { class: 'bar' }, title('Events'), btn('+ New event', () => openEventForm(), 'primary', { 'data-testid': 'new-event', 'data-fk': 'new-event' })),
+    h('p', { class: 'muted small' }, 'Plan what to buy for a party: add recipes and products, then put it all on EatWell’s shopping list.'),
     !eventsLoaded
-      ? h('p', { class: 'muted' }, 'Loading gatherings…')
+      ? h('p', { class: 'muted' }, 'Loading events…')
       : events.length === 0
-        ? h('div', { class: 'card' }, h('p', null, 'No gatherings yet.'), btn('New gathering', () => openEventForm(), 'primary'))
+        ? h('p', { class: 'muted' }, 'No events yet.')
         : h(
             'div',
             { class: 'view' },
@@ -1171,6 +1172,8 @@ function eventsView(): HTMLElement {
 
 function openEvent(id: string): void {
   eventId = id;
+  // A new nonce per visit: a double tap or a retry of the same list is one transfer; coming back later sends again.
+  sendNonce = Date.now().toString(36);
   go({ kind: 'event' });
 }
 
@@ -1196,6 +1199,7 @@ function sheet(opener: string, draw: (kids: Child[], close: () => void, redraw: 
 const dlgTitle = (text: string, close?: () => void): HTMLElement =>
   h('div', { class: 'bar' }, h('h2', { id: 'dlg-title', tabindex: '-1' }, text), close ? btn('✕', close, 'raised', { 'aria-label': 'Close', 'data-testid': 'dlg-close' }) : null);
 
+/** New event, or edit one: name, date, headcount. Nothing else. */
 function openEventForm(existing?: GatheringEvent): void {
   const d: EventDraft = existing ? draftOfEvent(existing) : emptyEventDraft();
   let confirmDelete = false;
@@ -1204,51 +1208,54 @@ function openEventForm(existing?: GatheringEvent): void {
     const why = eventBlocker(d);
     const field = (id: string, label: string, el: HTMLElement) => h('div', { class: 'field' }, h('label', { for: id }, label), el);
     kids.push(
-      dlgTitle(existing ? 'Edit gathering' : 'New gathering', close),
-      field('ev-title', 'Name (required)', h('input', { id: 'ev-title', type: 'text', value: d.title, maxLength: EVENT_LIMITS.title, 'data-dlg': 'title', 'data-testid': 'ev-title', oninput: (e: Event) => ((d.title = (e.target as HTMLInputElement).value), refresh()) })),
+      dlgTitle(existing ? 'Edit event' : 'New event', close),
+      field('ev-title', 'Event name', h('input', { id: 'ev-title', type: 'text', value: d.title, maxLength: EVENT_LIMITS.title, autocomplete: 'off', 'data-dlg': 'title', 'data-testid': 'ev-title', oninput: (e: Event) => ((d.title = (e.target as HTMLInputElement).value), refresh()) })),
       field('ev-date', 'Date', h('input', { id: 'ev-date', type: 'date', value: d.date, 'data-testid': 'ev-date', oninput: (e: Event) => ((d.date = (e.target as HTMLInputElement).value), refresh()) })),
-      field('ev-head', 'Headcount (1 to 200, optional)', h('input', { id: 'ev-head', type: 'text', inputMode: 'numeric', value: d.headcount, 'data-testid': 'ev-headcount', 'aria-invalid': String(Boolean(d.headcount.trim() && eventBlocker({ ...d, title: 'x' }))), oninput: (e: Event) => ((d.headcount = (e.target as HTMLInputElement).value), refresh()) })),
-      field('ev-status', 'Status', h('select', { id: 'ev-status', onchange: (e: Event) => (d.status = (e.target as HTMLSelectElement).value as EventDraft['status']) }, ...EVENT_STATUSES.map((s) => h('option', { value: s, selected: d.status === s }, STATUS_WORD[s]!)))),
-      field('ev-notes', 'Notes', h('textarea', { id: 'ev-notes', rows: 3, maxLength: EVENT_LIMITS.notes, value: d.notes, oninput: (e: Event) => (d.notes = (e.target as HTMLTextAreaElement).value) })),
-      h('p', { class: 'error', role: 'alert', id: 'ev-reason' }, why ?? ''),
+      field('ev-head', 'Headcount (people)', h('input', { id: 'ev-head', type: 'text', inputMode: 'numeric', value: d.headcount, autocomplete: 'off', 'data-testid': 'ev-headcount', oninput: (e: Event) => ((d.headcount = (e.target as HTMLInputElement).value), refresh()) })),
+      h('p', { class: 'muted small' }, 'Recipes you add are scaled to the headcount.'),
+      h('p', { class: 'error', role: 'status', id: 'ev-reason', 'data-testid': 'ev-reason' }, why ?? ''),
       h(
         'div',
         { class: 'row' },
         btn('Cancel', close, 'raised'),
-        h('button', {
-          type: 'button',
-          class: 'primary',
-          id: 'ev-save',
-          'data-testid': 'ev-save',
-          disabled: why !== null || saving,
-          onclick: async () => {
-            if (eventBlocker(d) || saving) return;
-            saving = true;
-            if (existing) {
-              const ok = await write(sa.data.update(EVENTS_COLLECTION, existing.id, eventRecord(d)));
-              if (ok) events = events.map((e) => (e.id === existing.id ? normalizeEvent({ ...e, ...eventRecord(d), id: e.id }) : e));
-              close();
-              rerender('edit-event');
-            } else {
-              try {
-                const res = await sa.data.create<Record<string, unknown>>(EVENTS_COLLECTION, eventRecord(d));
-                const created = normalizeEvent(res.record);
-                events = [...events.filter((e) => e.id !== created.id), created];
+        h(
+          'button',
+          {
+            type: 'button',
+            class: 'primary',
+            id: 'ev-save',
+            'data-testid': 'ev-save',
+            disabled: why !== null || saving,
+            onclick: async () => {
+              if (eventBlocker(d) || saving) return;
+              saving = true;
+              if (existing) {
+                const ok = await write(sa.data.update(EVENTS_COLLECTION, existing.id, eventRecord(d)));
+                if (ok) events = events.map((e) => (e.id === existing.id ? normalizeEvent({ ...e, ...eventRecord(d), id: e.id }) : e));
                 close();
-                openEvent(created.id);
-              } catch (err) {
-                saving = false;
-                if (errCode(err) === 'OFFLINE_QUEUED') close();
-                else toast('Could not save that change. It will retry.', 'error');
+                rerender('edit-event');
+              } else {
+                try {
+                  const res = await sa.data.create<Record<string, unknown>>(EVENTS_COLLECTION, { ...eventRecord(d), status: 'planning', notes: '' });
+                  const created = normalizeEvent(res.record);
+                  events = [...events.filter((e) => e.id !== created.id), created];
+                  close();
+                  openEvent(created.id);
+                } catch (err) {
+                  saving = false;
+                  if (errCode(err) === 'OFFLINE_QUEUED') close();
+                  else toast('Could not save that change. It will retry.', 'error');
+                }
               }
-            }
+            },
           },
-        }, 'Save'),
+          existing ? 'Save' : 'Create event',
+        ),
       ),
       existing
         ? confirmDelete
-          ? h('div', { role: 'alertdialog', 'aria-label': 'Delete gathering?', class: 'card' }, h('p', null, `Delete “${existing.title}” with its dishes and guests?`), h('div', { class: 'row' }, btn('Keep it', () => ((confirmDelete = false), redraw('title')), 'raised'), btn('Delete', () => void deleteEvent(existing, close), 'danger', { 'data-testid': 'ev-confirm-delete' })))
-          : btn('Delete gathering', () => ((confirmDelete = true), redraw()), 'danger', { 'data-testid': 'ev-delete' })
+          ? h('div', { role: 'alertdialog', 'aria-label': 'Delete event?', class: 'card' }, h('p', null, `Delete “${existing.title}” and its items?`), h('div', { class: 'row' }, btn('Keep it', () => ((confirmDelete = false), redraw('title')), 'raised'), btn('Delete', () => void deleteEvent(existing, close), 'danger', { 'data-testid': 'ev-confirm-delete' })))
+          : btn('Delete event', () => ((confirmDelete = true), redraw()), 'danger', { 'data-testid': 'ev-delete' })
         : null,
     );
     function refresh(): void {
@@ -1262,190 +1269,122 @@ function openEventForm(existing?: GatheringEvent): void {
 }
 
 async function deleteEvent(e: GatheringEvent, close: () => void): Promise<void> {
-  const own = [...dishesOf(e.id).map((d) => [ITEMS_COLLECTION, d.id] as const), ...guestsOf(e.id).map((g) => [GUESTS_COLLECTION, g.id] as const)];
+  const own = [...itemsOf(e.id).map((d) => [ITEMS_COLLECTION, d.id] as const), ...guestRows.filter((g) => g.event_id === e.id).map((g) => [GUESTS_COLLECTION, g.id] as const)];
   const ok = await write(Promise.all([...own.map(([c, id]) => sa.data.delete(c, id)), sa.data.delete(EVENTS_COLLECTION, e.id)]));
   if (!ok) return;
   events = events.filter((x) => x.id !== e.id);
-  dishes = dishes.filter((d) => d.event_id !== e.id);
-  guests = guests.filter((g) => g.event_id !== e.id);
+  eventItems = eventItems.filter((d) => d.event_id !== e.id);
+  guestRows = guestRows.filter((g) => g.event_id !== e.id);
   close();
-  toast('Gathering deleted');
+  toast('Event deleted');
   go({ kind: 'events' }, 'new-event');
 }
 
-// ------------------------------------------------------------------ the gathering screen: summary, cautions, board
+// ------------------------------------------------------------------ the event screen: items, then one action
 
 function eventView(ev: GatheringEvent): HTMLElement {
-  const its = dishesOf(ev.id);
-  const gs = guestsOf(ev.id);
-  const recipeOf = (id: string) => recipeById(id);
-  const sum = summarize(its, ev.headcount);
-  const cov = coverage(its, gs, recipeOf);
-  const restricted = gs.filter((g) => g.avoid_ids.length);
-  const sectionOf = (status: DishStatus, heading: string, emptyText: string): HTMLElement => {
-    const groups = boardGroups(its, status);
-    const count = its.filter((i) => i.status === status).length;
+  const its = itemsOf(ev.id);
+  const shop = eventShopping(its, recipeById, ev.headcount);
+  const itemRow = (it: EventItem) => {
+    const recipe = it.recipe_id ? recipeById(it.recipe_id) : undefined;
+    const kind = itemKind(it);
     return h(
-      'section',
-      { class: 'sectionbox', 'aria-labelledby': `h-${status}`, 'data-testid': `section-${status}` },
-      h('h2', { id: `h-${status}` }, `${heading} (${count})`),
-      groups.length
-        ? h('div', { class: 'view' }, ...groups.map((g) => h('div', { class: 'view', role: 'group', 'aria-label': g.course }, h('h3', null, g.course), ...g.items.map((i) => dishCard(i, gs, recipeOf, ev)))))
-        : h('p', { class: 'muted', 'data-testid': `empty-${status}` }, emptyText),
-      btn('+ Add dish', () => openDishDialog(ev, status), 'raised', { 'data-fk': `add-dish-${status}`, 'data-testid': `add-dish-${status}` }),
+      'li',
+      { class: 'dish event-item', 'data-testid': 'event-item', 'data-kind': kind },
+      h(
+        'div',
+        { class: 'row' },
+        h(
+          'div',
+          { class: 'grow' },
+          recipe
+            ? h('button', { type: 'button', class: 'title-btn', 'data-fk': `item-${it.id}`, onclick: () => openCook(recipe.id, { kind: 'event' }) }, it.title)
+            : h('p', { class: 'title', style: 'font-weight:700;overflow-wrap:anywhere' }, it.title),
+          h('p', { class: 'muted small', 'data-testid': 'item-meta' }, itemMeta(it, recipe, ev.headcount)),
+        ),
+        kind === 'product'
+          ? h('input', {
+              type: 'text',
+              inputMode: 'numeric',
+              value: String(it.servings ?? 1),
+              style: 'width:4.5rem;text-align:center',
+              'aria-label': `How many ${it.title}`,
+              'data-testid': 'item-qty',
+              onchange: (e: Event) => {
+                const el = e.target as HTMLInputElement;
+                const n = parseQty(el.value);
+                if (n === null) {
+                  el.value = String(it.servings ?? 1);
+                  return toast(`Quantity is a whole number from 1 to ${EVENT_LIMITS.qtyMax}.`, 'error');
+                }
+                eventItems = eventItems.map((x) => (x.id === it.id ? { ...x, servings: n } : x));
+                void write(sa.data.update(ITEMS_COLLECTION, it.id, { servings: n }));
+              },
+            })
+          : null,
+        btn('×', () => void removeItem(it), 'raised', { 'aria-label': `Remove ${it.title}`, 'data-testid': 'item-remove' }),
+      ),
     );
   };
-  const confirmedLinked = its.filter((i) => i.status === 'confirmed' && i.recipe_id && recipeById(i.recipe_id));
+  const n = shop.lines.length;
   return h(
     'div',
     { class: 'view', 'data-testid': 'event' },
     h('div', { class: 'bar' }, btn('← Events', () => go({ kind: 'events' }, `ev-${ev.id}`), 'raised', { 'data-testid': 'back-events' }), btn('Edit', () => openEventForm(ev), 'raised', { 'data-fk': 'edit-event', 'data-testid': 'edit-event' })),
     title(ev.title),
-    h('p', { class: 'muted' }, [longDate(ev.date), ev.headcount ? `${ev.headcount} guests` : 'Set headcount', STATUS_WORD[ev.status]].join(' · ')),
-    ev.status === 'finalized' ? h('p', { class: 'notice' }, 'ⓘ This gathering is finalized.') : null,
-    ev.notes ? h('p', null, ev.notes) : null,
-    h(
-      'details',
-      { open: true, class: 'card', 'data-testid': 'summary' },
-      h('summary', { style: 'min-height:48px;display:flex;align-items:center;font-weight:700' }, 'Summary'),
-      h('p', null, `Confirmed ${sum.confirmed} · Maybe ${sum.maybe}`),
-      h('p', null, sum.headcount ? `Planned servings ${sum.planned} of ${sum.headcount} guests  ${sum.short ? `△ Short by ${Math.ceil(sum.short)}` : '⊙ ok'}` : `Planned servings ${sum.planned} · Set headcount to compare`),
-      h(
-        'div',
-        { 'aria-live': 'polite', 'data-testid': 'coverage' },
-        restricted.length === 0
-          ? h('p', { class: 'muted' }, 'Coverage: add guest cautions to check coverage.')
-          : cov.gaps.length
-            ? h('ul', { class: 'flagslist' }, ...cov.gaps.map((g) => h('li', { class: 'cell-conflict' }, `✕ ${g.guest} has 0 safe ${g.course === 'Main' ? 'Mains' : `${g.course} dishes`}${g.total ? ` (of ${g.total} confirmed)` : ''}`)))
-            : h('p', null, '⊙ Every restricted guest has a safe option in each course'),
-      ),
-      h('p', { class: 'muted small' }, 'Flagged by ingredient scan; never a promise that food is safe to serve.'),
-    ),
+    h('p', { class: 'muted', 'data-testid': 'event-meta' }, [longDate(ev.date), people(ev.headcount)].join(' · ')),
+    ev.notes ? h('p', { class: 'muted small' }, ev.notes) : null,
     h(
       'section',
-      { class: 'card', 'aria-labelledby': 'h-guests' },
-      h('h2', { id: 'h-guests' }, `Guest dietary cautions (${gs.length})`),
-      h('p', { class: 'muted small' }, NUTRITION_DISCLAIMER),
-      gs.length ? h('ul', { class: 'list', 'data-testid': 'guest-list' }, ...gs.map((g) => h('li', null, h('span', { class: 'title' }, g.name), h('span', { class: 'muted small' }, ` · ${g.avoid_ids.length ? restrictionWords(g.avoid_ids).join(', ') : 'No restrictions'}`)))) : h('p', { class: 'muted' }, 'No guests added.'),
-      h('div', { class: 'row' }, btn('Manage guests', () => openGuests(ev), 'raised', { 'data-fk': 'manage-guests', 'data-testid': 'manage-guests' }), btn('View matrix', () => openMatrix(ev), 'raised', { 'data-fk': 'view-matrix', 'data-testid': 'view-matrix', disabled: restricted.length === 0 })),
+      { class: 'card', 'aria-labelledby': 'h-items' },
+      h('h2', { id: 'h-items' }, `Items (${its.length})`),
+      its.length ? h('ul', { class: 'list', 'data-testid': 'event-items' }, ...its.map(itemRow)) : h('p', { class: 'muted' }, 'Nothing yet. Add a recipe or a product.'),
+      btn('+ Add item', () => openAddItem(ev), 'raised wide', { 'data-fk': 'add-item', 'data-testid': 'add-item' }),
     ),
-    h('div', { class: `board${document.documentElement.clientWidth >= 720 ? ' wide' : ''}` }, sectionOf('confirmed', 'Confirmed', 'Nothing confirmed yet.'), sectionOf('maybe', 'Maybe', 'No ideas yet.')),
+    shop.skipped.length ? h('p', { class: 'muted small', 'data-testid': 'skipped' }, `Not added: ${shop.skipped.join(', ')}.`) : null,
     sendAvailable
-      ? h(
-          'div',
-          { class: 'card' },
-          h('h2', null, 'Send to EatWell'),
-          btn('Send confirmed menu to EatWell', () => openEventMenuSend(ev), 'primary', { 'data-fk': 'send-menu', 'data-testid': 'send-menu', disabled: confirmedLinked.length === 0 && its.every((i) => i.status !== 'confirmed') }),
-          btn('Send confirmed ingredients to Groceries', () => openEventGrocerySend(ev), 'primary', { 'data-fk': 'send-groceries', 'data-testid': 'send-groceries' }),
-        )
+      ? btn(n ? `Add to shopping list (${n} ${n === 1 ? 'item' : 'items'})` : 'Add to shopping list', () => void sendEvent(ev), 'primary wide', { 'data-fk': 'shop-send', 'data-testid': 'shop-send', disabled: n === 0 || sending, 'aria-busy': String(sending) })
       : h('p', { class: 'muted small' }, 'Sending to EatWell is not available on this version.'),
   );
 }
 
-function dishCard(it: EventItem, gs: Guest[], recipeOf: (id: string) => Recipe | undefined, ev: GatheringEvent): HTMLElement {
-  const recipe = it.recipe_id ? recipeOf(it.recipe_id) : undefined;
-  const line = dishLine(it, gs, recipeOf);
-  const to: DishStatus = it.status === 'confirmed' ? 'maybe' : 'confirmed';
-  const kind = it.recipe_id ? 'Recipe' : 'Idea';
-  const factor = recipe && it.servings ? it.servings / (recipe.yield_servings ?? it.servings) : null;
-  const meta = [kind, it.servings ? `${factor && recipe?.yield_servings ? `${round(factor, 2)}× · ` : ''}${it.servings} servings` : '', it.bringing ? `${it.bringing} brings it` : 'Host'].filter(Boolean).join(' · ');
-  const tagged = it.manual_triggers.map((t) => `△ ${triggerLabel(t)}? (your tag)`);
-  const hasMissing = Boolean(it.recipe_id && !recipe);
-  return h(
-    'article',
-    { class: `dish ${line.worst === 'conflict' || line.worst === 'caution' ? line.worst : ''}`, 'aria-labelledby': `dt-${it.id}`, 'data-testid': 'dish', 'data-status': it.status },
-    h('h4', { id: `dt-${it.id}` }, h('button', { type: 'button', class: 'title-btn', 'data-fk': `dish-${it.id}`, 'data-testid': 'dish-title', onclick: () => (recipe ? openCook(recipe.id, { kind: 'event' }) : openDishEdit(ev, it)) }, it.title)),
-    h('p', { class: 'muted small' }, meta),
-    hasMissing ? h('p', { class: 'muted small' }, 'ⓘ This recipe is not on this phone yet.') : null,
-    h('p', { class: line.worst === 'conflict' ? 'cell-conflict' : line.worst === 'caution' ? 'cell-caution' : '', 'data-testid': 'dish-line' }, line.text),
-    ...tagged.map((t) => h('p', { class: 'small cell-caution' }, t)),
-    line.details.length || it.notes
-      ? h('details', null, h('summary', null, 'Details'), ...line.details.map((d) => h('p', { class: 'small' }, d)), it.notes ? h('p', { class: 'small' }, it.notes) : null)
-      : null,
-    h(
-      'div',
-      { class: 'row' },
-      btn(to === 'confirmed' ? 'Move to Confirmed' : 'Move to Maybe', () => moveDish(it, to), 'raised', { 'data-testid': 'move', 'aria-label': `${to === 'confirmed' ? 'Move to Confirmed' : 'Move to Maybe'}: ${it.title}` }),
-      btn('⋯', () => openDishOptions(ev, it), 'raised', { 'aria-label': `More options for ${it.title}`, 'data-fk': `opts-${it.id}`, 'data-testid': 'dish-more' }),
-    ),
-  );
-}
-
-const patchDish = (id: string, patch: Partial<EventItem>): void => {
-  dishes = dishes.map((d) => (d.id === id ? { ...d, ...patch } : d));
-};
-
-/** Promote / demote with an 8 s Undo toast; focus follows the dish into its new section (B4.2). */
-function moveDish(it: EventItem, to: DishStatus): void {
-  const prev = { status: it.status, sort_order: it.sort_order };
-  const next = { status: to, sort_order: nextSortOrder(dishesOf(it.event_id).filter((d) => d.id !== it.id), to, it.course) };
-  patchDish(it.id, next);
-  rerender(`dish-${it.id}`);
-  void write(sa.data.update(ITEMS_COLLECTION, it.id, next));
-  toast(`Moved “${it.title}” to ${to === 'confirmed' ? 'Confirmed' : 'Maybe'}.`, 'ok', {
-    label: 'Undo',
-    ms: UNDO_MS,
-    run: () => {
-      patchDish(it.id, prev);
-      rerender(`dish-${it.id}`);
-      void write(sa.data.update(ITEMS_COLLECTION, it.id, prev));
-    },
-  });
-}
-
-function openDishOptions(ev: GatheringEvent, it: EventItem): void {
-  sheet(`opts-${it.id}`, (kids, close) => {
-    const act = (label: string, run: () => void, cls = 'wide') => btn(label, () => (close(), run()), cls, { 'data-testid': `opt-${label.toLowerCase().replace(/[^a-z]+/g, '-')}` });
-    kids.push(
-      dlgTitle(it.title, close),
-      act('Edit servings, who brings it, notes and tags', () => openDishEdit(ev, it)),
-      act('Move up', () => void reorderDish(it, -1)),
-      act('Move down', () => void reorderDish(it, 1)),
-      act('Remove from gathering', () => void removeDish(it), 'wide danger'),
-    );
-  });
-}
-
-async function reorderDish(it: EventItem, by: -1 | 1): Promise<void> {
-  const swaps = reorder(dishesOf(it.event_id), it.id, by);
-  if (!swaps) return toast(by < 0 ? 'Already first in its course.' : 'Already last in its course.');
-  for (const s of swaps) patchDish(s.id, { sort_order: s.sort_order });
-  rerender(`dish-${it.id}`);
-  await write(Promise.all(swaps.map((s) => sa.data.update(ITEMS_COLLECTION, s.id, { sort_order: s.sort_order }))));
-}
-
-async function removeDish(it: EventItem): Promise<void> {
+async function removeItem(it: EventItem): Promise<void> {
   const keep = { ...it };
-  dishes = dishes.filter((d) => d.id !== it.id);
-  rerender('add-dish-confirmed');
+  eventItems = eventItems.filter((d) => d.id !== it.id);
+  rerender('add-item');
   if (!(await write(sa.data.delete(ITEMS_COLLECTION, it.id)))) {
-    dishes = [...dishes, keep];
+    eventItems = [...eventItems, keep];
     rerender();
     return;
   }
   toast(`Removed “${it.title}”.`);
 }
 
-// ------------------------------------------------------------------ add / edit a dish
-
-const itemRecord = (e: Omit<EventItem, 'id'>): Record<string, unknown> => ({
-  event_id: e.event_id,
-  status: e.status,
-  course: e.course,
-  title: e.title.slice(0, EVENT_LIMITS.title),
-  bringing: e.bringing.slice(0, EVENT_LIMITS.bringing),
-  manual_triggers: e.manual_triggers,
-  notes: e.notes.slice(0, EVENT_LIMITS.dishNotes),
-  sort_order: e.sort_order,
-  ...(e.recipe_id ? { recipe_id: e.recipe_id } : {}),
-  ...(e.servings ? { servings: e.servings } : {}),
-});
-
-async function createDish(e: Omit<EventItem, 'id'>): Promise<EventItem | null> {
+/** The one action: everything the event needs onto EatWell's shopping list, over the durable bus. */
+async function sendEvent(ev: GatheringEvent): Promise<void> {
+  if (sending) return;
+  const { lines } = eventShopping(itemsOf(ev.id), recipeById, ev.headcount);
+  if (lines.length > GROCERIES_MAX_ITEMS) return toast(`At most ${GROCERIES_MAX_ITEMS} items per send. Remove some items.`, 'error');
+  const payload = groceryPayload(lines, ev.title, sendNonce, ev.id);
+  if (!payload) return;
+  sending = true;
+  rerender('shop-send');
   try {
-    const res = await sa.data.create<Record<string, unknown>>(ITEMS_COLLECTION, itemRecord(e));
+    await sa.bus.emit(TOPIC_GROCERIES_SEND, payload as unknown as Record<string, unknown>, { transferId: payload.transferId });
+    afterSend(`Added ${payload.items.length} ${payload.items.length === 1 ? 'item' : 'items'} to EatWell’s shopping list.`, 'groceries');
+  } catch (err) {
+    toast(sendFailure(err), 'error');
+  } finally {
+    sending = false;
+    rerender('shop-send');
+  }
+}
+
+async function createItem(record: Record<string, unknown>): Promise<EventItem | null> {
+  try {
+    const res = await sa.data.create<Record<string, unknown>>(ITEMS_COLLECTION, record);
     const made = normalizeItem(res.record);
-    dishes = [...dishes.filter((d) => d.id !== made.id), made];
+    eventItems = [...eventItems.filter((d) => d.id !== made.id), made];
     return made;
   } catch (err) {
     if (errCode(err) !== 'OFFLINE_QUEUED') toast('Could not save that change. It will retry.', 'error');
@@ -1453,219 +1392,235 @@ async function createDish(e: Omit<EventItem, 'id'>): Promise<EventItem | null> {
   }
 }
 
-const courseFor = (r: Recipe | undefined): EventCourse => ((EVENT_COURSES as readonly string[]).includes(r?.course ?? '') ? (r!.course as EventCourse) : 'Main');
-const TAG_CHOICES = GUEST_RESTRICTIONS.filter((g) => !LOW_FODMAP_IDS.includes(g.id));
+async function addRecipeItem(eventIdOf: string, r: Recipe): Promise<boolean> {
+  const its = itemsOf(eventIdOf);
+  if (its.length >= EVENT_LIMITS.itemsMax) {
+    toast(`An event holds up to ${EVENT_LIMITS.itemsMax} items.`, 'error');
+    return false;
+  }
+  return Boolean(await createItem(recipeItemRecord(eventIdOf, r, nextOrder(its))));
+}
 
-/** `Add dish` → Recipe (Library picker + servings) or Idea (free text, optional caution tags). `edit` reopens an existing dish. */
-function openDishDialog(ev: GatheringEvent, status: DishStatus, edit?: EventItem): void {
-  type Mode = 'choose' | 'pick' | 'recipe' | 'idea';
-  let mode: Mode = edit ? (edit.recipe_id ? 'recipe' : 'idea') : 'choose';
+async function addProductItem(eventIdOf: string, p: ProductPick): Promise<boolean> {
+  const w = productWrite(itemsOf(eventIdOf), eventIdOf, p);
+  if (!w) {
+    toast(`An event holds up to ${EVENT_LIMITS.itemsMax} items.`, 'error');
+    return false;
+  }
+  if (w.kind === 'update') {
+    eventItems = eventItems.map((x) => (x.id === w.id ? { ...x, servings: w.servings } : x));
+    return write(sa.data.update(ITEMS_COLLECTION, w.id, { servings: w.servings }));
+  }
+  return Boolean(await createItem(w.record));
+}
+
+/**
+ * Add item: one search box. A recipe from the book (scaled to the headcount), a UPC lookup (`sa.food.lookup`, typed
+ * or scanned), the server's product search (`sa.food.search`, same scope), or the text as typed. The sheet stays open
+ * so several items go in one after another; each one is saved as it is picked.
+ */
+function openAddItem(ev: GatheringEvent): void {
   let query = '';
-  let picked: Recipe | undefined = edit?.recipe_id ? recipeById(edit.recipe_id) : undefined;
-  const d = {
-    title: edit?.title ?? '',
-    course: (edit?.course ?? 'Main') as EventCourse,
-    servings: edit?.servings ? String(edit.servings) : '',
-    bringing: edit?.bringing ?? '',
-    notes: edit?.notes ?? '',
-    tags: new Set(edit?.manual_triggers ?? []),
-    status: edit?.status ?? status,
-  };
+  let busy = false;
   let error = '';
-  let saving = false;
-  sheet(edit ? `dish-${edit.id}` : `add-dish-${status}`, (kids, close, redraw) => {
-    if (mode === 'choose') {
-      kids.push(
-        dlgTitle('Add dish', close),
-        btn('Recipe from your library', () => ((mode = 'pick'), redraw('q')), 'wide', { 'data-testid': 'add-recipe', 'data-dlg': 'first' }),
-        btn('Idea (free text)', () => ((mode = 'idea'), redraw('title')), 'wide', { 'data-testid': 'add-idea' }),
-        btn('Cancel', close, 'raised'),
-      );
-      return;
-    }
-    if (mode === 'pick') {
-      kids.push(
-        dlgTitle('Pick a recipe', close),
-        h('div', { class: 'field' }, h('label', { for: 'dq' }, 'Search'), h('input', { id: 'dq', type: 'search', value: query, 'data-dlg': 'q', autocomplete: 'off', oninput: (e: Event) => ((query = (e.target as HTMLInputElement).value), redrawList()) })),
-        h('ul', { class: 'list', id: 'pick-list', 'data-testid': 'pick-list' }),
-        btn('Back', () => ((mode = 'choose'), redraw('first')), 'raised'),
-      );
-      function redrawList(): void {
-        const ul = document.getElementById('pick-list');
-        const found = filterRecipes(recipes, { ...emptyFilter(), query }, avoid).slice(0, 50);
-        ul?.replaceChildren(...(found.length ? found.map(pickRow) : [h('li', { class: 'muted' }, recipes.length ? 'No recipes match.' : 'No recipes yet. Add one in Recipes first.')]));
-      }
-      function pickRow(r: Recipe): HTMLElement {
-        return h('li', null, h('button', { type: 'button', class: 'recipe-row', 'data-testid': 'pick-row', onclick: () => ((picked = r), (mode = 'recipe'), (d.course = courseFor(r)), (d.servings = String(suggestedServings(r, ev.headcount) ?? r.yield_servings ?? '')), redraw('servings')) }, h('span', { class: 'title' }, r.title), h('span', { class: 'muted small' }, [r.course, r.yield_servings ? `${r.yield_servings} servings` : ''].filter(Boolean).join(' · '))));
-      }
-      queueMicrotask(redrawList);
-      return;
-    }
-    const isRecipe = mode === 'recipe';
-    const sug = suggestedServings(picked, ev.headcount);
-    kids.push(
-      dlgTitle(edit ? 'Edit dish' : isRecipe ? 'Servings and details' : 'New idea', close),
-      isRecipe ? h('p', { class: 'title' }, picked?.title ?? edit?.title ?? '') : h('div', { class: 'field' }, h('label', { for: 'd-title' }, 'Dish (required)'), h('input', { id: 'd-title', type: 'text', maxLength: EVENT_LIMITS.title, value: d.title, 'data-dlg': 'title', 'data-testid': 'd-title', oninput: (e: Event) => (d.title = (e.target as HTMLInputElement).value) })),
-      isRecipe
-        ? h('div', { class: 'field' }, h('label', { for: 'd-serv' }, 'Servings'), h('input', { id: 'd-serv', type: 'text', inputMode: 'numeric', value: d.servings, 'data-dlg': 'servings', 'data-testid': 'd-servings', oninput: (e: Event) => (d.servings = (e.target as HTMLInputElement).value) }), sug ? h('span', { class: 'muted small' }, `Suggested: ${sug} (you decide)`) : null)
-        : null,
-      h('div', { class: 'field' }, h('label', { for: 'd-course' }, 'Course'), h('select', { id: 'd-course', 'data-testid': 'd-course', onchange: (e: Event) => (d.course = (e.target as HTMLSelectElement).value as EventCourse) }, ...EVENT_COURSES.map((c) => h('option', { value: c, selected: d.course === c }, c)))),
-      h('div', { class: 'field' }, h('label', { for: 'd-status' }, 'Board'), h('select', { id: 'd-status', 'data-testid': 'd-status', onchange: (e: Event) => (d.status = (e.target as HTMLSelectElement).value as DishStatus) }, h('option', { value: 'confirmed', selected: d.status === 'confirmed' }, 'Confirmed'), h('option', { value: 'maybe', selected: d.status === 'maybe' }, 'Maybe'))),
-      h('div', { class: 'field' }, h('label', { for: 'd-bring' }, 'Who is bringing it (blank = host)'), h('input', { id: 'd-bring', type: 'text', maxLength: EVENT_LIMITS.bringing, value: d.bringing, oninput: (e: Event) => (d.bringing = (e.target as HTMLInputElement).value) })),
-      h('div', { class: 'field' }, h('label', { for: 'd-notes' }, 'Notes'), h('textarea', { id: 'd-notes', rows: 2, maxLength: EVENT_LIMITS.dishNotes, value: d.notes, oninput: (e: Event) => (d.notes = (e.target as HTMLTextAreaElement).value) })),
-      h(
-        'fieldset',
-        { class: 'group' },
-        h('legend', null, 'Your caution tags (shown as “Your tag”)'),
-        h('div', { class: 'pills' }, ...TAG_CHOICES.map((t) => h('button', { type: 'button', class: 'pill', 'aria-pressed': String(d.tags.has(t.id)), 'data-dlg': `tag-${t.id}`, onclick: () => ((d.tags.has(t.id) ? d.tags.delete(t.id) : d.tags.add(t.id)), redraw(`tag-${t.id}`)) }, d.tags.has(t.id) ? `✓ ${t.label}` : t.label))),
-      ),
-      h('p', { class: 'error', role: 'alert' }, error),
-      h(
-        'div',
-        { class: 'row' },
-        btn('Cancel', close, 'raised'),
-        h('button', {
-          type: 'button',
-          class: 'primary',
-          'data-testid': 'd-save',
-          disabled: saving,
-          onclick: async () => {
-            const name = (isRecipe ? (picked?.title ?? edit?.title ?? '') : d.title).trim();
-            const serv = d.servings.trim() ? parseServings(d.servings) : null;
-            if (!name) return ((error = 'Add a dish name'), redraw('title'));
-            if (isRecipe && d.servings.trim() && serv === null) return ((error = 'Servings: enter 1 to 99'), redraw('servings'));
-            error = '';
-            saving = true;
-            const base = { event_id: ev.id, status: d.status, course: d.course, recipe_id: isRecipe ? (picked?.id ?? edit?.recipe_id ?? '') : '', title: name, servings: serv, bringing: d.bringing.trim(), manual_triggers: [...d.tags], notes: d.notes };
-            if (edit) {
-              const patch = { ...base, sort_order: base.status === edit.status && base.course === edit.course ? edit.sort_order : nextSortOrder(dishesOf(ev.id).filter((x) => x.id !== edit.id), base.status, base.course) };
-              patchDish(edit.id, patch);
-              await write(sa.data.update(ITEMS_COLLECTION, edit.id, itemRecord({ ...patch })));
-              close();
-              rerender(`dish-${edit.id}`);
-            } else {
-              const made = await createDish({ ...base, sort_order: nextSortOrder(dishesOf(ev.id), base.status, base.course) });
-              close();
-              rerender(made ? `dish-${made.id}` : `add-dish-${status}`);
-            }
-          },
-        }, edit ? 'Save changes' : 'Add dish'),
-      ),
-    );
-  });
-}
-const openDishEdit = (ev: GatheringEvent, it: EventItem): void => openDishDialog(ev, it.status, it);
+  let added = '';
+  /** A barcode the server did not know: the next "as typed" item keeps it. */
+  let unknownUpc = '';
+  let online: { query: string; items?: ProductPick[]; error?: string } | null = null;
 
-/** Cook View → Add to Event: choose the gathering; the dish lands in Maybe at the current servings. */
-function openAddToEvent(r: Recipe, servings: number): void {
-  sheet('add-to-event', (kids, close) => {
-    kids.push(
-      dlgTitle('Add to gathering', close),
-      events.length
-        ? h('ul', { class: 'list' }, ...sortEvents(events, todayYmd()).upcoming.concat(sortEvents(events, todayYmd()).past).map((e) => h('li', null, btn(`${e.title} · ${longDate(e.date)}`, () => void (async () => {
-            const made = await createDish({ event_id: e.id, status: 'maybe', course: courseFor(r), recipe_id: r.id, title: r.title, servings, bringing: '', manual_triggers: [], notes: '', sort_order: nextSortOrder(dishesOf(e.id), 'maybe', courseFor(r)) });
-            close();
-            if (made) toast(`Added “${r.title}” to ${e.title} as Maybe.`);
-          })(), 'wide', { 'data-testid': 'pick-event' }))))
-        : h('p', { class: 'muted' }, 'No gatherings yet. Create one in the Events tab.'),
-      btn('Cancel', close, 'raised'),
-    );
-  });
-}
-
-// ------------------------------------------------------------------ guests and the conflict matrix (RB-5/RB-6)
-
-function openGuests(ev: GatheringEvent): void {
-  let name = '';
-  let error = '';
-  let people: string[] | null = null;
-  sheet('manage-guests', (kids, close, redraw) => {
-    const gs = guestsOf(ev.id);
-    const setAvoid = (guestId: string, update: (cur: string[]) => string[]) => {
-      const cur = guests.find((x) => x.id === guestId)?.avoid_ids ?? [];
-      const ids = update(cur);
-      guests = guests.map((x) => (x.id === guestId ? { ...x, avoid_ids: ids } : x));
-      void write(sa.data.update(GUESTS_COLLECTION, guestId, { avoid_ids: ids }));
-    };
-    const finish = () => {
-      render();
+  sheet('add-item', (kids, close, redraw) => {
+    const done = () => {
       close();
+      rerender('add-item');
     };
-    const addGuest = async (n: string, personId = '') => {
-      const clean = n.trim().slice(0, EVENT_LIMITS.guestName);
-      if (!clean) return ((error = 'Enter a name'), redraw('name'));
-      if (gs.length >= EVENT_LIMITS.guestsMax) return ((error = `Up to ${EVENT_LIMITS.guestsMax} guests`), redraw('name'));
-      try {
-        const res = await sa.data.create<Record<string, unknown>>(GUESTS_COLLECTION, { event_id: ev.id, name: clean, avoid_ids: [], ...(personId ? { person_id: personId } : {}) });
-        guests = [...guests, normalizeGuest(res.record)];
-      } catch (err) {
-        if (errCode(err) !== 'OFFLINE_QUEUED') toast('Could not save that change. It will retry.', 'error');
-      }
-      name = '';
+    const picked = (name: string) => {
+      added = `Added ${name}.`;
       error = '';
-      redraw('name');
+      query = '';
+      online = null;
+      unknownUpc = '';
+      busy = false;
+      render();
+      redraw('q');
     };
+    const pickRecipe = async (r: Recipe) => {
+      if (await addRecipeItem(ev.id, r)) picked(r.title);
+    };
+    const pickProduct = async (p: ProductPick) => {
+      if (await addProductItem(ev.id, p)) picked(p.name);
+    };
+    const lookup = async (raw: string) => {
+      const upc = cleanUpc(raw);
+      if (!upc) return ((error = 'A barcode is 8 to 14 digits.'), redraw('q'));
+      busy = true;
+      error = '';
+      added = '';
+      redraw();
+      try {
+        const { product } = await sa.food.lookup(upc);
+        const name = product.name.trim() || `UPC ${upc}`;
+        await pickProduct({ name, upc: product.barcode ?? upc, brand: product.brand || undefined });
+      } catch (err) {
+        busy = false;
+        const c = errCode(err);
+        if (c === 'NOT_FOUND') {
+          unknownUpc = upc;
+          query = '';
+          error = `No product found for UPC ${upc}. Type its name and add it as typed; the UPC is kept.`;
+        } else if (c === 'SCOPE_DENIED' || c === 'NOT_IMPLEMENTED') error = 'Barcode lookup is off for Recipe Book on this version.';
+        else if (c === 'RATE_LIMITED') error = 'Too many lookups just now. Wait a minute.';
+        else error = 'Could not reach your Mini PC. Try again, or add it by name.';
+        redraw('q');
+      }
+    };
+    const scan = async () => {
+      try {
+        const { files } = await sa.files.pick({ accept: ['image/*'], capture: 'environment' });
+        const photo = files[0];
+        if (!photo) return;
+        const found = await readBarcode(photo);
+        if (!found) return ((error = "Couldn't read a barcode in that photo. Type the numbers printed under it."), redraw('q'));
+        query = found;
+        await lookup(found);
+      } catch (err) {
+        const c = errCode(err);
+        error = c === 'SCOPE_DENIED' || c === 'PERMISSION_DENIED' ? 'Photos are off for Recipe Book. Type the numbers instead.' : 'Could not take a photo. Type the numbers instead.';
+        redraw('q');
+      }
+    };
+    const searchOnline = (q: string) => {
+      online = { query: q };
+      redraw('online');
+      sa.food
+        .search(q)
+        .then((r) => (online = { query: q, items: r.products.slice(0, 10).map((p) => ({ name: p.name, upc: p.barcode ?? undefined, brand: p.brand || undefined })) }))
+        .catch((err) => (online = { query: q, error: errCode(err) === 'RATE_LIMITED' ? 'Too many searches just now. Wait a minute.' : 'Could not search products. Add it as typed instead.' }))
+        .finally(() => redraw('online'));
+    };
+
+    const results = h('div', { class: 'view', 'aria-live': 'polite', 'data-testid': 'item-results' });
+    const fill = () => {
+      const q = query.trim();
+      const parts: HTMLElement[] = [];
+      if (q) {
+        const code = /^[\d\s-]+$/.test(q) ? cleanUpc(q) : null;
+        if (code) {
+          parts.push(
+            canLookup
+              ? btn(`Look up UPC ${code}`, () => void lookup(code), 'primary wide', { 'data-testid': 'item-upc', 'data-dlg': 'upc', disabled: busy })
+              : h('p', { class: 'muted small' }, 'Barcode lookup is not available on this version. Type the product name instead.'),
+          );
+        } else {
+          const found = filterRecipes(recipes, { ...emptyFilter(), query: q }, avoid).slice(0, 5);
+          if (found.length)
+            parts.push(
+              h('h3', null, 'Recipes'),
+              h(
+                'ul',
+                { class: 'list' },
+                ...found.map((r) =>
+                  h(
+                    'li',
+                    null,
+                    h('button', { type: 'button', class: 'recipe-row', 'data-testid': 'item-recipe', onclick: () => void pickRecipe(r) }, h('span', { class: 'title' }, r.title), h('span', { class: 'muted small' }, ev.headcount ? `Recipe · scaled to ${people(ev.headcount)}` : 'Recipe')),
+                  ),
+                ),
+              ),
+            );
+          const o = online && online.query === q ? online : null;
+          if (canLookup && q.length >= 2) {
+            if (!o) parts.push(btn(`Search products for “${q.slice(0, 40)}”`, () => searchOnline(q), 'raised wide', { 'data-testid': 'item-online', 'data-dlg': 'online' }));
+            else if (o.error) parts.push(h('p', { class: 'error', role: 'alert' }, o.error), btn('Try again', () => searchOnline(q), 'raised wide', { 'data-dlg': 'online' }));
+            else if (!o.items) parts.push(h('p', { class: 'muted', role: 'status', 'data-dlg': 'online', tabindex: '-1' }, 'Searching products…'));
+            else
+              parts.push(
+                h('h3', { tabindex: '-1', 'data-dlg': 'online' }, 'Products'),
+                o.items.length
+                  ? h(
+                      'ul',
+                      { class: 'list', 'data-testid': 'item-products' },
+                      ...o.items.map((p) =>
+                        h('li', null, h('button', { type: 'button', class: 'recipe-row', 'data-testid': 'item-product', onclick: () => void pickProduct(p) }, h('span', { class: 'title' }, p.name), h('span', { class: 'muted small' }, ['Product', p.brand, p.upc ? `UPC ${p.upc}` : ''].filter(Boolean).join(' · ')))),
+                      ),
+                    )
+                  : h('p', { class: 'muted' }, `No products for “${q.slice(0, 40)}”. Add it as typed.`),
+              );
+          }
+          parts.push(btn(unknownUpc ? `Add “${q.slice(0, 40)}” with UPC ${unknownUpc}` : `Add “${q.slice(0, 40)}” as typed`, () => void pickProduct({ name: q, upc: unknownUpc || undefined }), 'raised wide', { 'data-testid': 'item-typed' }));
+        }
+      }
+      results.replaceChildren(...parts);
+    };
+
     kids.push(
-      dlgTitle('Guest dietary cautions', finish),
-      h('p', { class: 'muted small' }, NUTRITION_DISCLAIMER),
-      h('div', { class: 'field' }, h('label', { for: 'g-name' }, 'Add guest (name)'), h('input', { id: 'g-name', type: 'text', maxLength: EVENT_LIMITS.guestName, value: name, 'data-dlg': 'name', 'data-testid': 'guest-name', autocomplete: 'off', oninput: (e: Event) => (name = (e.target as HTMLInputElement).value) })),
-      h('p', { class: 'error', role: 'alert' }, error),
-      h('div', { class: 'row' }, btn('Pick from contacts', () => void loadPeople(), 'raised', { 'data-testid': 'pick-people' }), btn('Add', () => void addGuest(name), 'primary', { 'data-testid': 'guest-add' })),
-      people ? h('ul', { class: 'list' }, ...(people.length ? people : ['No contacts to show.']).map((p) => h('li', null, people!.length ? btn(p, () => void addGuest(p), 'wide') : h('span', { class: 'muted' }, p)))) : null,
-      ...gs.map((g) =>
+      dlgTitle('Add item', done),
+      h('p', { class: 'muted small' }, ev.headcount ? `Recipes are scaled to ${people(ev.headcount)}. Products keep their UPC.` : 'Products keep their UPC.'),
+      h(
+        'form',
+        { class: 'view', novalidate: true, onsubmit: (e: Event) => e.preventDefault() },
         h(
-          'fieldset',
-          { class: 'edit-row', 'data-testid': 'guest-row' },
-          h('legend', null, g.name),
-          h('label', { class: 'check', style: 'min-height:48px' }, h('input', { type: 'checkbox', checked: isLowFodmap(g.avoid_ids), 'data-testid': 'g-lowfodmap', onchange: (e: Event) => {
-            const on = (e.target as HTMLInputElement).checked;
-            setAvoid(g.id, (cur) => (on ? [...new Set([...cur, ...LOW_FODMAP_IDS])] : cur.filter((x) => !LOW_FODMAP_IDS.includes(x))));
-            redraw();
-          } }), 'Low FODMAP (all five families)'),
-          h('div', { class: 'pills' }, ...GUEST_RESTRICTIONS.filter((r) => !LOW_FODMAP_IDS.includes(r.id)).map((r) => h('label', { class: 'check', style: 'min-height:48px;font-weight:500' }, h('input', { type: 'checkbox', checked: g.avoid_ids.includes(r.id), 'data-testid': `g-${r.id}`, onchange: (e: Event) => {
-            const on = (e.target as HTMLInputElement).checked;
-            setAvoid(g.id, (cur) => (on ? [...new Set([...cur, r.id])] : cur.filter((x) => x !== r.id)));
-          } }), r.label))),
-          btn('Remove', () => {
-            guests = guests.filter((x) => x.id !== g.id);
-            void write(sa.data.delete(GUESTS_COLLECTION, g.id));
-            redraw('name');
-          }, 'danger', { 'aria-label': `Remove ${g.name}` }),
+          'div',
+          { class: 'field' },
+          h('label', { for: 'item-q' }, 'Recipe, product or UPC'),
+          h('input', {
+            id: 'item-q',
+            type: 'search',
+            value: query,
+            autocomplete: 'off',
+            maxLength: 100,
+            disabled: busy,
+            'data-dlg': 'q',
+            'data-testid': 'item-q',
+            oninput: (e: Event) => {
+              query = (e.target as HTMLInputElement).value;
+              error = unknownUpc ? error : '';
+              fill();
+            },
+          }),
         ),
       ),
-      btn('Done', finish, 'primary', { 'data-testid': 'guests-done' }),
+      canLookup ? btn('Scan a barcode', () => void scan(), 'raised', { disabled: busy, 'data-testid': 'item-scan' }) : null,
+      busy ? h('p', { role: 'status', 'aria-busy': 'true' }, 'Looking up…') : null,
+      results,
+      h('p', { class: 'error', role: 'alert', 'data-testid': 'item-error' }, error),
+      h('p', { class: 'muted', role: 'status', 'data-testid': 'item-added' }, added),
+      btn('Done', done, 'primary', { 'data-testid': 'item-done' }),
     );
-    async function loadPeople(): Promise<void> {
-      try {
-        const res = await sa.data.list<Record<string, unknown>>('core_people', { page: 1, perPage: 50 });
-        people = res.items.flatMap((r) => [r.name, r.display_name, r.full_name].find((v): v is string => typeof v === 'string' && v.trim() !== '') ?? []).slice(0, 50);
-      } catch {
-        people = [];
-        error = 'Contacts are not shared with Recipe Book. Type the name instead.';
-      }
-      redraw('name');
-    }
+    fill();
   });
+  queueMicrotask(() => document.querySelector<HTMLElement>('dialog[open] [data-dlg="q"]')?.focus());
 }
 
-/** Per-guest stacked cards, no horizontal scroll at 360 px (D03 B4.3): each lists every dish with glyph + word. */
-function openMatrix(ev: GatheringEvent): void {
-  sheet('view-matrix', (kids, close) => {
-    const cards = matrixByGuest(dishesOf(ev.id), guestsOf(ev.id), (id) => recipeById(id));
+/** Cook View → Add to Event: choose the event; the recipe is scaled to that event's headcount. */
+function openAddToEvent(r: Recipe): void {
+  sheet('add-to-event', (kids, close) => {
+    const { upcoming, past } = sortEvents(events, todayYmd());
     kids.push(
-      dlgTitle('Conflict & coverage', close),
-      h('p', { class: 'muted small' }, 'Flagged by ingredient scan. ' + NUTRITION_DISCLAIMER),
-      cards.length ? null : h('p', { class: 'muted' }, 'Add guests with dietary cautions to see the matrix.'),
-      ...cards.map(({ guest, rows }) =>
-        h(
-          'section',
-          { class: 'guestcard', 'aria-labelledby': `m-${guest.id}`, 'data-testid': 'matrix-guest' },
-          h('h3', { id: `m-${guest.id}` }, guest.name),
-          h('p', { class: 'muted small' }, restrictionWords(guest.avoid_ids).join(', ')),
-          h('ul', null, ...rows.map(({ item, cell }) => h('li', { 'data-state': cell.state }, h('span', { class: `cell-${cell.state}` }, CELL_TEXT[cell.state]), ` · ${item.title} (${item.status === 'confirmed' ? 'Confirmed' : 'Maybe'})${cell.reasons.length ? `: ${cell.reasons.join('; ')}` : ''}`))),
-        ),
-      ),
-      btn('Close', close, 'primary'),
+      dlgTitle('Add to event', close),
+      events.length
+        ? h(
+            'ul',
+            { class: 'list' },
+            ...[...upcoming, ...past].map((e) =>
+              h(
+                'li',
+                null,
+                btn(
+                  `${e.title} · ${longDate(e.date)}`,
+                  () =>
+                    void (async () => {
+                      const ok = await addRecipeItem(e.id, r);
+                      close();
+                      if (ok) toast(`Added “${r.title}” to ${e.title}.`);
+                    })(),
+                  'wide',
+                  { 'data-testid': 'pick-event' },
+                ),
+              ),
+            ),
+          )
+        : h('p', { class: 'muted' }, 'No events yet. Create one in the Events tab.'),
+      btn('Cancel', close, 'raised'),
     );
   });
 }
@@ -1735,27 +1690,6 @@ function openMenuSend(o: MenuSendOpts): void {
       const b = document.getElementById('m-send') as HTMLButtonElement | null;
       if (b) b.disabled = !ok || busy;
     }
-  });
-}
-
-function openEventMenuSend(ev: GatheringEvent): void {
-  const confirmed = dishesOf(ev.id).filter((i) => i.status === 'confirmed');
-  const linked = confirmed.filter((i) => i.recipe_id);
-  openMenuSend({
-    title: ev.title,
-    date: ev.date,
-    rows: linked.map((i) => ({ recipeId: i.recipe_id, name: i.title, servings: Math.max(1, Math.min(99, Math.round(i.servings ?? recipeById(i.recipe_id)?.yield_servings ?? 1))) })),
-    scope: ev.id,
-    ideas: confirmed.filter((i) => !i.recipe_id).map((i) => i.title),
-  });
-}
-
-function openEventGrocerySend(ev: GatheringEvent): void {
-  const its = dishesOf(ev.id).filter((i) => i.recipe_id && recipeById(i.recipe_id));
-  openGrocerySend({
-    label: ev.title,
-    scope: ev.id,
-    dishes: its.map((i) => ({ key: i.id, title: i.title, recipe: recipeById(i.recipe_id)!, servings: i.servings, group: i.status === 'maybe' ? 'maybe' : i.bringing ? 'bringing' : 'confirmed' })),
   });
 }
 
@@ -2055,7 +1989,7 @@ async function boot(): Promise<void> {
     profileNote = 'Sharing your avoid list with EatWell is off. Turn on Recipe Book’s dietary profile access in Settings → Permissions.';
   }
 
-  // Gatherings (RB-5): events, their dishes and guests all live in recipes_* collections.
+  // Events (RB-5): events and their items live in recipes_* collections; older guest rows are read for deletes only.
   const refreshEvents = () => {
     eventsLoaded = true;
     if ((screen.kind === 'events' || screen.kind === 'event') && !document.querySelector('dialog[open]')) render();
@@ -2071,8 +2005,8 @@ async function boot(): Promise<void> {
     }
   };
   await watch(EVENTS_COLLECTION, (rows) => (events = rows.map(normalizeEvent)));
-  await watch(ITEMS_COLLECTION, (rows) => (dishes = rows.map(normalizeItem)));
-  await watch(GUESTS_COLLECTION, (rows) => (guests = rows.map(normalizeGuest)));
+  await watch(ITEMS_COLLECTION, (rows) => (eventItems = rows.map(normalizeItem)));
+  await watch(GUESTS_COLLECTION, (rows) => (guestRows = rows.map(normalizeGuest)));
   eventsLoaded = true;
 
   void listenLegacyExport();

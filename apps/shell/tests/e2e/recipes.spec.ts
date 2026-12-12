@@ -2,9 +2,10 @@ import AxeBuilder from '@axe-core/playwright';
 import type { Page } from '@playwright/test';
 import { expect, signIn, test, type MockServer } from './fixtures.ts';
 
-// Recipe Book 0.2.0 + EatWell 0.9.0 bridge (SA-2026-016, P2-6 S4c) inside the real shell, against the mocked
-// server. RB-3/RB-4 import + Cook View, RB-5/RB-6 gatherings, RB-7/RB-8/T-101 the durable bus, RB-9 the legacy
-// EatWell import, barcode ingredients and ingredient search (0.2.0), P26-G3 the status-bar chip opt-in, RB-10 axe + 360 px.
+// Recipe Book 0.3.0 + EatWell 1.1.1 bridge (SA-2026-016, P2-6 S4c) inside the real shell, against the mocked
+// server. RB-3/RB-4 import + Cook View, RB-5 the simplified event planner (0.3.0: name, date, headcount, recipes and
+// products → EatWell's shopping list with UPCs), RB-7/RB-8/T-101 the durable bus, RB-9 the legacy EatWell import,
+// barcode ingredients and ingredient search (0.2.0), P26-G3 the status-bar chip opt-in, RB-10 axe + 360 px.
 const recipes = (page: Page) => page.frameLocator('iframe[data-app-id="recipes"]');
 const eatwell = (page: Page) => page.frameLocator('iframe[data-app-id="eatwell"]');
 const OWNER = 'user00000000001';
@@ -46,23 +47,37 @@ function seedRecipe(server: MockServer, id: string, title: string, ingredients: 
 const MAC = { id: 'recmac000000001', title: 'Mac and cheese', ingredients: [{ qty: 2, unit: 'cup', name: 'milk' }, { qty: 1, unit: 'lb', name: 'pasta' }] };
 const BEANS = { id: 'recbean00000001', title: 'Green beans', ingredients: [{ qty: 1, unit: 'lb', name: 'green beans' }, { qty: 3, unit: 'clove', name: 'garlic' }] };
 
-async function newGathering(page: Page, name: string): Promise<void> {
+/** Events tab → New event: name, date and headcount, then the event screen. */
+async function newEvent(page: Page, name: string, date = '2026-12-20', headcount = '12'): Promise<void> {
   const f = recipes(page);
   await f.getByTestId('tab-events').click();
-  await f.getByTestId('new-event').first().click();
+  await f.getByTestId('new-event').click();
   await f.getByTestId('ev-title').fill(name);
-  await f.getByTestId('ev-headcount').fill('8');
+  await f.getByTestId('ev-date').fill(date);
+  await f.getByTestId('ev-headcount').fill(headcount);
   await f.getByTestId('ev-save').click();
-  await expect(f.getByRole('heading', { name })).toBeVisible();
+  await expect(f.getByRole('heading', { name, level: 1 })).toBeVisible();
 }
 
-async function addRecipeDish(page: Page, status: 'confirmed' | 'maybe', title: string): Promise<void> {
+/** Seed an event row (and its items) straight into the mocked server. */
+function seedRow(server: MockServer, collection: string, id: string, fields: Record<string, unknown>): void {
+  server.ops.records.set(`${collection}/${id}`, { id, owner: OWNER, deleted: false, version: 1, updated: new Date(1_690_000_000_000).toISOString(), ...fields } as never);
+}
+
+/** Cook View → Send to Menu / Send to Groceries for one saved recipe (the review modal sends nothing until Send). */
+async function sendFromCook(page: Page, title: string): Promise<void> {
   const f = recipes(page);
-  await f.getByTestId(`add-dish-${status}`).click();
-  await f.getByTestId('add-recipe').click();
-  await f.getByTestId('pick-row').filter({ hasText: title }).click();
-  await f.getByTestId('d-save').click();
-  await expect(f.getByTestId(`section-${status}`).getByTestId('dish-title').filter({ hasText: title })).toBeVisible();
+  await f.getByTestId('recipe-row').filter({ hasText: title }).click();
+  await expect(f.getByTestId('cook')).toBeVisible();
+  await f.getByTestId('send-menu').click();
+  await expect(f.getByTestId('menu-row')).toHaveCount(1);
+  await f.getByTestId('m-send').click();
+  await expect(f.getByTestId('toast-action')).toHaveText('Open EatWell');
+  await f.getByTestId('send-groceries').click();
+  await expect(f.getByTestId('g-dish')).toHaveCount(1);
+  await f.getByTestId('g-send').click();
+  await expect(f.getByTestId('toast-action')).toHaveText('Open EatWell');
+  await f.getByTestId('back').click();
 }
 
 test.describe('Recipe Book + EatWell bridge', () => {
@@ -107,52 +122,117 @@ test.describe('Recipe Book + EatWell bridge', () => {
     await expect(f.getByRole('heading', { name: 'Ingredients (1 of 3 checked)' })).toBeVisible();
   });
 
-  // RB-5, RB-6: gathering board, promote/demote with Undo, guest cautions, conflict & coverage.
-  test('gathering: promote/demote with Undo, guest cautions, conflicts flag Confirmed dishes only', async ({ page, server }) => {
+  // RB-5 (0.3.0): the minimal planner. Event → a recipe (scaled to the headcount) and a product by UPC lookup →
+  // Add to shopping list → EatWell's groceries show the items, with the UPC on the product row and its store links.
+  test('event planner: name, date, headcount → a recipe and a UPC product → Add to shopping list → EatWell groceries with UPCs', async ({ page, server }) => {
     seedRecipe(server, MAC.id, MAC.title, MAC.ingredients);
-    seedRecipe(server, BEANS.id, BEANS.title, BEANS.ingredients);
     await openRecipes(page);
     const f = recipes(page);
-    await expect(f.getByTestId('recipe-row')).toHaveCount(2, { timeout: 15_000 });
-    await newGathering(page, 'Thanksgiving');
-    await addRecipeDish(page, 'confirmed', 'Mac and cheese');
-    await addRecipeDish(page, 'maybe', 'Green beans');
-    await expect(f.getByTestId('summary')).toContainText('Confirmed 1 · Maybe 1');
+    await expect(f.getByTestId('recipe-row')).toHaveCount(1, { timeout: 15_000 });
 
-    // Promote then Undo, demote then Undo: focus and state follow the dish.
-    await f.getByTestId('section-maybe').getByTestId('move').click();
-    await expect(f.getByTestId('section-confirmed').getByTestId('dish')).toHaveCount(2);
-    await f.getByTestId('toast-action').click();
-    await expect(f.getByTestId('section-maybe').getByTestId('dish')).toHaveCount(1);
-    await f.getByTestId('section-maybe').getByTestId('move').click();
-    await expect(f.getByTestId('summary')).toContainText('Confirmed 2 · Maybe 0');
-    await f.getByTestId('toast-action').click(); // Undo the promotion again
-    await expect(f.getByTestId('summary')).toContainText('Confirmed 1 · Maybe 1');
+    // The form asks for the three fields and says what is missing.
+    await f.getByTestId('tab-events').click();
+    await f.getByTestId('new-event').click();
+    await expect(f.getByTestId('ev-save')).toBeDisabled();
+    await expect(f.getByTestId('ev-reason')).toHaveText('Give the event a name');
+    await f.getByTestId('dlg-close').click();
+    await newEvent(page, 'Cookout', '2026-12-20', '12');
+    await expect(f.getByTestId('event-meta')).toContainText('12 people');
+    await expect(f.getByTestId('shop-send')).toBeDisabled();
 
-    // A guest with Dairy-Free and Low FODMAP cautions.
-    await f.getByTestId('manage-guests').click();
-    await f.getByTestId('guest-name').fill('Ava');
-    await f.getByTestId('guest-add').click();
-    const row = f.getByTestId('guest-row').filter({ hasText: 'Ava' });
-    await row.getByTestId('g-dairy').check();
-    await row.getByTestId('g-lowfodmap').check();
-    await f.getByTestId('guests-done').click();
-    await expect(f.getByTestId('guest-list')).toContainText('Low FODMAP');
-    await expect(f.getByTestId('guest-list')).toContainText('Dairy');
-    // Confirmed Mac and cheese holds milk → conflict; the Maybe green beans (garlic) never fail coverage.
-    await expect(f.getByTestId('coverage')).toContainText('Ava has 0 safe Mains');
-    await f.getByTestId('view-matrix').click();
-    const card = f.getByTestId('matrix-guest').filter({ hasText: 'Ava' });
-    await expect(card.locator('li').filter({ hasText: 'Mac and cheese (Confirmed)' })).toHaveAttribute('data-state', 'conflict');
-    await expect(card.locator('li').filter({ hasText: 'Green beans (Maybe)' })).toContainText('Maybe');
-    await f.getByRole('button', { name: 'Close', exact: true }).last().click();
-    // Demoting the conflicting dish clears the coverage failure (Maybe dishes are not counted).
-    await f.getByTestId('section-confirmed').getByTestId('move').click();
-    await expect(f.getByTestId('coverage')).not.toContainText('of 1 confirmed');
+    // A recipe from the book: Mac and cheese serves 4, so 12 people is 3×.
+    await f.getByTestId('add-item').click();
+    await f.getByTestId('item-q').fill('mac');
+    await f.getByTestId('item-recipe').filter({ hasText: 'Mac and cheese' }).click();
+    await expect(f.getByTestId('item-added')).toHaveText('Added Mac and cheese.');
+    // A product by UPC (spaces and dashes are fine): looked up through the server, its UPC kept.
+    await f.getByTestId('item-q').fill('0 81829-00115 65');
+    await axeFor(page, 'recipes'); // Add item sheet
+    await f.getByTestId('item-upc').click();
+    await expect(f.getByTestId('item-added')).toHaveText('Added Greek Yogurt, Strawberry.');
+    // The same product again from the product search is one more of it, not a second row.
+    await f.getByTestId('item-q').fill('yogurt');
+    await f.getByTestId('item-online').click();
+    await expect(f.getByTestId('item-products')).toContainText('UPC 0818290011565');
+    await f.getByTestId('item-product').first().click();
+    await f.getByTestId('item-done').click();
+
+    const items = f.getByTestId('event-item');
+    await expect(items).toHaveCount(2);
+    await expect(items.nth(0)).toContainText('Recipe · 12 servings (3×)');
+    await expect(items.nth(1)).toContainText('Product · UPC 0818290011565');
+    await expect(f.getByLabel('How many Greek Yogurt, Strawberry')).toHaveValue('2');
+    await f.getByLabel('How many Greek Yogurt, Strawberry').fill('12');
+    await f.getByLabel('How many Greek Yogurt, Strawberry').press('Tab');
+    await expect.poll(() => server.ops.liveRecords('recipes_event_items').length, { timeout: 15_000 }).toBe(2);
+    await expect.poll(() => server.ops.liveRecords('recipes_event_items').find((r) => (r as unknown as { course: string }).course === 'Product'), { timeout: 15_000 }).toMatchObject({
+      title: 'Greek Yogurt, Strawberry',
+      recipe_id: '',
+      servings: 12,
+      notes: 'upc:0818290011565',
+    });
+    expect(server.ops.liveRecords('recipes_events')[0]).toMatchObject({ title: 'Cookout', date: '2026-12-20', headcount: 12 });
+    await axeFor(page, 'recipes'); // the event screen
+
+    // One action: everything onto EatWell's shopping list.
+    await expect(f.getByTestId('shop-send')).toHaveText('Add to shopping list (3 items)');
+    await f.getByTestId('shop-send').click();
+    await expect(f.getByTestId('toast-action')).toHaveText('Open EatWell');
+    await expect(f.locator('#toast')).toContainText('Added 3 items to EatWell’s shopping list.');
+
+    await page.getByRole('button', { name: 'Back to launcher' }).click();
+    await page.getByTestId('tile-eatwell').click();
+    const e = eatwell(page);
+    await expect(e.getByTestId('kcal-left')).toBeVisible({ timeout: 10_000 });
+    await e.getByTestId('tab-list').click();
+    await expect(e.getByTestId('grocery-item')).toHaveCount(3, { timeout: 15_000 });
+    await expect.poll(() => server.ops.liveRecords('eatwell_groceries').length, { timeout: 15_000 }).toBe(3);
+    const rows = server.ops.liveRecords('eatwell_groceries') as unknown as { name: string; qty?: number; unit?: string; source: string }[];
+    expect(rows.find((g) => g.name === 'Greek Yogurt, Strawberry')).toMatchObject({ qty: 12, source: 'recipes:Cookout;upc:818290011565' });
+    expect(rows.find((g) => g.name === 'milk')).toMatchObject({ qty: 6, unit: 'cup', source: 'recipes:Cookout' });
+    expect(rows.find((g) => g.name === 'pasta')).toMatchObject({ qty: 3, unit: 'lb', source: 'recipes:Cookout' });
+    // EatWell shows the UPC and its store links search that product.
+    await expect(e.getByTestId('grocery-meta')).toHaveText('UPC 818290011565');
+    await expect(e.getByRole('button', { name: 'Find Greek Yogurt, Strawberry (UPC 818290011565) at Target' })).toBeVisible();
+    await axeFor(page, 'eatwell');
+
+    // Idempotent: reopening EatWell polls the same event again and adds nothing.
+    await page.getByRole('button', { name: 'Back to launcher' }).click();
+    await page.getByTestId('tile-eatwell').click();
+    await expect(eatwell(page).getByTestId('grocery-item')).toHaveCount(3, { timeout: 10_000 });
+    await page.waitForTimeout(1_500);
+    expect(server.ops.liveRecords('eatwell_groceries')).toHaveLength(3);
   });
 
-  // RB-7, RB-8, T-101: explicit review modal → bus.emit → EatWell's durable consumer, once.
-  test('send to EatWell: explicit review, durable consumer appends once, core_recipes feed the food picker', async ({ page, server }) => {
+  // Events saved by the 0.1/0.2 planner stay readable: their dishes and ideas are listed and still go on the list,
+  // except a dish a guest brings; guests, notes and the board column are kept in storage.
+  test('event planner: an event saved by the older planner still opens and shops', async ({ page, server }) => {
+    seedRecipe(server, MAC.id, MAC.title, MAC.ingredients);
+    seedRow(server, 'recipes_events', 'evold000000001', { title: 'Thanksgiving', date: '2026-11-26', headcount: 8, notes: 'Bring extra chairs.', status: 'finalized', agenda_id: '' });
+    seedRow(server, 'recipes_event_items', 'itold000000001', { event_id: 'evold000000001', status: 'confirmed', course: 'Main', recipe_id: MAC.id, title: MAC.title, servings: 16, bringing: '', manual_triggers: [], notes: '', sort_order: 0 });
+    seedRow(server, 'recipes_event_items', 'itold000000002', { event_id: 'evold000000001', status: 'maybe', course: 'Bread', recipe_id: '', title: 'Sourdough rolls', bringing: '', manual_triggers: ['gluten'], notes: '', sort_order: 0 });
+    seedRow(server, 'recipes_event_items', 'itold000000003', { event_id: 'evold000000001', status: 'confirmed', course: 'Dessert', recipe_id: '', title: 'Apple pie', bringing: 'Mom', manual_triggers: [], notes: '', sort_order: 1 });
+    seedRow(server, 'recipes_event_guests', 'guold000000001', { event_id: 'evold000000001', name: 'Ava', person_id: '', avoid_ids: ['dairy'] });
+    await openRecipes(page);
+    const f = recipes(page);
+    await f.getByTestId('tab-events').click();
+    await expect(f.getByTestId('event-row')).toHaveCount(1, { timeout: 15_000 });
+    await expect(f.getByTestId('event-row')).toContainText('3 items');
+    await f.getByTestId('event-row').click();
+    await expect(f.getByRole('heading', { name: 'Thanksgiving', level: 1 })).toBeVisible();
+    await expect(f.getByText('Bring extra chairs.')).toBeVisible();
+    await expect(f.getByTestId('event-item')).toHaveCount(3);
+    await expect(f.getByTestId('event-item').filter({ hasText: 'Mac and cheese' })).toContainText('16 servings (4×)');
+    await expect(f.getByTestId('event-item').filter({ hasText: 'Apple pie' })).toContainText('Mom brings it, not bought');
+    await expect(f.getByTestId('skipped')).toHaveText('Not added: Apple pie (Mom brings it).');
+    await expect(f.getByTestId('shop-send')).toHaveText('Add to shopping list (3 items)');
+    await f.getByTestId('shop-send').click();
+    await expect(f.getByTestId('toast-action')).toHaveText('Open EatWell');
+    expect(server.ops.liveRecords('recipes_event_guests')).toHaveLength(1);
+  });
+
+  // RB-7, RB-8, T-101: explicit review modal (Cook View) → bus.emit → EatWell's durable consumer, once.
+  test('send to EatWell from Cook View: explicit review, durable consumer appends once, core_recipes feed the food picker', async ({ page, server }) => {
     seedRecipe(server, MAC.id, MAC.title, MAC.ingredients);
     seedRecipe(server, BEANS.id, BEANS.title, BEANS.ingredients);
     // The server projects recipes_recipes into core_recipes; the mock does not, so mirror what it would write.
@@ -161,19 +241,8 @@ test.describe('Recipe Book + EatWell bridge', () => {
     await openRecipes(page);
     const f = recipes(page);
     await expect(f.getByTestId('recipe-row')).toHaveCount(2, { timeout: 15_000 });
-    await newGathering(page, 'Thanksgiving');
-    await addRecipeDish(page, 'confirmed', 'Mac and cheese');
-    await addRecipeDish(page, 'confirmed', 'Green beans');
-
-    // The review modal sends nothing until the owner presses Send.
-    await f.getByTestId('send-menu').click();
-    await expect(f.getByTestId('menu-row')).toHaveCount(2);
-    await f.getByTestId('m-send').click();
-    await expect(f.getByTestId('toast-action')).toHaveText('Open EatWell');
-    await f.getByTestId('send-groceries').click();
-    await expect(f.getByTestId('g-dish')).toHaveCount(2);
-    await f.getByTestId('g-send').click();
-    await expect(f.getByTestId('toast-action')).toHaveText('Open EatWell');
+    await sendFromCook(page, 'Mac and cheese');
+    await sendFromCook(page, 'Green beans');
 
     await page.getByRole('button', { name: 'Back to launcher' }).click();
     await page.getByTestId('tile-eatwell').click();
@@ -376,20 +445,24 @@ test.describe('Recipe Book + EatWell bridge', () => {
       await noHScroll(true);
       await f.getByTestId('back').click();
 
-      await newGathering(page, 'Thanksgiving');
-      await addRecipeDish(page, 'confirmed', 'Mac and cheese');
-      await addRecipeDish(page, 'maybe', 'Green beans');
-      await f.getByTestId('manage-guests').click();
-      await f.getByTestId('guest-name').fill('Ava');
-      await f.getByTestId('guest-add').click();
-      await f.getByTestId('guest-row').filter({ hasText: 'Ava' }).getByTestId('g-dairy').check();
-      await axeFor(page, 'recipes'); // Guest sheet
-      await f.getByTestId('guests-done').click();
-      await axeFor(page, 'recipes'); // Gathering Planner
+      await f.getByTestId('tab-events').click();
+      await axeFor(page, 'recipes'); // Events list
+      await f.getByTestId('new-event').click();
+      await axeFor(page, 'recipes'); // New event form
+      await f.getByTestId('dlg-close').click();
+      await newEvent(page, 'Thanksgiving');
+      await f.getByTestId('add-item').click();
+      await f.getByTestId('item-q').fill('yogurt');
+      await f.getByTestId('item-online').click();
+      await expect(f.getByTestId('item-products')).toBeVisible();
+      await axeFor(page, 'recipes'); // Add item sheet with recipe and product results
+      await f.getByTestId('item-product').first().click();
+      await f.getByTestId('item-q').fill('green');
+      await f.getByTestId('item-recipe').first().click();
+      await f.getByTestId('item-done').click();
+      await expect(f.getByTestId('event-item')).toHaveCount(2);
+      await axeFor(page, 'recipes'); // Event planner
       await noHScroll(true);
-      await f.getByTestId('view-matrix').click();
-      await axeFor(page, 'recipes'); // Conflict & coverage
-      await f.getByRole('button', { name: 'Close', exact: true }).last().click();
 
       await page.getByRole('button', { name: 'Back to launcher' }).click();
       await page.getByRole('button', { name: 'Settings', exact: true }).click();

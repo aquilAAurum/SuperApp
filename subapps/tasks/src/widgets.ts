@@ -244,3 +244,49 @@ export function twoStep(label: string, armedLabel: string, run: () => void, anno
   });
   return b;
 }
+
+/**
+ * Long-press (about half a second, finger held still) runs `fn`. Android's own long-press (`contextmenu`) does
+ * the same. Presses that start on a control are left alone, and the click that ends a long-press is swallowed.
+ * This is a shortcut only: every caller also renders a visible button that does the same thing.
+ */
+export function longPress(el: HTMLElement, fn: () => void, ms = 500): void {
+  let timer = 0;
+  let x = 0;
+  let y = 0;
+  let fired = false;
+  const onControl = (e: Event): boolean => e.target instanceof Element && !!e.target.closest('button, input, select, textarea, a, [role="checkbox"]');
+  const cancel = (): void => {
+    window.clearTimeout(timer);
+    timer = 0;
+  };
+  const fire = (): void => {
+    cancel();
+    if (fired) return;
+    fired = true;
+    fn();
+  };
+  el.addEventListener('pointerdown', (e) => {
+    fired = false;
+    if (!e.isPrimary || e.button > 0 || onControl(e)) return;
+    x = e.clientX;
+    y = e.clientY;
+    cancel();
+    timer = window.setTimeout(fire, ms);
+  });
+  el.addEventListener('pointermove', (e) => {
+    if (timer && Math.hypot(e.clientX - x, e.clientY - y) > 10) cancel();
+  });
+  for (const t of ['pointerup', 'pointercancel', 'pointerleave'] as const) el.addEventListener(t, cancel);
+  el.addEventListener('contextmenu', (e) => {
+    if (onControl(e)) return;
+    e.preventDefault();
+    fire();
+  });
+  el.addEventListener('click', (e) => {
+    if (!fired) return;
+    fired = false;
+    e.preventDefault();
+    e.stopPropagation();
+  }, { capture: true });
+}

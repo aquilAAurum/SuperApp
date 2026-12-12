@@ -668,37 +668,6 @@ test.describe('EatWell 1.1', () => {
     await axe(page);
   });
 
-  test('EW-15: plan an event with product search, then add it to the shopping list', async ({ page, server }) => {
-    await signIn(page);
-    await openEatWell(page);
-    const f = eatwell(page);
-    await f.getByTestId('tab-list').click();
-    await f.getByTestId('event-open').click();
-    await expect(f.getByRole('heading', { name: 'Plan an event' })).toBeVisible();
-    await f.getByTestId('event-submit').click();
-    await expect(f.getByTestId('product-error')).toHaveText('Give the event a name.');
-    await f.getByLabel('Event name').fill('Cookout');
-    await f.getByLabel('Date').fill('2026-12-20');
-    await f.getByLabel('Headcount').fill('12');
-    await f.getByLabel('Search products by name or UPC').fill('strawberry yogurt');
-    await f.getByTestId('product-online').click();
-    await expect(f.getByTestId('product-online-results')).toContainText('UPC 818290011565');
-    await f.getByTestId('product-online-results').getByTestId('product-result').first().click();
-    await f.getByLabel('How many Greek Yogurt, Strawberry').fill('12');
-    await f.getByLabel('Search products by name or UPC').fill('paper plates');
-    await f.getByTestId('product-typed').click();
-    await expect(f.getByTestId('event-item')).toHaveCount(2);
-    await axe(page);
-    await f.getByTestId('event-submit').click();
-    await expect(f.locator('#toast')).toContainText('Added 2 items for Cookout');
-    await expect(f.getByTestId('grocery-item')).toHaveCount(2);
-    await expect.poll(() => server.ops.liveRecords('eatwell_groceries').length, { timeout: 15_000 }).toBe(2);
-    const rows = server.ops.liveRecords('eatwell_groceries');
-    expect(rows.find((g) => g.name === 'Greek Yogurt, Strawberry')).toMatchObject({ qty: 12, source: 'ev:Cookout;upc:818290011565', checked: false });
-    expect(rows.find((g) => g.name === 'paper plates')).toMatchObject({ qty: 1, source: 'ev:Cookout' });
-    await expect(f.getByTestId('grocery-meta').first()).toContainText('For Cookout');
-  });
-
   test('EW-16: Goals and Plan point to Recipe Book instead of a Recipes page', async ({ page }) => {
     await signIn(page);
     await openEatWell(page);

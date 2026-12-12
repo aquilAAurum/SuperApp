@@ -2,7 +2,7 @@
 
 - **Feature ID:** SA-2026-014
 - **Doc ID:** D02 (PRD)   · **Producer:** Qz   · **Consumers:** Nick (decisions §15), Anansi (D03, Appendix B), Mara (D04 rows, Appendix C), Russ (D09 mapping, §9), Jules (R0 spike), Janus
-- **Version:** 0.4   · **Status:** Approved (Nick, 2026-12-06: every §15 recommendation accepted)   · **Date:** 2026-12-06
+- **Version:** 0.5   · **Status:** Approved (Nick, 2026-12-06: every §15 recommendation accepted)   · **Date:** 2026-12-06
 - **Owner(s):** Qz (content), Nick (approval)   · **T-Shirt Size:** R0 S (no app code), R1 M (server slice plus subapp slice), R2 M
 - **Requested by:** Nick, brief of 2026-12-06 (relayed to the agent): write a PRD for "The Aerie" that uses RSS feeds for news instead of Milford Scout's AI approach; use Scout as a reference without inheriting its decisions; prepare and validate the feeds, adding any credible ones the agent knows.
 - **Scope confirmation:** the brief names the deliverables (this PRD, the feed catalogue, two validator scripts) and asks for the platform and the name to come back as questions. Nick gave the agent autonomy on 2026-12-06 to hand work to personas for check-offs, so no separate scope check was run (Qz §2), recorded here. **Only R0 is in scope.** On 2026-12-06 Nick approved every §15 recommendation (Q-1..Q-9, recorded in §15). That fixes the platform (a), the name and the R0 work, including the digest redirect fix as Track S (Q-8). R1 is decided at the P2-5 close (Q-3); this PRD does not change the approved Phase 2 plan.
@@ -436,6 +436,47 @@ Decided by Nick on 2026-12-06 (Q-8): fix the redirect gap (F-4) in the live dige
 
 **Deploy:** `tools\deploy-server.ps1` on the mini PC (hooks only, no migration). Commands in the PR body.
 
+## 18. Addendum: The Aerie 0.2.0, item page, read and hidden items, swipe, filter (subapp only, zero APK, no migration)
+
+Nick's requests of 2026-12-12. Built entirely in `subapps/aerie` (`0.2.0`), published with `pnpm publish:subapp aerie` (ADR-009). No shell, contract, SDK, server, hook or Android change and no PocketBase migration.
+
+### 18.1 The item page, or straight to the article
+
+What reaches the subapp: `aerie_items.excerpt` is plain text (≤ 280 characters) that `feed-core` cuts from RSS `description` or Atom `summary`; `content:encoded` is never read; YouTube's `media:description` is not read (YouTube Atom has no `summary`); and **every aggregator item (all of News today: Google News) is stored with an empty excerpt**. Town News, the Alert Center and the library feeds carry a summary; meetings may carry `starts_at` and `location`.
+
+- A tap on an item **with** a summary, a meeting time or a place opens the item page: title, source, date, "When" and "Where" when known, the summary (set as text only; no markup, scripts or iframes), **Open article** (named "Open article at <host>" or "Open article via Google News" for screen readers, with "Opens at <host>." under it), Mark read / Mark unread, Hide, and Back.
+- A tap on an item **without** any of these opens the article directly (`launcher.open`); there is no empty page. If this shell cannot open the link (long link on an older shell, refused), the page opens instead with Share link, as before.
+- Links from Supra (`/item/:id`, the alert push and glance) always open the page.
+- **Server option (not done, out of scope):** to give News and YouTube items a summary, `feed-core.normalizeItem` would keep a plain-text excerpt for aggregator items whose description is not just the headline and link list, and `parseFeed` would read `media:description` for YouTube. The app shows any excerpt it receives with no further change.
+
+### 18.2 Read and hidden items
+
+- Unread titles are bold; read titles are normal weight, and screen readers hear "Unread." on unread rows. Opening an item (page or article) marks it read.
+- **Swipe left** hides an item; **swipe right** marks it read (or unread again). A short drag springs back and opens nothing. Every action has a Toast with **Undo** (8 s, kept while focused). Without a gesture: each row's **⋯** (Actions for <title>) button shows Mark read and Hide; on a focused row **Delete** (or Backspace) hides and **R** toggles read; the item page has the same two buttons (WCAG 2.5.1).
+- **Where it is stored:** on the owner's `aerie_settings` record, in its JSON field `followed_bodies` (4 KB; reserved for R2's followed boards and unused until then), as `{ "aerie_state": 1, "read": "<keys>", "hidden": "<keys>" }`, each key an 8-character hash of the item id. It syncs through ops like the other settings, so it survives restarts and reaches other devices. Keys of items gone from the mirror are dropped on each save; at most 120 hidden keys, and read keys fill the rest of the budget newest first (about 480 items in all). Retention keeps far fewer live items in most sections; past the budget the oldest read items show as unread again.
+- **R2 note:** R2's planned `aerie_state` collection (§8.4) is the proper home for this. When it lands (a PocketBase migration and a manifest line), the app moves the state there and clears `followed_bodies` before R2 uses it for followed boards.
+
+### 18.3 The filter
+
+A **Filter** button under the section tabs (it shows "Filter (n)" when n choices are active) opens a compact panel: **Date** (Any date, Today, Past 3 days, Past week), **Source** (All sources or one source in this section), **Show** (Read and unread, Unread, Read) and **Show hidden items**, plus Clear filter. Hidden items shown this way say "Hidden" in their row. The filter applies to the open section and is kept for the session. When it matches nothing the list says "No items match this filter." with Clear filter. The pinned TOWN ALERT is not filtered, except that a hidden alert is not pinned.
+
+### 18.4 Also fixed
+
+- The first settings save kept `data.create`'s `{ record, pending }` answer rather than the record, so a second quick save could create a second `aerie_settings` record. It now keeps the record.
+- Background re-renders (sync, connectivity) wait while a finger is on a row, so a swipe is not dropped mid-gesture.
+
+### 18.5 Acceptance (Russ's mapping)
+
+| ID | Criterion | Test |
+| :-- | :-- | :-- |
+| AE-30 | A tap on an item with a summary opens the page with the summary, source, date and Open article; one without opens the article directly; deep links always open the page | E2E `aerie.spec.ts` "an item with a summary…", AE-13, AE-17, AE-18; unit `hasDetail` |
+| AE-31 | Unread bold, read normal weight; opening marks read; the state is stored in `aerie_settings` and holds after the app is closed and opened again | E2E (computed font weight, ops record, reopen); unit state encode/parse |
+| AE-32 | Swipe left hides, swipe right marks read, each with Undo; Actions buttons and Delete / R do the same; a short drag does nothing | E2E "swipe left hides…", "the item page can mark unread and hide…" |
+| AE-33 | Filter by date, source, read state and show hidden; axe-clean with the panel open and on the item page | E2E "the compact filter…" (axe twice), "an item with a summary…" (axe); unit `filterItems` |
+| AE-34 | State stays within 4 KB and survives junk or an R2 list in the field | Unit budget and parse cases |
+
+**D10 (Nick, on the Pixel):** see the hand-off checks in the 0.2.0 change-log row.
+
 ## Appendix A. Persona hand-offs (ADR-022 #b)
 
 | Persona | Output | Status |
@@ -511,6 +552,7 @@ Numbers continue `THREAT_MODEL.md` (last row T-77). Q-1 was answered (a) on 2026
 
 | Version | Date | Change |
 | :-- | :-- | :-- |
+| 0.5 | 2026-12-12 | **The Aerie 0.2.0 (§18, subapp only, zero APK, no migration):** tap opens the item page only when the feed gave a summary, meeting time or place, else the article directly (News and YouTube carry no excerpt from the server today; server option recorded in §18.1); "Open article"; unread bold and read normal weight, opening marks read; swipe left hides and swipe right marks read with Undo, plus Actions buttons and Delete / R keys; compact filter (date, source, read state, show hidden); read and hidden state stored in `aerie_settings.followed_bodies` until R2's `aerie_state`; fix for a second settings record on quick saves. D10 checks on the Pixel: swipe both ways and Undo, a Town item opens its page, a News item opens the browser, bold clears after opening, filter panel fits the phone width, state still there after closing the app |
 | 0.4 | 2026-12-06 | **R0 live run recorded** (§6): 30 rows (4 added: #27 library RSS index, #28 library calendar, #29 library alerts, #30 Google News `site:milfordfreepress.com` as the Free Press fallback), PASS 13 / CHECK 6 / FAIL 11, hops and final hosts, findings (no ETag/LM anywhere, Free Press Cloudflare 403, Daily News 402, Town Jobs has no feed, #1 and #2 share a story). R0 exit met by the live run; Nick's mini PC run is the production-network confirmation (§5, §12, §16). Validators report hop count and final host and refuse hops with the digest's policy (AE-00a). RAID R-1, I-2, I-4 updated, I-5 added. Five public Town and Library samples committed as fixtures |
 | 0.3 | 2026-12-06 | Q-8 fix recorded (§17): R0 spike answer on `$http.send` (cannot stop or report redirects, reads the whole body), hop-by-hop `fetchChecked`, address deny list, size and DTD checks, residual; §2 F-2..F-4, §5 R0 row, §7.4, §14 R-4, A-2, I-1, Appendix A and T-80 updated |
 | 0.2 | 2026-12-06 | **Approved** by Nick: every §15 recommendation accepted (Q-1 (a), Q-2 "The Aerie"/`aerie`, Q-3 R0 now and R1 decided at the P2-5 close, Q-4 `nudges`, Q-5 both Google News queries, Q-6 deferred, Q-7 out of scope, Q-8 Track S fix with R0, Q-9 opt-in in R2). Body made consistent: §1.2, §3, §4, §5 (R0 exit is Nick's validator run pasted into chat), §7.8 and §8.4 (`nudges` only), §9 AE-15, §12, §14 (D-2 ADR-023 at R1 planning, D-3 closed), §15 decision column, Appendices A to C, wireframe |

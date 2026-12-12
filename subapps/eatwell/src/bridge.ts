@@ -6,7 +6,7 @@
 // Bus payloads are untrusted: every field is validated and clamped here, and nothing is ever rendered as HTML.
 import type { BusEvent } from '@superapp/sdk';
 import { MEALS, parseYmd, ymd, type Loggable, type Meal } from './model.ts';
-import { AISLES, aisleFor, itemKey, mergeIntoList, type Aisle, type Grocery, type Ingredient, type PlanItem, type Recipe } from './plan.ts';
+import { AISLES, aisleFor, itemKey, mergeIntoList, normalizeUpc, withUpc, type Aisle, type Grocery, type Ingredient, type PlanItem, type Recipe } from './plan.ts';
 
 export const TOPIC_MENU_SEND = 'recipes.menu.send';
 export const TOPIC_GROCERIES_SEND = 'recipes.groceries.send';
@@ -117,7 +117,23 @@ export function ingestMenu(ev: BusEvent, handled: readonly string[], plan: reado
   return { key, rows, bump: [], count: rows.length };
 }
 
-/** recipes.groceries.send → grocery rows, merged with the open list by name and unit (mergeIntoList + aisleFor). */
+/**
+ * A grocery item name from Recipe Book with its UPC split off. The bus item shape is fixed (contracts `GROCERY_ITEM`:
+ * qty, unit, name, aisle; unknown keys are refused), so Recipe Book 0.3.0 sends a known UPC as EatWell's own
+ * `;upc:<digits>` tag at the end of `name`. The tag is cut before the name is cleaned and shortened.
+ */
+export function splitUpcTag(raw: unknown): { name: string; upc: string | null } {
+  const full = typeof raw === 'string' ? raw : '';
+  const m = /;upc:([\d\s-]{8,20})\s*$/.exec(full);
+  return { name: text(m ? full.slice(0, m.index) : full, 80), upc: m ? normalizeUpc(m[1]) : null };
+}
+
+/**
+ * recipes.groceries.send → grocery rows, merged with the open list by name and unit (mergeIntoList + aisleFor).
+ * A UPC sent with an item (splitUpcTag: products added to a Recipe Book event, ingredients added by barcode) rides on
+ * the row's `source` as `;upc:<digits>` (withUpc), exactly like EatWell's own rows, so the store links search that
+ * product (EW-14). The first valid UPC of merged repeats wins.
+ */
 export function ingestGroceries(ev: BusEvent, handled: readonly string[], list: readonly (Grocery & { transfer_id?: string })[]): Ingested<GroceryRow> | null {
   if (ev.topic !== TOPIC_GROCERIES_SEND || ev.sourceApp !== 'recipes' || !ev.transferId) return null;
   const key = transferKey(ev.topic, ev.transferId);
@@ -126,23 +142,30 @@ export function ingestGroceries(ev: BusEvent, handled: readonly string[], list: 
   if (!Array.isArray(p.items)) return { key, rows: [], bump: [], count: 0 };
   const label = text(p.sourceLabel, 60);
   // Merge repeats inside the event first, so two "milk" lines become one row.
-  const needed = new Map<string, Ingredient & { aisle?: Aisle }>();
+  const needed = new Map<string, Ingredient & { aisle?: Aisle; upc?: string }>();
   for (const raw of p.items.slice(0, 200)) {
     if (!isObj(raw)) continue;
-    const name = text(raw.name, 80);
+    const { name, upc } = splitUpcTag(raw.name);
     if (!name) continue;
     const unit = text(raw.unit, 20) || undefined;
     const qty = typeof raw.qty === 'number' && Number.isFinite(raw.qty) && raw.qty > 0 && raw.qty <= 100000 ? raw.qty : undefined;
     const aisle = (AISLES as readonly string[]).includes(text(raw.aisle, 20)) ? (text(raw.aisle, 20) as Aisle) : undefined;
     const k = itemKey(name, unit);
     const prev = needed.get(k);
-    if (!prev) needed.set(k, { name, ...(unit ? { unit } : {}), ...(qty !== undefined ? { qty } : {}), ...(aisle ? { aisle } : {}) });
-    else if (qty !== undefined) prev.qty = (prev.qty ?? 0) + qty;
+    if (!prev) needed.set(k, { name, ...(unit ? { unit } : {}), ...(qty !== undefined ? { qty } : {}), ...(aisle ? { aisle } : {}), ...(upc ? { upc } : {}) });
+    else {
+      if (qty !== undefined) prev.qty = (prev.qty ?? 0) + qty;
+      if (!prev.upc && upc) prev.upc = upc;
+    }
   }
   const items = [...needed.values()];
   const { add, bump } = mergeIntoList([...list], items);
-  const aisleOf = new Map(items.map((i) => [itemKey(i.name, i.unit), i.aisle]));
-  const rows: GroceryRow[] = add.map((g) => ({ ...g, aisle: aisleOf.get(itemKey(g.name, g.unit)) ?? g.aisle ?? aisleFor(g.name), source: label ? `recipes:${label}` : 'recipes', transfer_id: key }));
+  const byKey = new Map(items.map((i) => [itemKey(i.name, i.unit), i]));
+  const origin = label ? `recipes:${label}` : 'recipes';
+  const rows: GroceryRow[] = add.map((g) => {
+    const it = byKey.get(itemKey(g.name, g.unit));
+    return { ...g, aisle: it?.aisle ?? g.aisle ?? aisleFor(g.name), source: withUpc(origin, it?.upc), transfer_id: key };
+  });
   return { key, rows, bump, count: items.length };
 }
 
