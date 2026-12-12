@@ -1,4 +1,4 @@
-// Item details (Home Director 0.3.0): the deeper view behind a long-press on a checklist row, or its Details
+// Item details (Home Director 0.3.0, HD-16): the deeper view behind a long-press on a checklist row, or its Details
 // button (the accessible equivalent). Subtasks ("steps"), who it is for, how often it repeats, the dry-weather
 // flag, when, the appliance it belongs to, notes, and the older planning tools (move, outsource, flag issue)
 // for anyone who still wants them. Every control saves at once; text fields save when you leave them.

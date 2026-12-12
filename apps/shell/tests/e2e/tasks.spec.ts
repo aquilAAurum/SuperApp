@@ -3,7 +3,7 @@ import AxeBuilder from '@axe-core/playwright';
 import type { Page } from '@playwright/test';
 import { expect, signIn, test, type MockServer } from './fixtures.ts';
 
-// Home Director (SA-2026-018) inside the real shell, against the mocked server (HD-1..HD-17). 0.3.0 is the simple
+// Home Director (SA-2026-018) inside the real shell, against the mocked server (HD-1..HD-16). 0.3.0 is the simple
 // Checklist: add by title, one-touch repeat, long-press details with steps, family assignment like Agenda, Appliances
 // with Amazon links and parsed manuals. The clock is pinned: Wed 2026-12-09 10:00 America/New_York; it keeps running
 // (install, never pause), so long-press timers and file choosers behave as on a phone.
@@ -152,7 +152,7 @@ test.describe('Home Director subapp', () => {
     expect(grill.find((t) => t.status === 'done')?.completed_on).toBe(TODAY);
   });
 
-  test('Checklist: add by title only, one-touch repeat with custom, long-press and Details open the item, steps carry to the next turn (HD-11, HD-12)', async ({ page, server }) => {
+  test('Checklist: add by title only, one-touch repeat with custom, long-press and Details open the item, steps carry to the next turn (HD-11, HD-16)', async ({ page, server }) => {
     await openTasks(page);
     const f = hd(page);
     await expect(f.getByText('Nothing on the list. Type an item above and tap Add.')).toBeVisible();
@@ -234,7 +234,7 @@ test.describe('Home Director subapp', () => {
     await expect(f.getByRole('region', { name: 'Done today' })).toContainText('Test smoke detectors');
   });
 
-  test('Who: Agenda-style family chips write the assignee and the hidden tag, Contacts people join, and the Whose filter narrows the list (HD-13)', async ({ page, server }) => {
+  test('Who: Agenda-style family chips write the assignee and the hidden tag, Contacts people join, and the Whose filter narrows the list (HD-12)', async ({ page, server }) => {
     const rose = seed(server, 'core_people', { displayName: 'Rose Gardner', phones: [], emails: [], sourceIds: {} }, 'ppl');
     task(server, 'Rake leaves', { notes: 'Use the big rake.' });
     task(server, 'Clean gutters', { assignee: 'nick' });
@@ -284,7 +284,7 @@ test.describe('Home Director subapp', () => {
     await expect(f.locator('.task')).toHaveCount(3);
   });
 
-  test('Appliances (formerly Home Assets): CRUD, Amazon links from the model and part with no serial leaking, Starter Kit opt-in by tier (HD-4, HD-5, HD-15)', async ({ page, server }) => {
+  test('Appliances (formerly Home Assets): CRUD, Amazon links from the model and part with no serial leaking, Starter Kit opt-in by tier (HD-4, HD-5, HD-13)', async ({ page, server }) => {
     await openTasks(page);
     const f = hd(page);
     await tab(page, 'Appliances').click();
@@ -316,7 +316,7 @@ test.describe('Home Director subapp', () => {
     await add.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(detail).toContainText('20x25x1 MERV-11 filter');
     await expect.poll(() => server.ops.liveRecords('tasks_assets')[0]?.consumables, { timeout: 15_000 }).toEqual(['20x25x1 MERV-11 filter']);
-    // Amazon (HD-15): the appliance, its parts and filters by make + model; a part by its name only (T-111).
+    // Amazon (HD-13): the appliance, its parts and filters by make + model; a part by its name only (T-111).
     await recordOpened(page);
     const shop = detail.getByRole('region', { name: 'Buy on Amazon' });
     await shop.getByRole('button', { name: 'Buy this model on Amazon: Carrier F96' }).click();
@@ -360,7 +360,7 @@ test.describe('Home Director subapp', () => {
   });
 
 
-  test('Appliance manual: pick a PDF, read it on the phone, sidecar summary / sections / full text, routines onto the checklist, parts to Amazon (HD-16, HD-17)', async ({ page, server }) => {
+  test('Appliance manual: pick a PDF, read it on the phone, sidecar summary / sections / full text, routines onto the checklist, parts to Amazon (HD-14, HD-15)', async ({ page, server }) => {
     const fridge = asset(server, { name: 'Fridge', category: 'appliances', location: 'Kitchen', make: 'Whirlpool', model_number: 'WRF555SDFZ', serial_number: 'SN-FR-42' });
     const pdf = await manualPdf(page);
     await openTasks(page);

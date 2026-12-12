@@ -1,4 +1,4 @@
-// Checklist (/today, Home Director 0.3.0): the simple list Nick asked for. Add by title (nothing else required),
+// Checklist (/today, Home Director 0.3.0, HD-11): the simple list Nick asked for. Add by title (nothing else required),
 // one tap to check off, a one-touch repeat button on every row, weather inputs kept (weather tips, the rules
 // sheet and a dry-weather hint on items that need it), and long-press (or the Details button) for the deeper view.
 // Older planning data stays readable: dates, hard deadlines, visits, issues and appliance links show as chips.
