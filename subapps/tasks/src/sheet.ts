@@ -25,7 +25,8 @@ export const sheetOpen = (): boolean => stack.length > 0;
 const FOCUSABLE = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 /** Opens a sheet. `render` fills `api.body` / `api.footer` and is re-run by `api.redraw()` (focus kept via `data-k`). */
-export function openSheet(title: string, render: (api: SheetApi) => void, opts: { onClose?: () => void } = {}): SheetApi {
+/** `side: true` opens it as a side panel (the manual sidecar): full height on the right, the full width on a phone. */
+export function openSheet(title: string, render: (api: SheetApi) => void, opts: { onClose?: () => void; side?: boolean } = {}): SheetApi {
   const id = `sheet-${++seq}`;
   const body = h('div', { class: 'sheet-body' });
   const footer = h('div', { class: 'sheet-footer' });
@@ -43,12 +44,12 @@ export function openSheet(title: string, render: (api: SheetApi) => void, opts: 
   };
   const dialog = h(
     'section',
-    { class: 'sheet', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': `${id}-t` },
+    { class: opts.side ? 'sheet side' : 'sheet', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': `${id}-t` },
     h('header', { class: 'sheet-head' }, heading, h('button', { type: 'button', class: 'ghost', 'aria-label': `Close ${title}`, onclick: () => api.close() }, glyph('✕'), ' Close')),
     body,
     footer,
   );
-  const wrap = h('div', { class: 'sheet-wrap' }, dialog);
+  const wrap = h('div', { class: opts.side ? 'sheet-wrap side' : 'sheet-wrap' }, dialog);
   open.root = wrap;
   dialog.addEventListener('keydown', (e) => {
     if (e.key === 'Tab') {

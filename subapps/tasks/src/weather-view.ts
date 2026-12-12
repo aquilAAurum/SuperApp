@@ -18,6 +18,21 @@ const RULES: ReadonlyArray<{ id: WeatherRuleId; label: string; hint: string }> =
 ];
 
 const SAVE_FAIL = "That couldn't be saved. Try again.";
+
+/**
+ * The weather input on a checklist item (0.3.0): items marked "Needs dry weather" show a calm hint read from the
+ * synced forecast for their day (or today for loose items). Thresholds match the dry-window rules (weather-rules.ts).
+ */
+export function dryHint(t: HomeTask): { text: string; wet: boolean } | null {
+  if (!t.needs_dry) return null;
+  const day = t.planned_day && /^\d{4}-\d{2}-\d{2}$/.test(t.planned_day) && t.planned_day > S.today ? t.planned_day : S.today;
+  const when = day === S.today ? 'today' : weekdayName(day);
+  const fc = S.forecastOk && S.forecast.length > 0 ? extractForecast(S.forecast as never).days.find((d) => d.date === day) : undefined;
+  if (!fc) return { text: 'Needs dry weather', wet: false };
+  if ((fc.pop ?? 0) >= 50 || (fc.qpf ?? 0) >= 0.25) return { text: `Needs dry weather · rain likely ${when}`, wet: true };
+  if ((fc.pop ?? 0) < 30 && (fc.qpf ?? 0) < 0.1) return { text: `Needs dry weather · dry ${when}`, wet: false };
+  return { text: `Needs dry weather · showers possible ${when}`, wet: false };
+}
 const short = (day: Ymd): string => weekdayName(day).slice(0, 3);
 
 /** The proposals for today, evaluated locally. Empty when no forecast is synced. */

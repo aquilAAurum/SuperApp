@@ -1,8 +1,8 @@
 // Soft-deadline triage, calendar capacity, PM → Issue and 2-step outsource engines (SA-2026-018, HD-1..HD-8).
 // Pure functions: no DOM, no clock, no SDK. Callers pass `today` (YYYY-MM-DD) and persist the returned rows.
+import { plainNotes } from './family.ts';
 import {
   addDays,
-  diffDays,
   nextMonday,
   parseYmd,
   sanitizeText,
@@ -16,6 +16,7 @@ import {
   type ServiceLog,
   type Ymd,
 } from './model.ts';
+import { stepAfter, stepDue } from './recur.ts';
 
 const isLive = (t: HomeTask): boolean => t.status === 'open' || t.status === 'scheduled';
 
@@ -82,20 +83,17 @@ export function flipTask(task: HomeTask, target: FlipTarget, today: Ymd): HomeTa
 
 // ---- recurrence ----------------------------------------------------------------------------------
 
-/** Floating `every! N days`: anchored to the real completion day, so a late chore never stacks duplicates. */
+/**
+ * Floating `every! N days`: anchored to the real completion day, so a late chore never stacks duplicates.
+ * Month-based intervals (30 = monthly, 91 = quarterly, 365 = yearly, recur.ts) step on the calendar.
+ */
 export function nextDueAfterCompletion(completedOn: Ymd, intervalDays: number): Ymd {
-  return addDays(completedOn, Math.max(1, Math.floor(intervalDays)));
+  return stepDue(completedOn, intervalDays);
 }
 
 /** Fixed schedule: the first slot of the original cadence strictly after `today` (missed slots are skipped, not stacked). */
 export function nextFixedDue(previousDue: Ymd, intervalDays: number, today: Ymd): Ymd {
-  const step = Math.max(1, Math.floor(intervalDays));
-  let due = addDays(previousDue, step);
-  if (due <= today) {
-    const skip = Math.ceil((diffDays(due, today) + 1) / step);
-    due = addDays(due, skip * step);
-  }
-  return due;
+  return stepAfter(previousDue, intervalDays, today);
 }
 
 /** The single next occurrence of a recurring task (or null). Always exactly one: never stacked. */
@@ -253,7 +251,7 @@ export interface PreUseWarning {
 export function openPreUseWarnings(assetId: string, tasks: readonly HomeTask[]): PreUseWarning[] {
   return tasks
     .filter((t) => t.kind === 'issue' && t.asset === assetId && isLive(t) && (t.impact === 'check_before_next_use' || t.impact === 'out_of_service'))
-    .map((t) => ({ issueId: t.id, text: `⚠ Open issue: ${sanitizeText(t.notes || t.title, { max: 200 })}` }));
+    .map((t) => ({ issueId: t.id, text: `⚠ Open issue: ${sanitizeText(plainNotes(t.notes) || t.title, { max: 200 })}` }));
 }
 
 const SAFETY_WORDS = /\b(gas|furnace|boiler|propane|carbon monoxide|co alarm|smoke|electrical|breaker|panel|generator|chimney|dryer vent|hvac)\b/i;
@@ -308,7 +306,7 @@ export function phoneBrief(asset: HomeAsset | null, openIssues: readonly HomeTas
     if (asset.model_number) lines.push(`Model #: ${asset.model_number}`);
     if (asset.serial_number) lines.push(`Serial #: ${asset.serial_number}`);
   }
-  for (const i of openIssues) if (isLive(i)) lines.push(`Open issue: ${sanitizeText(i.notes || i.title, { max: 200 })}`);
+  for (const i of openIssues) if (isLive(i)) lines.push(`Open issue: ${sanitizeText(plainNotes(i.notes) || i.title, { max: 200 })}`);
   if (lastServiceOn) lines.push(`Last service: ${lastServiceOn}`);
   return { lines };
 }

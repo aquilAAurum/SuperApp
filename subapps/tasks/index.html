@@ -30,6 +30,12 @@
         --hd-nav: 64px;
         --hd-motion: 0.2s;
         --hd-vv: 100dvh;
+        /* Agenda family colours (shell tokens.css --color-cat-*), used only as the chip edge beside a name. */
+        --hd-cat-you: #3b82f6;
+        --hd-cat-partner: #f43f5e;
+        --hd-cat-kid1: #06b6d4;
+        --hd-cat-kid2: #f59e0b;
+        --hd-cat-family: #10b981;
         font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
       }
       :root[data-theme='dark'] {
@@ -47,6 +53,11 @@
         --hd-attention: #f59e0b;
         --hd-danger: #f87171;
         --hd-scrim: rgb(0 0 0 / 0.6);
+        --hd-cat-you: #7db4e8;
+        --hd-cat-partner: #ee86a6;
+        --hd-cat-kid1: #4fc3c7;
+        --hd-cat-kid2: #b4cb5e;
+        --hd-cat-family: #7fd39a;
       }
       @media (prefers-reduced-motion: reduce) {
         :root { --hd-motion: 0s; }
@@ -178,6 +189,32 @@
       .sheet-footer:empty { display: none; }
       .sheet-footer button { width: 100%; }
       .dyn { display: flex; flex-direction: column; gap: 8px; }
+
+      /* 0.3.0 checklist, item details, who chips (Agenda design), manual side panel */
+      .add-row { display: flex; gap: 8px; align-items: stretch; }
+      .add-row input { flex: 1 1 auto; min-width: 0; }
+      .add-row button { flex: none; }
+      .press { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+      .press h3 { cursor: default; }
+      button.rep { min-height: 40px; }
+      .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+      .chip-btn { min-height: var(--hd-tap); border-radius: 999px; border-left: 4px solid var(--cat, var(--hd-border-control)); }
+      .chip-btn[aria-pressed='true'] { background: var(--hd-accent-fill); color: var(--hd-accent-text); border-color: var(--hd-accent-fill); border-left-color: var(--cat, var(--hd-accent-fill)); }
+      .cat-you { --cat: var(--hd-cat-you); }
+      .cat-partner { --cat: var(--hd-cat-partner); }
+      .cat-kid1 { --cat: var(--hd-cat-kid1); }
+      .cat-kid2 { --cat: var(--hd-cat-kid2); }
+      .cat-family { --cat: var(--hd-cat-family); }
+      .step { flex-direction: row; align-items: center; gap: 12px; padding: 8px 12px; }
+      .step .step-title { flex: 1 1 auto; min-width: 0; }
+      .step.is-done .step-title { text-decoration: line-through; }
+      .is-done .done-btn { background: var(--hd-accent-fill); color: var(--hd-accent-text); }
+      .sheet-wrap.side { justify-content: flex-end; align-items: stretch; }
+      .sheet.side { max-width: 480px; height: 100%; max-height: 100%; border-radius: var(--hd-radius) 0 0 var(--hd-radius); }
+      .tabs { display: flex; flex-wrap: wrap; gap: 6px; }
+      .manual-text p { margin: 0 0 4px; }
+      .manual-text h3 { margin-top: 12px; }
+      .pdf-src { font-size: 0.875rem; }
 
       @media (max-width: 380px) { button { padding: 8px 12px; } main { padding-left: 12px; padding-right: 12px; } }
     </style>
