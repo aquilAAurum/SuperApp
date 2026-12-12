@@ -82,6 +82,11 @@ import {
   formatRecency,
   executiveBadge,
   findDuplicatePairs,
+  findUnreadableNames,
+  planNameFix,
+  planNotSame,
+  planSkipName,
+  type UnreadableName,
   findMissingDetails,
   findOrphanedOrgs,
   planMerge,
@@ -126,6 +131,7 @@ import {
   type Suggestion,
   type PlanWrite,
 } from './model.ts';
+import { readableName } from './names.ts';
 import viewerCss from './viewer/graph-viewer.css?raw';
 import './viewer/graph-viewer.js';
 
@@ -1363,7 +1369,7 @@ function renderPeople(m: Model, focusSearch: boolean): Node[] {
     const c = t.normalize('NFKD').replace(/[̀-ͯ]/g, '').charAt(0).toUpperCase();
     return /[A-Z]/.test(c) ? c : '#';
   };
-  const cleanupData = selecting ? null : { dup: findDuplicatePairs(m, dismissedPairs), missing: findMissingDetails(m), orphan: findOrphanedOrgs(m) };
+  const cleanupData = selecting ? null : { dup: findDuplicatePairs(m), names: findUnreadableNames(m), missing: findMissingDetails(m), orphan: findOrphanedOrgs(m) };
   const fill = () => {
     if (cleanupData && cleanup) {
       results.replaceChildren(cleanupList(m, cleanup, cleanupData, count));
@@ -1713,7 +1719,7 @@ async function saveDoc(id: string, d: Draft, was: Draft): Promise<{ structured: 
   if (changed('body')) {
     const wp = planWikilinkSync(m, id, clean);
     for (const s of wp.createStubs) {
-      const ent = (await sa.data.create<Record<string, unknown>>(COLLECTIONS.entities, { kind: s.kind, kind_source: 'default', title: s.title, title_key: s.title_key, is_ghost: s.is_ghost })).record;
+      const ent = (await sa.data.create<Record<string, unknown>>(COLLECTIONS.entities, { kind: s.kind, kind_source: 'default', title: s.title, title_key: s.title_key, is_ghost: s.is_ghost, ...(s.aliases ? { aliases: s.aliases } : {}) })).record;
       applyLocal({ newEntity: ent });
       undoStack.push({ op: 'delete', collection: COLLECTIONS.entities, id: String(ent.id) });
       const edge = (await sa.data.create<Record<string, unknown>>(COLLECTIONS.edges, { source: id, target: String(ent.id), relation: 'mentions', origin: 'body', field: 'supra-app' })).record;
@@ -3380,7 +3386,7 @@ function phoneRow(m: Model, x: PhoneMatch, forPerson: string | null): HTMLElemen
   };
   const addNew = async (btn: HTMLButtonElement) => {
     btn.disabled = true;
-    const title = x.contact.name.trim().slice(0, 300) || x.newEmails[0] || x.newPhones[0] || 'Unnamed';
+    const title = readableName(x.contact.name.trim().slice(0, 300)) || x.newEmails[0] || x.newPhones[0] || 'Unnamed';
     try {
       const ent = (await sa.data.create<Record<string, unknown>>(COLLECTIONS.entities, { kind: 'person', title, title_key: title.toLowerCase() })).record;
       applyLocal({ newEntity: ent });
@@ -3544,20 +3550,19 @@ function renderSettings(m: Model): Node[] {
 }
 
 // ------------------------------------------------------------------ cleanup and lossless merge (P2-5 S1, D03 A.2-A.3, T-95)
-type CleanupKey = 'dup' | 'missing' | 'orphan';
-type CleanupData = { dup: ReturnType<typeof findDuplicatePairs>; missing: ReturnType<typeof findMissingDetails>; orphan: Entity[] };
+type CleanupKey = 'dup' | 'names' | 'missing' | 'orphan';
+type CleanupData = { dup: ReturnType<typeof findDuplicatePairs>; names: UnreadableName[]; missing: ReturnType<typeof findMissingDetails>; orphan: Entity[] };
 let cleanup: CleanupKey | null = null;
 let cleanupOpen = false;
-/** "Not a duplicate" answers, for this session. */
-const dismissedPairs = new Set<string>();
-const CLEANUP_CHIPS: [CleanupKey, string][] = [['dup', 'Duplicates'], ['missing', 'Missing details'], ['orphan', 'Orphaned orgs']];
+const CLEANUP_CHIPS: [CleanupKey, string][] = [['dup', 'Duplicates'], ['names', 'Names'], ['missing', 'Missing details'], ['orphan', 'Orphaned orgs']];
+const KIND_WORD: Record<string, string> = { person: 'Contact', organization: 'Organization', project: 'Project' };
 const RAW_KEY = Object.fromEntries(Object.entries(COLLECTIONS).map(([k, v]) => [v, k])) as Record<string, keyof Raw>;
 const recData = (rec: object): Record<string, unknown> => Object.fromEntries(Object.entries(rec).filter(([k]) => k !== 'id' && k !== 'version'));
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 function cleanupDisclosure(d: CleanupData): HTMLElement {
-  const total = d.dup.length + d.missing.length + d.orphan.length;
-  const counts: Record<CleanupKey, number> = { dup: d.dup.length, missing: d.missing.length, orphan: d.orphan.length };
+  const total = d.dup.length + d.names.length + d.missing.length + d.orphan.length;
+  const counts: Record<CleanupKey, number> = { dup: d.dup.length, names: d.names.length, missing: d.missing.length, orphan: d.orphan.length };
   const chip = (key: CleanupKey, label: string, i: number) => {
     const on = cleanup === key;
     const b = h('button', {
@@ -3595,15 +3600,41 @@ function cleanupList(m: Model, which: CleanupKey, d: CleanupData, count: HTMLEle
   if (which === 'dup') {
     if (!d.dup.length) return empty('No duplicates found. Your list looks clean.');
     count.textContent = `${d.dup.length} possible ${d.dup.length === 1 ? 'duplicate' : 'duplicates'}`;
-    return h('ul', { class: 'c-list', 'data-testid': 'cleanup-dups' }, ...d.dup.map((x) => {
-      const review = () => openMerge(m, x.a.id, x.b.id);
-      const names = `${x.a.title} and ${x.b.title}`;
-      return h('li', { class: 'c-pair' },
-        h('button', { type: 'button', class: 'c-row', onclick: review }, h('span', { class: 'c-row-title', text: `${x.a.title} ⇄ ${x.b.title}` }), h('span', { class: 'c-row-sub', text: x.reason })),
+    // 0.11.0: each suggestion shows its evidence; nothing merges until the preview is confirmed; "Not the same" is remembered.
+    return h('div', null,
+      h('p', { class: 'c-sub', text: 'Suggestions only. Nothing is merged until you review it and confirm.' }),
+      h('ul', { class: 'c-list', 'data-testid': 'cleanup-dups' }, ...d.dup.map((x) => {
+        const review = () => openMerge(m, x.a.id, x.b.id);
+        const names = `${x.a.title} and ${x.b.title}`;
+        return h('li', { class: 'c-pair', 'data-testid': 'dup-pair', 'data-key': x.key },
+          h('button', { type: 'button', class: 'c-row', onclick: review }, h('span', { class: 'c-row-title', text: `${x.a.title} ⇄ ${x.b.title}` }), h('span', { class: 'c-row-sub', text: x.kind === 'organization' ? 'Organizations' : 'People' })),
+          h('ul', { class: 'c-evidence', 'data-testid': 'dup-evidence', 'aria-label': `Why ${names} may be the same` }, ...x.evidence.map((line) => h('li', { text: line }))),
+          h('div', { class: 'c-actions' },
+            h('button', { type: 'button', class: 'c-primary', 'aria-label': `Review merge: ${names}`, onclick: review }, 'Review merge'),
+            h('button', { type: 'button', 'data-testid': 'dup-not-same', 'aria-label': `Not the same: ${names}`, onclick: () => void notSame(m, x.a, x.b) }, 'Not the same')));
+      })));
+  }
+  if (which === 'names') {
+    if (!d.names.length) return empty('Every name reads well.');
+    count.textContent = `${plural(d.names.length, 'name')} to tidy`;
+    const inputs = new Map<string, HTMLInputElement>();
+    const rows = d.names.map((x) => {
+      const kind = KIND_WORD[x.entity.kind] ?? 'Record';
+      const input = h('input', { type: 'text', value: x.after, maxLength: 200, autocomplete: 'off', spellcheck: false, 'aria-label': `New name for ${x.before}`, 'data-testid': 'name-fix-input' });
+      inputs.set(x.entity.id, input);
+      return h('li', { class: 'c-pair', 'data-testid': 'name-fix-row', 'data-entity': x.entity.id },
+        h('div', { class: 'c-row c-static' },
+          h('span', { class: 'c-row-title' }, h('span', { class: 'c-before', text: x.before }), ' → ', h('span', { text: x.after })),
+          h('span', { class: 'c-row-sub', text: kind })),
+        input,
         h('div', { class: 'c-actions' },
-          h('button', { type: 'button', class: 'c-primary', 'aria-label': `Review merge: ${names}`, onclick: review }, 'Review merge'),
-          h('button', { type: 'button', 'aria-label': `Not a duplicate: ${names}`, onclick: () => (dismissedPairs.add(x.key), render(false)) }, 'Not a duplicate')));
-    }));
+          h('button', { type: 'button', class: 'c-primary', 'data-testid': 'name-fix', 'aria-label': `Fix ${x.before}`, onclick: () => void fixNames(m, [[x.entity.id, input.value]]) }, 'Fix'),
+          h('button', { type: 'button', 'data-testid': 'name-skip', 'aria-label': `Skip ${x.before}`, onclick: () => void skipName(m, x) }, 'Skip')));
+    });
+    return h('div', null,
+      h('p', { class: 'c-sub', text: 'Lowercase or underscored names, with a suggested spelling. Edit any of them first; every fix can be undone.' }),
+      h('div', { class: 'c-actions' }, h('button', { type: 'button', class: 'c-primary', 'data-testid': 'names-fix-all', onclick: () => void fixNames(m, d.names.map((x) => [x.entity.id, inputs.get(x.entity.id)?.value ?? x.after])) }, `Fix all ${d.names.length}`)),
+      h('ul', { class: 'c-list', 'data-testid': 'cleanup-names' }, ...rows));
   }
   if (which === 'missing') {
     if (!d.missing.length) return empty('Nothing missing.');
@@ -3619,6 +3650,47 @@ function cleanupList(m: Model, which: CleanupKey, d: CleanupData, count: HTMLEle
         h('button', { type: 'button', 'aria-label': `Open ${e.title}`, onclick: () => go({ name: 'card', id: e.id }) }, 'Open'),
         h('button', { type: 'button', 'aria-label': `Merge ${e.title} into another organization`, onclick: () => openMergePicker(m, e.id, 'into') }, 'Merge into…'),
         h('button', { type: 'button', class: 'c-danger', 'aria-label': `Remove ${e.title}`, onclick: () => void removeOrg(m, e) }, 'Remove')))));
+}
+
+/** "Not the same": remembered in contacts_enrichment so the pair is never suggested again (Undo forgets it). */
+async function notSame(m: Model, a: Entity, b: Entity): Promise<void> {
+  try {
+    const undo = await runPlan(planNotSame(m, a.id, b.id, new Date().toISOString()));
+    render(false);
+    toast(`Got it: ${a.title} and ${b.title} are not the same. They won't be suggested again.`, 'ok', undoAction(undo));
+    refocus('[data-testid="dup-pair"] .c-row', '.c-cchip[aria-checked="true"]');
+  } catch (err) {
+    toast(`Couldn't save that (${codeOf(err)}). Nothing changed.`, 'error');
+  }
+}
+
+/** Rename records through the normal write path, all or nothing, with one Undo for the batch. */
+async function fixNames(m: Model, items: [string, string][]): Promise<void> {
+  const planned = items.map(([id, name]) => planNameFix(m, id, name)).filter((w) => w.length);
+  const writes = planned.flat();
+  if (!writes.length) return toast('Nothing to change. Enter a name first.', 'error');
+  const n = planned.length;
+  try {
+    const undo = await runPlan(writes);
+    render(false);
+    toast(n === 1 ? 'Name fixed.' : `${n} names fixed.`, 'ok', undoAction(undo));
+    refocus('[data-testid="name-fix-row"] input', '.c-cchip[aria-checked="true"]');
+  } catch (err) {
+    render(false);
+    toast(`Couldn't fix the names (${codeOf(err)}). Nothing changed.`, 'error');
+  }
+}
+
+/** "Skip": keep this name as it is; it comes back only if the name changes. */
+async function skipName(m: Model, x: UnreadableName): Promise<void> {
+  try {
+    const undo = await runPlan(planSkipName(m, x.entity.id, new Date().toISOString()));
+    render(false);
+    toast(`Kept "${x.before}" as it is.`, 'ok', undoAction(undo));
+    refocus('[data-testid="name-fix-row"] input', '.c-cchip[aria-checked="true"]');
+  } catch (err) {
+    toast(`Couldn't save that (${codeOf(err)}).`, 'error');
+  }
 }
 
 /** Soft-delete an empty organization (restorable for 14 days, ADR-005) with an 8 s Undo. */

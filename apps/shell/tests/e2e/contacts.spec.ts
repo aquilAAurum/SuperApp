@@ -1257,4 +1257,92 @@ test.describe('Contacts subapp', () => {
       await scanAxe(page);
     }
   });
+
+  // ------------------------------------------------------------------ 0.11.0: Cleanup false merges and readable names
+  const seedCleanup = (server: MockServer) => {
+    const person = (key: string, name: string, email?: string): [string, Record<string, unknown>][] => [
+      ['contacts_entities', { id: id(key), kind: 'person', title: name }],
+      ['contacts_people', { id: id(`p${key}`), entity: id(key), display_name: name }],
+      ...(email ? [['contacts_contact_points', { id: id(`cp${key}`), entity: id(key), channel: 'email', value: email, value_norm: email, is_valid: true }] as [string, Record<string, unknown>]] : []),
+    ];
+    putMore(server, [
+      // Not the same: a shared role inbox (four people) and a lone first name (three people).
+      ...person('kai', 'Kai Webb', 'info@harbor.example'), ...person('lou', 'Lou Moss', 'info@harbor.example'),
+      ...person('sue', 'Sue Toll', 'info@harbor.example'), ...person('ted', 'Ted Voss', 'info@harbor.example'),
+      ...person('mk1', 'Mike'), ...person('mk2', 'Mike'), ...person('mk3', 'Mike'),
+      // The same person twice.
+      ...person('dana', 'Dana Whitfield', 'dana@nw.example'), ...person('dana2', 'Dana M. Whitfield', 'dana@nw.example'),
+      // Names to tidy.
+      ...person('jsm', 'john smith'),
+      ['contacts_entities', { id: id('acme'), kind: 'organization', title: 'acme_corp' }],
+      ['contacts_organizations', { id: id('oacme'), entity: id('acme'), name: 'acme_corp' }],
+    ]);
+  };
+
+  test('0.11.0: Cleanup suggests only real duplicates with their evidence; Not the same is remembered; names are fixed with Undo; axe is clean', async ({ page, server }) => {
+    await page.setViewportSize({ width: 360, height: 800 });
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    seedCleanup(server);
+    await openWith(page, 14);
+    const f = contacts(page);
+    await f.getByRole('button', { name: 'People', exact: true }).click();
+    await f.getByTestId('cleanup').locator('summary').click();
+    await f.getByRole('radio', { name: /^Duplicates · 1$/ }).click();
+
+    // One suggestion, with its evidence; the role inbox and the three Mikes are not offered.
+    const pairs = f.getByTestId('dup-pair');
+    await expect(pairs).toHaveCount(1);
+    await expect(pairs.first()).toContainText('Dana M. Whitfield ⇄ Dana Whitfield');
+    await expect(pairs.first().getByTestId('dup-evidence')).toContainText('Same email: dana@nw.example');
+    await expect(f.getByTestId('cleanup-dups')).not.toContainText('Mike');
+    await expect(f.getByTestId('cleanup-dups')).not.toContainText('Kai Webb');
+    for (const t of ['light', 'dark'] as const) {
+      await theme(page, t);
+      await scanAxe(page);
+    }
+
+    // Not the same: remembered in contacts_enrichment, so it is not suggested again, even after a reload.
+    await pairs.first().getByTestId('dup-not-same').click();
+    await expect(f.locator('#toast')).toContainText('not the same');
+    await expect(pairs).toHaveCount(0);
+    await expect.poll(() => live(server, 'contacts_enrichment').filter((r) => r.field === 'not_duplicate').map((r) => [[r.entity, r.value].sort().join(), r.status, r.source]), { timeout: 15_000 })
+      .toEqual([[[id('dana'), id('dana2')].sort().join(), 'rejected', 'contacts-cleanup']]);
+    expect(live(server, 'contacts_entities').filter((x) => [id('dana'), id('dana2')].includes(String(x.id)))).toHaveLength(2); // nothing merged
+    await page.reload();
+    await signIn(page);
+    await openWith(page, 14);
+    await f.getByRole('button', { name: 'People', exact: true }).click();
+    await f.getByTestId('cleanup').locator('summary').click();
+    await expect(f.getByRole('radio', { name: /^Duplicates · 0$/ })).toBeVisible();
+
+    // Names: before → after for the person and the organization; fix one, Undo, then Fix all.
+    await f.getByRole('radio', { name: /^Names · 2$/ }).click();
+    const rows = f.getByTestId('name-fix-row');
+    await expect(rows).toHaveCount(2);
+    await expect(rows.nth(0)).toContainText('acme_corp → Acme Corp');
+    await expect(rows.nth(1)).toContainText('john smith → John Smith');
+    for (const t of ['light', 'dark'] as const) {
+      await theme(page, t);
+      await scanAxe(page);
+    }
+    expect(await f.locator('html').evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    const title = (key: string) => live(server, 'contacts_entities').find((x) => x.id === id(key))?.title;
+    // Per-item edit before fixing.
+    await rows.nth(1).getByTestId('name-fix-input').fill('John Q. Smith');
+    await rows.nth(1).getByTestId('name-fix').click();
+    await expect(f.locator('#toast')).toContainText('Name fixed.');
+    await expect.poll(() => title('jsm'), { timeout: 15_000 }).toBe('John Q. Smith');
+    await expect.poll(() => live(server, 'contacts_people').find((x) => x.id === id('pjsm'))?.display_name, { timeout: 15_000 }).toBe('John Q. Smith');
+    await f.locator('#toast').getByRole('button', { name: 'Undo' }).click();
+    await expect.poll(() => title('jsm'), { timeout: 15_000 }).toBe('john smith');
+    await expect(rows).toHaveCount(2);
+    await f.getByTestId('names-fix-all').click();
+    await expect(f.locator('#toast')).toContainText('2 names fixed.');
+    await expect.poll(() => [title('acme'), title('jsm')], { timeout: 15_000 }).toEqual(['Acme Corp', 'John Smith']);
+    expect(live(server, 'contacts_organizations').find((x) => x.id === id('oacme'))?.name).toBe('Acme Corp');
+    expect(live(server, 'contacts_entities').find((x) => x.id === id('acme'))?.aliases).toEqual(['acme_corp']);
+    await expect(rows).toHaveCount(0);
+    await f.locator('#toast').getByRole('button', { name: 'Undo' }).click();
+    await expect.poll(() => [title('acme'), title('jsm')], { timeout: 15_000 }).toEqual(['acme_corp', 'john smith']);
+  });
 });
