@@ -477,6 +477,10 @@ A **Filter** button under the section tabs (it shows "Filter (n)" when n choices
 
 **D10 (Nick, on the Pixel):** see the hand-off checks in the 0.2.0 change-log row.
 
+## 19. Addendum: The Aerie 0.2.1, Veridian readiness
+
+**The Aerie 0.2.1 (2026-12-12, subapp-only, zero APK):** Veridian readiness from Nick's request that Veridian carry through to subapps. The shell still sends `theme: 'dark'` for Veridian (V-5), so this release adds `src/theme.ts` (reads `palette` or `theme`; adds `data-palette="veridian"`) and a Veridian token block, with every text colour at least 4.5:1 and every control at least 3:1 on the Veridian surfaces. It paints Veridian as soon as the shell change CD-14 ships; until then nothing changes on the phone. Root cause, values and tests: [SA-2026-015 §5](SA-2026-015_Veridian_Dark_Mode.md). Tests: `theme.test.ts`; `aerie.spec.ts` runs its WCAG sweep (Home, News, Sources and settings) in Veridian too.
+
 ## Appendix A. Persona hand-offs (ADR-022 #b)
 
 | Persona | Output | Status |
@@ -552,6 +556,7 @@ Numbers continue `THREAT_MODEL.md` (last row T-77). Q-1 was answered (a) on 2026
 
 | Version | Date | Change |
 | :-- | :-- | :-- |
+| 0.6 | 2026-12-12 | §19: The Aerie 0.2.1, Veridian readiness (SA-2026-015 §5; shell part CD-14). Jules with Qz. |
 | 0.5 | 2026-12-12 | **The Aerie 0.2.0 (§18, subapp only, zero APK, no migration):** tap opens the item page only when the feed gave a summary, meeting time or place, else the article directly (News and YouTube carry no excerpt from the server today; server option recorded in §18.1); "Open article"; unread bold and read normal weight, opening marks read; swipe left hides and swipe right marks read with Undo, plus Actions buttons and Delete / R keys; compact filter (date, source, read state, show hidden); read and hidden state stored in `aerie_settings.followed_bodies` until R2's `aerie_state`; fix for a second settings record on quick saves. D10 checks on the Pixel: swipe both ways and Undo, a Town item opens its page, a News item opens the browser, bold clears after opening, filter panel fits the phone width, state still there after closing the app |
 | 0.4 | 2026-12-06 | **R0 live run recorded** (§6): 30 rows (4 added: #27 library RSS index, #28 library calendar, #29 library alerts, #30 Google News `site:milfordfreepress.com` as the Free Press fallback), PASS 13 / CHECK 6 / FAIL 11, hops and final hosts, findings (no ETag/LM anywhere, Free Press Cloudflare 403, Daily News 402, Town Jobs has no feed, #1 and #2 share a story). R0 exit met by the live run; Nick's mini PC run is the production-network confirmation (§5, §12, §16). Validators report hop count and final host and refuse hops with the digest's policy (AE-00a). RAID R-1, I-2, I-4 updated, I-5 added. Five public Town and Library samples committed as fixtures |
 | 0.3 | 2026-12-06 | Q-8 fix recorded (§17): R0 spike answer on `$http.send` (cannot stop or report redirects, reads the whole body), hop-by-hop `fetchChecked`, address deny list, size and DTD checks, residual; §2 F-2..F-4, §5 R0 row, §7.4, §14 R-4, A-2, I-1, Appendix A and T-80 updated |

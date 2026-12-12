@@ -124,3 +124,26 @@
 | **N-3** | EatWell loop: read-only `core_nutrition_day` insights in R1 (Zero APK); two-way `core_training_day` loop in Phase 3 | **Approved** |
 | **N-4** | Scale OCR: manual entry + image attach in R1; optional on-device ML Kit OCR in Phase 3 | **Approved** |
 | **N-5** | Primary long-term target event & priorities | **Boston Marathon 2028 (April 2028)** · Distinct Strength (prepopulated forward progression + form/isolation cues) vs World-Class Endurance Running (cadence, VO2/VDOT, cardiac drift, 80/20, shoes) · Onset tracking (tiredness/soreness/discomfort/pain + where/when) · Goal-Horizon Impact instead of red reminders · Flexible Day-Flipping + Weather Swaps · Manual-first priority over Garmin/Peloton file import. |
+
+---
+
+## 7. Addendum: Stride 0.1.1, a moved session moves its Agenda item (2026-12-12, subapp-only, zero APK)
+
+**Source:** Nick (2026-12-12): *when a Stride exercise is moved, the Agenda item doesn't move.*
+
+**How Stride publishes to Agenda.** Stride does not use a bus event or calendar entries. It writes its own `core_agenda` rows through `data.create`/`data.update` (scope `core.agenda.write`), with `source_app: 'stride'` and `source_key: 'stride:session:<session id>'`. These are soft focus blocks (`glance.ts`, `buildAgenda`, ST-5). The shell's data handler allows a subapp to write only rows whose `source_app` is its own (`apps/shell/src/sync/handlers.ts`, `APP_OWNED_FIELD`), and Stride's rows qualify.
+
+**Root cause.** `publish()` only upserted **today's** sessions (`main.ts` passed `todaySessions()`). Flip to Tomorrow, Swap with Rest Day and Pick Day (`impact.ts` `moveSession`) keep the session id and change only its date. A session moved off today therefore dropped out of the list, and its row was never touched again, so it stayed on today's Agenda. A session moved to another future day was not touched either.
+
+**Fix (in Stride, existing channel).** `publish(data, input, todaySessions, plan)` now also receives the whole plan. After the usual upserts, `staleAgenda()` finds Stride rows from today on whose session now sits on another day, and rewrites them through the same upsert (start, end and status from `buildAgenda`). It also finds rows whose session is no longer in the plan and removes them with `data.delete`. Rows before today are history and are never touched. Rows of other apps are never touched. The publish signature includes every future session's day, so a move always triggers a publish, and Undo moves the row back. No shell, contract or server change.
+
+**Tests.** `glance.test.ts`: flip moves the row and creates the incoming session's row; idempotent second publish; orphan removal; past rows untouched; works without `delete` and without a plan; `staleAgenda` unit cases. `stride.spec.ts`: *a flipped session moves its Agenda item, and Undo moves it back* (it fails on 0.1.0: the row stayed on Monday), with axe. Also in 0.1.1: Veridian readiness ([SA-2026-015 §5](SA-2026-015_Veridian_Dark_Mode.md)).
+
+**Phone check (D10):** flip today's session to tomorrow in Stride, open Today in Supra, and check that the workout is gone from today and shows on tomorrow in the Week view. Tap Undo in Stride and check that it is back on today.
+
+## Change log
+
+| Version | Date | Change |
+| :-- | :-- | :-- |
+| 1.0 | 2026-12-08 | Approved by Nick (`N-1..N-5`); Stride 0.1.0. |
+| 1.1 | 2026-12-12 | §7 addendum, Stride 0.1.1: a flipped, swapped or picked session moves its `core_agenda` row (the root cause was a today-only projection), and orphan rows from today on are removed. Veridian readiness. Jules with Qz. |

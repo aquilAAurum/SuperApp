@@ -3,7 +3,7 @@
 **Feature ID:** SA-2026-018
 **Status:** Approved (Nick, 2026-12-08 — `HD-Q1..HD-Q6` locked)
 - **Doc ID:** D02 (PRD) · **Producer:** Qz (`gemini-antigravity`) · **Consumers:** Anansi (D03), Mara (D04), Priya (D18), Russ (D09), Jules, Jane
-- **Version:** 1.1 · **Date:** 2026-12-12 (EST) · see §7 for the 0.3.0 addendum and the change log
+- **Version:** 1.2 · **Date:** 2026-12-12 (EST) · see §7 for the 0.3.0 addendum, §8 for 0.4.0 and the change log
 - **Sprint:** [Sprint P3-1 Plan](../sprints/phase-3/Sprint_P3-1_Plan.md) (Zero APK — `subapps/tasks` + PocketBase migration `1766900000_home_director.js`)
 
 ---
@@ -133,10 +133,34 @@ Owner-only collections synced via `/api/sa/ops` (`version`, `deleted`, `owner`, 
 - Unit tests: `recur.test.ts`, `family.test.ts`, `manual.test.ts` (a PDF builder covering compressed, Type 0, object-stream, outline, encrypted and Chromium-style positioned text, plus the parser on a sample manual and the Amazon links), and an updated `engine.test.ts` (monthly calendar stepping).
 - E2E: `apps/shell/tests/e2e/tasks.spec.ts`. It covers add by title, the repeat sheet, long-press and Details, steps, Who chips with the notes tag and a Contacts person, the Whose filter, Appliances and Amazon URLs, and a Chromium-made manual PDF read through to the sidecar. It runs axe (WCAG 2.1 AA) on every new view in light and dark, checks 360 px with no horizontal scroll, and runs the innerHTML scan.
 
+## 8. Addendum: Home Director 0.4.0, a people palette that stands out (2026-12-12, subapp-only, zero APK)
+
+**Source:** Nick (2026-12-12): *make the colour coding pop more; the colours match a style but are not distinct enough.* Nick used Google Calendar colours before: **Banana** for Addy, **Amethyst** for Ryleigh, **Peacock** for Kaylin, **Sage** for Nick and **Orange** for family.
+
+**Where the colours live.** The Agenda family colours are core: `--color-cat-*` in `apps/shell/src/styles/tokens.css` (Light, Obsidian Dark and Veridian blocks), used by Today, Week, QuickAdd and the Event sheet. Home Director copies them into `--hd-cat-*` (`subapps/tasks/index.html`) for its Who chips (§7, HD-12). The shell's set is backlogged as CD-13. This addendum changes Home Director only.
+
+**People palette** (one swatch per family chip; *ink* is the text-safe and edge-safe tone, at least 4.5:1 on every surface; *on* is the text on the swatch, at least 4.5:1):
+
+| Chip | Google colour | Swatch (all themes; Amethyst varies) | Ink, Light | Ink, Dark | Ink, Veridian |
+| :-- | :-- | :-- | :-- | :-- | :-- |
+| You (Nick) | Sage | `#33B679` | `#237C52` | `#33B679` | `#33B679` |
+| Partner (assumed Addy) | Banana | `#F6BF26` | `#876915` | `#F6BF26` | `#F6BF26` |
+| Kid 1 (assumed Ryleigh) | Amethyst | `#A26FB3` Light · `#9E69AF` Dark · `#A472B5` Veridian | `#8B5C9A` | `#A878B7` | `#B58DC2` |
+| Kid 2 (assumed Kaylin) | Peacock | `#039BE5` | `#0274AC` | `#039BE5` | `#1AA4E7` |
+| Family | Pumpkin (orange) | `#EF6C00` | `#B35100` | `#EF6C00` | `#F17B19` |
+
+Text on a swatch: `#111827` in Light, `#0B0E14` in Dark, `#1A1E17` in Veridian. The five hues are green, yellow, purple, blue and orange: distinct from each other and close to what Nick already reads. The chip label always carries the name, so colour is never the only cue. The mapping of Partner, Kid 1 and Kid 2 to Addy, Ryleigh and Kaylin follows the order Nick listed them in. If it is wrong, it is a one-line swap here and in CD-13.
+
+**Who chips.** Each family chip shows a swatch dot ringed in ink beside the name, with a 4 px ink edge. A pressed chip fills with the person's swatch and uses the "on" text colour, instead of the app accent. That makes it easy to see at a glance whose item it is. Also in 0.4.0: Veridian readiness ([SA-2026-015 §5](SA-2026-015_Veridian_Dark_Mode.md)).
+
+**Tests.** `palette.test.ts` reads `index.html` and checks every ink on every surface and every swatch against its text, in Light, Dark and Veridian, and that the swatches are Nick's Google hues. `tasks.spec.ts`: pressed Kid 1 and Partner chips paint their swatches, the five edges are five different colours, and axe passes in all three palettes. The HD-10 axe sweep now also runs in Veridian.
+
+**Phone check (D10):** open an item's Details and tap Kid 1 and Partner. Each pressed chip should fill with its own colour (purple, yellow) and the names should stay easy to read in Light and Dark.
+
 ## Change log
 
 | Version | Date | Change |
 | :-- | :-- | :-- |
 | 1.0 | 2026-12-08 | Approved by Nick (`HD-Q1..HD-Q6`); Home Director 0.1.0 / 0.2.0. |
 | 1.1 | 2026-12-12 | §7 addendum for Home Director `0.3.0` (Zero APK), from Nick's phone feedback. Simple Checklist with add by title and the weather inputs kept; one-touch repeat; long-press / Details with steps; Agenda-style family assignment; Home Assets renamed **Appliances**; Amazon links; manuals read on the phone into maintenance, parts, warranty, troubleshooting and contents; and a sidecar panel. The capacity bar UI is retired. Two blockers need core changes: family names from Settings (`familyLabels` in `app.getContext()`) and manual download by URL (`files.importUrl`). Jules. |
-
+| 1.2 | 2026-12-12 | §8 addendum for Home Director `0.4.0` (Zero APK): people palette from Nick's Google Calendar colours (Sage, Banana, Amethyst, Peacock, Pumpkin) with WCAG-checked ink and swatch per theme; pressed Who chips fill with the person's colour. Veridian readiness (SA-2026-015 §5). The shell's Agenda palette is backlogged as CD-13. Jules with Qz. |
