@@ -133,6 +133,22 @@ test.describe('Stride subapp', () => {
     await expect.poll(() => server.ops.liveRecords('core_agenda').filter((a) => a.source_app === 'stride').map((a) => a.status), { timeout: 15_000 }).toContain('skipped');
   });
 
+  test('a flipped session moves its Agenda item, and Undo moves it back (0.1.1, Nick 2026-12-12)', async ({ page, server }) => {
+    await openStride(page, MON);
+    const f = stride(page);
+    const rows = () => server.ops.liveRecords('core_agenda').filter((a) => a.source_app === 'stride');
+    const dayOf = (title: string) => String(rows().find((a) => a.title === title)?.start ?? '').slice(0, 10);
+    await expect.poll(() => dayOf('Lower Body & Posterior Chain'), { timeout: 15_000 }).toBe('2026-12-07');
+    await f.getByRole('button', { name: 'Flip to Tomorrow' }).click();
+    await expect(f.locator('#toast')).toContainText('Moved to Tue');
+    // The Monday row follows its session to Tuesday instead of staying on Monday's Agenda.
+    await expect.poll(() => dayOf('Lower Body & Posterior Chain'), { timeout: 15_000 }).toBe('2026-12-08');
+    await expect.poll(() => rows().filter((a) => String(a.start).startsWith('2026-12-07')).map((a) => a.title), { timeout: 15_000 }).not.toContain('Lower Body & Posterior Chain');
+    await axe(page);
+    await f.getByRole('button', { name: 'Undo' }).first().click();
+    await expect.poll(() => dayOf('Lower Body & Posterior Chain'), { timeout: 15_000 }).toBe('2026-12-07');
+  });
+
   test('weather swaps an outdoor run indoors; EatWell weight and protein insights come from core_nutrition_day (ST-11, ST-12)', async ({ page, server }) => {
     const slots = Array.from({ length: 96 }, (_, k) => ({ t: `2026-12-08T${String(Math.floor(k / 4)).padStart(2, '0')}:${String((k % 4) * 15).padStart(2, '0')}-05:00`, temp: 38, pop: 80, type: 'rain', sky: 95, thunder: 0, gust: 8 }));
     seed(server, 'core_forecast', { app_id: 'weather', date: '2026-12-08', place_name: 'Milford', issued_at: '2026-12-08T09:45:00', slots });

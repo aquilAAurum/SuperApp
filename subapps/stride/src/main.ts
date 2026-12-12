@@ -55,10 +55,12 @@ function queuePublish(): void {
   const hz = horizonNow();
   const input = { today: S.today, eventName: hz.eventName, weekN: hz.weekN, totalWeeks: hz.totalWeeks, plannedToday: todaySessions().filter((s) => s.status === 'planned' || s.status === undefined).length, openProposals: openProposals().length };
   const sessions = todaySessions();
-  const sig = JSON.stringify([input, sessions.map((s) => [s.id, s.name, s.minutes, s.hour, s.status])]);
+  // The whole plan rides along so a session moved off (or onto) a day moves its Agenda row too (0.1.1).
+  const plan = S.plan.map((s) => ({ ...s }));
+  const sig = JSON.stringify([input, sessions.map((s) => [s.id, s.name, s.minutes, s.hour, s.status]), plan.filter((s) => s.date >= S.today).map((s) => [s.id, s.date])]);
   if (sig === lastSig) return;
   lastSig = sig;
-  publishing = publishing.then(() => publish(sa.data, input, sessions)).catch(() => {
+  publishing = publishing.then(() => publish(sa.data, input, sessions, plan)).catch(() => {
     lastSig = '';
   });
 }
