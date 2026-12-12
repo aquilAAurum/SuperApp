@@ -82,7 +82,8 @@ describe('recurrence', () => {
     const t = task({ kind: 'pm', recurrence_mode: 'after_completion', interval_days: 30, planned_day: '2026-11-01' });
     const r = completeTask(t, TODAY, id);
     expect(r.done).toMatchObject({ status: 'done', completed_on: TODAY });
-    expect(r.next).toMatchObject({ status: 'open', planned_day: '2027-01-08', soft_window: 'planned' });
+    // 0.3.0 (HD-11): a 30-day interval is "Monthly" and steps one calendar month (Dec 9 → Jan 9).
+    expect(r.next).toMatchObject({ status: 'open', planned_day: '2027-01-09', soft_window: 'planned' });
     expect(r.next?.id).not.toBe(t.id);
     expect(completeTask(task(), TODAY).next).toBeNull();
   });

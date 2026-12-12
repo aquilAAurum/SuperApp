@@ -1,6 +1,7 @@
 // Home Assets (/assets, HD-4): category filter, equipment cards with icon + word health badges, and the equipment
 // detail sheet (identity, warranty, consumables, manual/photo, preferred contractor, issues, Service Log, PM).
 // The Service Log is deliberately light: date, DIY/Contractor, short note. No cost, receipt or root-cause fields.
+import { plainNotes } from './family.ts';
 import { openPreUseWarnings, needsSafetyDisclaimer, priorIssueCount } from './engine.ts';
 import { button, glyph, h } from './dom.ts';
 import { fmtDay, fmtFullDay } from './fmt.ts';
@@ -394,7 +395,7 @@ function openIssues(a: HomeAsset, issues: HomeTask[]): HTMLElement {
       h(
         'div',
         { class: `card inner${i.impact === 'out_of_service' ? ' oos' : ' attn'}` },
-        h('p', {}, sanitizeText(i.notes || i.title, { max: 200 })),
+        h('p', {}, sanitizeText(plainNotes(i.notes) || i.title, { max: 200 })),
         h('div', { class: 'row' },
           h('span', { class: 'chip' }, glyph(i.issue_pattern === 'repetitive' ? '↻' : '•'), i.issue_pattern === 'repetitive' ? 'Repetitive' : 'Specific'),
           i.impact ? h('span', { class: `chip${i.impact === 'out_of_service' ? ' danger' : i.impact === 'check_before_next_use' ? ' warn' : ''}` }, glyph(i.impact === 'out_of_service' ? '⛔' : i.impact === 'check_before_next_use' ? '⚠' : '✓'), IMPACT_WORD[i.impact]) : null,

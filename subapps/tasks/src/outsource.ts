@@ -1,6 +1,7 @@
 // 2-step Outsource flow (HD-8, D03 §B.5). Step 1: "Call <Contractor> — Schedule <Task>" with a Phone-Ready Brief,
 // 1-tap Call / Text / Email and Mark Scheduled (writes a core_agenda event). Step 2: 1-tap post-visit close-out.
 // The brief is shown on screen and copied locally only: it is never put in a URL or deep link (T-111).
+import { plainNotes } from './family.ts';
 import { completeOutsourceVisit, markOutsourceScheduled, phoneBrief, startOutsource, dayCapacity, type Contractor } from './engine.ts';
 import { button, h } from './dom.ts';
 import { fmtDay, fmtDur, fmtFullDay, fmtWeekdayDay, fmtWhen, localStamp, parseClock } from './fmt.ts';
@@ -99,7 +100,7 @@ export function openBrief(call: HomeTask): void {
         ...row('Make', asset?.make ?? ''),
         ...row('Model #', asset?.model_number ?? ''),
         ...row('Serial #', asset?.serial_number ?? ''),
-        ...row('Issue', issue ? `${sanitizeText(issue.notes || issue.title, { max: 200 })}${issue.issue_pattern ? ` (${issue.issue_pattern === 'repetitive' ? 'Repetitive' : 'Specific'})` : ''}` : ''),
+        ...row('Issue', issue ? `${sanitizeText(plainNotes(issue.notes) || issue.title, { max: 200 })}${issue.issue_pattern ? ` (${issue.issue_pattern === 'repetitive' ? 'Repetitive' : 'Specific'})` : ''}` : ''),
         ...row('Last service', last ? `${fmtFullDay(last.occurred_on)} (${last.actor === 'contractor' ? 'Contractor' : 'DIY'})` : ''),
       ),
       h(

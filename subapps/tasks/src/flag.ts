@@ -1,4 +1,5 @@
 // Flag Issue sheet (PM -> Issue, HD-6) and the Resolve sheet (D03 §B.4). Nothing is saved until `Save issue`.
+import { plainNotes } from './family.ts';
 import { flagIssuePlan, needsSafetyDisclaimer, priorIssueCount } from './engine.ts';
 import { button, glyph, h } from './dom.ts';
 import { sanitizeText, type HomeAsset, type HomeTask, type Impact, type IssuePattern } from './model.ts';
@@ -137,7 +138,7 @@ export function openResolve(issue: HomeTask): void {
   const f = { actor: 'diy' as 'diy' | 'contractor', note: '' };
   openSheet('Resolve issue', (api) => {
     api.body.replaceChildren(
-      h('p', {}, sanitizeText(issue.notes || issue.title, { max: 200 })),
+      h('p', {}, sanitizeText(plainNotes(issue.notes) || issue.title, { max: 200 })),
       radios('How was it fixed?', HOW, f.actor, (v) => (f.actor = v)),
       labelled('Short note (optional)', textArea(f.note, (v) => (f.note = v), { maxlength: '200', rows: '2' })),
     );
@@ -153,7 +154,7 @@ export function openResolve(issue: HomeTask): void {
                 asset: issue.asset,
                 task: issue.id,
                 occurred_on: S.today,
-                summary: sanitizeText(f.note, { max: 200 }) || sanitizeText(`Fixed: ${issue.notes || issue.title}`, { max: 200 }),
+                summary: sanitizeText(f.note, { max: 200 }) || sanitizeText(`Fixed: ${plainNotes(issue.notes) || issue.title}`, { max: 200 }),
                 actor: f.actor,
                 ...(issue.issue_pattern ? { issue_pattern: issue.issue_pattern } : {}),
                 ...(f.actor === 'contractor' && issue.contractor_name ? { contractor_name: issue.contractor_name } : {}),
