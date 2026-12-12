@@ -8,7 +8,7 @@ import { S, assets, createRec, deleteRec, haptic, newId, putTask, str, ui } from
 import { sanitizeText } from './model.ts';
 
 const TIERS: readonly Criticality[] = ['protect', 'keep_running', 'nice'];
-const CAT_LABEL: Record<string, string> = { hvac: 'HVAC', plumbing: 'Plumbing & Water', appliances: 'Appliances', electrical: 'Electrical & Power', exterior: 'Exterior & Roof', lawn: 'Lawn & Yard', vehicles: 'Vehicles', safety: 'Safety' };
+const CAT_LABEL: Record<string, string> = { hvac: 'HVAC', plumbing: 'Plumbing & Water', appliances: 'Kitchen & Laundry', electrical: 'Electrical & Power', exterior: 'Exterior & Roof', lawn: 'Lawn & Yard', vehicles: 'Vehicles', safety: 'Safety' };
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 

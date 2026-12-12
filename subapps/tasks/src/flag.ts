@@ -40,8 +40,8 @@ export function openFlagIssue(init: FlagInit = {}): void {
   const err = h('div', {});
 
   openSheet(currentAsset() ? `Flag an issue with ${currentAsset()!.name}` : 'Flag an issue', (api) => {
-    const items = (): ComboItem[] => [{ id: '', label: 'No equipment' }, ...assets().map((a) => ({ id: a.id, label: a.name, ...(a.location ? { hint: a.location } : {}) }))];
-    combo = combobox('Which equipment?', items, { id: f.assetId || null, text: currentAsset()?.name ?? '' }, (it) => {
+    const items = (): ComboItem[] => [{ id: '', label: 'No appliance' }, ...assets().map((a) => ({ id: a.id, label: a.name, ...(a.location ? { hint: a.location } : {}) }))];
+    combo = combobox('Which appliance?', items, { id: f.assetId || null, text: currentAsset()?.name ?? '' }, (it) => {
       f.assetId = it.id;
       paint();
     }, { key: 'equip' });
@@ -51,7 +51,7 @@ export function openFlagIssue(init: FlagInit = {}): void {
       const issues = tasks().filter((t) => t.kind === 'issue');
       const prior = a ? priorIssueCount(a.id, issues, S.today) : 0;
       dyn1.replaceChildren(
-        ...(prior >= 1 ? [h('p', { class: 'pill' }, glyph('⚠'), ` Same equipment: ${prior} issue${prior === 1 ? '' : 's'} in the last 12 months`)] : []),
+        ...(prior >= 1 ? [h('p', { class: 'pill' }, glyph('⚠'), ` Same appliance: ${prior} issue${prior === 1 ? '' : 's'} in the last 12 months`)] : []),
         ...(prior >= 2 && f.pattern === 'specific' && !f.keepSpecific
           ? [
               h(
@@ -83,11 +83,11 @@ export function openFlagIssue(init: FlagInit = {}): void {
         const typed = combo?.text() ?? '';
         const picked = combo?.picked();
         if (picked !== null && picked !== undefined) f.assetId = picked;
-        else if (typed !== '' && typed !== 'No equipment') {
+        else if (typed !== '' && typed !== 'No appliance') {
           const hit = assets().find((a) => a.name.toLowerCase() === typed.toLowerCase());
           if (hit) f.assetId = hit.id;
           else {
-            err.replaceChildren(errorLine('Pick equipment from the list, or choose No equipment.'));
+            err.replaceChildren(errorLine('Pick an appliance from the list, or choose No appliance.'));
             return;
           }
         } else f.assetId = '';

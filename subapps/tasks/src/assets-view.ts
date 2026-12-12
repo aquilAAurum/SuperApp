@@ -1,5 +1,6 @@
-// Home Assets (/assets, HD-4): category filter, equipment cards with icon + word health badges, and the equipment
-// detail sheet (identity, warranty, consumables, manual/photo, preferred contractor, issues, Service Log, PM).
+// Appliances (/assets, HD-4; called Home Assets before 0.3.0, the stored data is unchanged): category filter,
+// appliance cards with icon + word health badges, and the appliance detail sheet (identity, warranty, Amazon buy
+// links, consumables, manuals with the parsed-manual side panel, preferred contractor, issues, Service Log, PM).
 // The Service Log is deliberately light: date, DIY/Contractor, short note. No cost, receipt or root-cause fields.
 import { plainNotes } from './family.ts';
 import { openPreUseWarnings, needsSafetyDisclaimer, priorIssueCount } from './engine.ts';
@@ -9,6 +10,8 @@ import { openFlagIssue, openResolve, safetyPanel } from './flag.ts';
 import { openStarterKit } from './kit.ts';
 import { diffDays, parseYmd, sanitizeText, type AssetCategory, type AssetStatus, type HomeAsset, type HomeTask, type Impact } from './model.ts';
 import { openOutsource } from './outsource.ts';
+import { applianceBuyLinks } from './amazon.ts';
+import { manualsSection } from './manual-view.ts';
 import { cadenceText } from './plan.ts';
 import { openSheet, type SheetApi } from './sheet.ts';
 import { consumableSearchUrl } from './starter-kit.ts';
@@ -29,19 +32,16 @@ import {
   people,
   personById,
   putAsset,
-  sa,
   str,
   tasks,
   ui,
-  type ManualRef,
 } from './store.ts';
 import { combobox, empty, errorLine, labelled, radios, selectOf, textArea, textInput, twoStep, type Opt } from './widgets.ts';
 
 export const CAT_ORDER: readonly AssetCategory[] = ['hvac', 'plumbing', 'appliances', 'electrical', 'exterior', 'lawn', 'vehicles', 'safety'];
-export const CAT_LABEL: Record<AssetCategory, string> = { hvac: 'HVAC', plumbing: 'Plumbing & Water', appliances: 'Appliances', electrical: 'Electrical & Power', exterior: 'Exterior & Roof', lawn: 'Lawn & Yard', vehicles: 'Vehicles', safety: 'Safety' };
+export const CAT_LABEL: Record<AssetCategory, string> = { hvac: 'HVAC', plumbing: 'Plumbing & Water', appliances: 'Kitchen & Laundry', electrical: 'Electrical & Power', exterior: 'Exterior & Roof', lawn: 'Lawn & Yard', vehicles: 'Vehicles', safety: 'Safety' };
 const HEALTH: Record<AssetStatus, [string, string]> = { running: ['✔', 'Running'], issue_open: ['⚠', 'Issue open'], out_of_service: ['⛔', 'Out of service'] };
 const IMPACT_WORD: Record<Impact, string> = { usable: 'Usable', check_before_next_use: 'Check before next use', out_of_service: 'Out of service' };
-const MANUAL_TYPES = ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'];
 
 const healthBadge = (s: AssetStatus | undefined): HTMLElement => {
   const k = s ?? 'running';
@@ -95,11 +95,11 @@ function healthHorizon(all: readonly HomeAsset[]): HTMLElement {
 export function assetsView(): HTMLElement[] {
   const all = assets();
   const out: HTMLElement[] = [
-    h('h1', {}, 'Home Assets'),
-    h('div', { class: 'row' }, button('Starter Kit', () => openStarterKit(), { class: 'secondary', 'data-k': 'kit' }), button('+ Add equipment', () => openEquipmentForm(), { class: 'primary', 'data-k': 'add-equip' })),
+    h('h1', {}, 'Appliances'),
+    h('div', { class: 'row' }, button('Starter Kit', () => openStarterKit(), { class: 'secondary', 'data-k': 'kit' }), button('+ Add appliance', () => openEquipmentForm(), { class: 'primary', 'data-k': 'add-equip' })),
   ];
   if (all.length === 0) {
-    out.push(empty('No equipment yet. Add your furnace, water heater or any appliance.', button('Add equipment', () => openEquipmentForm(), { class: 'primary' }), button('Browse Starter Kit', () => openStarterKit(), { class: 'secondary' })));
+    out.push(empty('No appliances yet. Add your furnace, water heater, fridge or anything else you look after.', button('Add appliance', () => openEquipmentForm(), { class: 'primary' }), button('Browse Starter Kit', () => openStarterKit(), { class: 'secondary' })));
     return out;
   }
   out.push(healthHorizon(all));
@@ -145,7 +145,7 @@ export function assetsView(): HTMLElement[] {
       ),
     );
   }
-  if (shown === 0) out.push(empty('No equipment in this category yet.', button('+ Add equipment', () => openEquipmentForm(), { class: 'secondary' })));
+  if (shown === 0) out.push(empty('No appliances in this category yet.', button('+ Add appliance', () => openEquipmentForm(), { class: 'secondary' })));
   return out;
 }
 
@@ -153,7 +153,7 @@ export function assetsView(): HTMLElement[] {
 
 let current: SheetApi | null = null;
 
-/** Re-draws the open equipment detail (called after any data change). */
+/** Re-draws the open appliance detail (called after any data change). */
 export function refreshDetail(): void {
   current?.redraw();
 }
@@ -173,8 +173,9 @@ export function openAssetDetail(assetId: string): void {
       h('p', { class: 'muted' }, `${CAT_LABEL[a.category] ?? ''}${a.location ? ` · ${a.location}` : ''}`),
       identity(a),
       lifespan(a),
+      buyLinks(a),
       consumables(a),
-      manuals(a),
+      manualsSection(a),
       contractor(a),
       safety ? safetyPanel() : null,
       openIssues(a, issues),
@@ -223,6 +224,19 @@ function lifespan(a: HomeAsset): HTMLElement {
   return section('Warranty and lifespan', ...lines);
 }
 
+const SHOP_HINT = 'Opens an Amazon search for the words shown. No serial number or address is ever sent.';
+
+function buyLinks(a: HomeAsset): HTMLElement | null {
+  if (!hasMethod('launcher.open')) return null;
+  const links = applianceBuyLinks(a);
+  return section(
+    'Buy on Amazon',
+    h('p', { class: 'muted small', id: `shop-hint-${a.id}` }, SHOP_HINT),
+    ...(links.length === 0 ? [h('p', { class: 'muted' }, 'Add the make or model number to search for this appliance, its parts and filters.')] : []),
+    h('div', { class: 'row' }, ...links.map((l) => button(l.label, () => void launch(l.url), { class: 'secondary', 'aria-label': `${l.label} on Amazon: ${l.query}`, 'aria-describedby': `shop-hint-${a.id}` }))),
+  );
+}
+
 function consumables(a: HomeAsset): HTMLElement {
   const parts = a.consumables ?? [];
   const canSearch = hasMethod('launcher.open');
@@ -238,7 +252,7 @@ function consumables(a: HomeAsset): HTMLElement {
         h('p', {}, sanitizeText(p, { max: 80 })),
         h('div', { class: 'row' },
           canSearch && url
-            ? h('span', {}, button('Search part', () => void launch(url), { class: 'link', 'aria-describedby': hintId, 'aria-label': `Search part: ${sanitizeText(p, { max: 80 })}` }), h('span', { id: hintId, class: 'sr' }, 'Opens a web search for this part name only.'))
+            ? h('span', {}, button('Buy on Amazon', () => void launch(url), { class: 'link', 'aria-describedby': hintId, 'aria-label': `Buy on Amazon: ${sanitizeText(p, { max: 80 })}` }), h('span', { id: hintId, class: 'sr' }, 'Opens an Amazon search for this part name only.'))
             : null,
           twoStep('Remove', 'Tap again to remove', () => void savePart(a, parts.filter((_, j) => j !== i)), (m) => ui.toast(m, { ms: 4000 })),
         ),
@@ -275,66 +289,6 @@ function openAddPart(a: HomeAsset): void {
       }, { class: 'primary' }),
     );
   });
-}
-
-function manuals(a: HomeAsset & { manual_files?: ManualRef[] }): HTMLElement | null {
-  const files = assetById(a.id)?.manual_files ?? [];
-  const canUpload = hasMethod('files.upload') && hasMethod('files.pick');
-  if (!canUpload && files.length === 0) return null;
-  return section(
-    'Manual or nameplate photo',
-    ...files.map((f) =>
-      h(
-        'div',
-        { class: 'card inner' },
-        h('p', {}, f.name),
-        h('div', { class: 'row' },
-          hasMethod('files.getUrl') ? button('Open', () => void openManual(f), { class: 'secondary', 'aria-label': `Open ${f.name}` }) : null,
-          twoStep('Remove', 'Tap again to remove', () => void removeManual(a.id, f.id), (m) => ui.toast(m, { ms: 4000 })),
-        ),
-      ),
-    ),
-    canUpload ? button('Add manual or photo', () => void addManual(a.id), { class: 'secondary', 'data-k': 'add-manual' }) : null,
-  );
-}
-
-async function openManual(f: ManualRef): Promise<void> {
-  try {
-    const r = await sa.files.getUrl(f.id);
-    await launch(r.url);
-  } catch {
-    ui.toast("Couldn't open that file.");
-  }
-}
-
-async function removeManual(assetId: string, fileId: string): Promise<void> {
-  const cur = assetById(assetId);
-  if (!cur) return;
-  try {
-    await putAsset({ ...cur, manual_files: cur.manual_files.filter((m) => m.id !== fileId) });
-  } catch {
-    ui.toast("That couldn't be saved. Try again.");
-  }
-  ui.render();
-}
-
-async function addManual(assetId: string): Promise<void> {
-  const bad = (): void => ui.toast("That file can't be added. It may be the wrong type or too large.");
-  try {
-    const picked = await sa.files.pick({ accept: MANUAL_TYPES, multiple: false });
-    const f = picked.files[0];
-    if (!f) return (picked.skipped ?? 0) > 0 ? bad() : undefined;
-    if (!MANUAL_TYPES.includes(f.mime)) return bad();
-    const up = await sa.files.upload({ name: sanitizeText(f.name, { max: 120 }) || 'File', mime: f.mime, dataBase64: f.dataBase64, tags: ['tasks-manual'] });
-    const cur = assetById(assetId);
-    if (!cur) return;
-    await putAsset({ ...cur, manual_files: [...cur.manual_files, { id: up.id, name: sanitizeText(up.name, { max: 120 }) || 'File' }] });
-    haptic();
-    ui.render();
-    ui.toast('Added.');
-  } catch {
-    bad();
-  }
 }
 
 function contractor(a: HomeAsset): HTMLElement {
@@ -463,9 +417,9 @@ function notes(a: HomeAsset, sheet: SheetApi): HTMLElement {
   return section(
     'Notes',
     a.notes ? h('p', {}, sanitizeText(a.notes, { max: 500, multiline: true })) : h('p', { class: 'muted' }, 'No notes.'),
-    twoStep('Remove equipment', 'Tap again to remove equipment', () => {
+    twoStep('Remove appliance', 'Tap again to remove appliance', () => {
       void deleteRec('tasks_assets', a.id).then(
-        () => { sheet.close(); ui.render(); ui.toast('Equipment removed.'); },
+        () => { sheet.close(); ui.render(); ui.toast('Appliance removed.'); },
         () => ui.toast("That couldn't be removed. Try again."),
       );
     }, (m) => ui.toast(m, { ms: 4000 })),
@@ -489,7 +443,7 @@ export function openEquipmentForm(existing?: HomeAsset): void {
     notes: a?.notes ?? '',
   };
   const err = h('div', {});
-  openSheet(a ? 'Edit equipment' : 'Add equipment', (api) => {
+  openSheet(a ? 'Edit appliance' : 'Add appliance', (api) => {
     const cats: Opt<AssetCategory>[] = CAT_ORDER.map((c) => ({ value: c, label: CAT_LABEL[c] }));
     const cc = contractorCombo(a ?? {});
     api.body.replaceChildren(
@@ -511,7 +465,7 @@ export function openEquipmentForm(existing?: HomeAsset): void {
         const name = sanitizeText(f.name, { max: 120 });
         const life = f.life.trim() === '' ? null : Number(f.life);
         let msg = '';
-        if (!name) msg = 'Add a name for this equipment.';
+        if (!name) msg = 'Add a name for this appliance.';
         else if (f.installed.trim() !== '' && !parseYmd(f.installed.trim())) msg = 'Use the date format YYYY-MM-DD for Installed, or leave it empty.';
         else if (f.warranty.trim() !== '' && !parseYmd(f.warranty.trim())) msg = 'Use the date format YYYY-MM-DD for Warranty until, or leave it empty.';
         else if (life !== null && (!Number.isInteger(life) || life < 1 || life > 100)) msg = 'Expected life should be whole years, 1 to 100.';

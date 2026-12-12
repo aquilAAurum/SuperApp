@@ -96,7 +96,7 @@ export function openBrief(call: HomeTask): void {
       h(
         'dl',
         { class: 'brief' },
-        ...row('Equipment', asset ? `${asset.name}${asset.location ? ` · ${asset.location}` : ''}` : ''),
+        ...row('Appliance', asset ? `${asset.name}${asset.location ? ` · ${asset.location}` : ''}` : ''),
         ...row('Make', asset?.make ?? ''),
         ...row('Model #', asset?.model_number ?? ''),
         ...row('Serial #', asset?.serial_number ?? ''),
