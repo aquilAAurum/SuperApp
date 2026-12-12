@@ -1,6 +1,6 @@
 {
   "name": "@superapp/subapp-eatwell",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "description": "EatWell: food diary with a daily calorie budget, macros, water and weight, plus activity from Health Connect (SA-2026-008).",
   "license": "UNLICENSED",

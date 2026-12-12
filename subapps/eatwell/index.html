@@ -187,7 +187,12 @@
       .grocery { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
       .grocery > .grocery-check { grid-column: 1; }
       .grocery > .grocery-stores { grid-column: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 0 0 8px 36px; }
-      .grocery > .icon { grid-column: 2; grid-row: 1 / span 2; align-self: center; }
+      .grocery > .icon { grid-column: 2; grid-row: 1 / span 3; align-self: center; }
+      .grocery > .grocery-meta { grid-column: 1; margin: -4px 0 6px 36px; }
+      .event-items { list-style: none; margin: 0; padding: 0; }
+      .event-item { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--border); }
+      .event-item .entry-main { flex: 1; }
+      .event-item input { width: 4.5em; }
       .store-pill { display: inline-flex; align-items: center; gap: 6px; min-height: 48px; min-width: 48px; padding: 0 16px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); }
       .store-pill[aria-disabled='true'] { opacity: 0.7; cursor: default; }
       .grocery.done .store-pill { color: var(--muted); }

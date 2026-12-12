@@ -52,6 +52,8 @@ export interface RankInput {
   /** Today, for "this week's plan" and recency (default: the entries' newest date). */
   today?: string;
   limit?: number;
+  /** EW-12: rank logged foods (tier 2) ahead of the list (tier 1); a food on both shows as Recent. */
+  recentFirst?: boolean;
 }
 
 export function rankFoods(i: RankInput): SearchHit[] {
@@ -74,40 +76,52 @@ export function rankFoods(i: RankInput): SearchHit[] {
   const ws = today ? weekStart(today) : '';
 
   // Tier 1: unchecked groceries, then this week's plan.
-  for (const g of i.groceries ?? []) if (!g.deleted && !g.checked) add({ tier: 1, source: 'grocery', name: g.name, ref: g.id, score: 100 }, g.name, bonus(g.name));
-  for (const p of i.plan ?? []) {
-    if (p.deleted || !ws || p.date < ws || p.date > addDays(ws, 6)) continue;
-    add({ tier: 1, source: 'plan', name: p.name, ref: p.id, score: 90, kcal: p.kcal, serving_label: p.serving_label }, p.name, bonus(p.name));
-  }
+  const tier1 = () => {
+    for (const g of i.groceries ?? []) if (!g.deleted && !g.checked) add({ tier: 1, source: 'grocery', name: g.name, ref: g.id, score: 100 }, g.name, bonus(g.name));
+    for (const p of i.plan ?? []) {
+      if (p.deleted || !ws || p.date < ws || p.date > addDays(ws, 6)) continue;
+      add({ tier: 1, source: 'plan', name: p.name, ref: p.id, score: 90, kcal: p.kcal, serving_label: p.serving_label }, p.name, bonus(p.name));
+    }
+  };
 
   // Tier 2: logged foods by frequency + recency + meal affinity, then own foods.
-  const groups = new Map<string, { e: Entry; n: number; meal: number; newest: string }>();
-  for (const e of live) {
-    const k = identity(e.name);
-    const g = groups.get(k);
-    const at = e.logged_at ?? e.date;
-    if (!g) groups.set(k, { e, n: 1, meal: e.meal === i.meal ? 1 : 0, newest: at });
-    else {
-      g.n++;
-      if (e.meal === i.meal) g.meal++;
-      if (at > g.newest) {
-        g.newest = at;
-        g.e = e;
+  const tier2 = () => {
+    const groups = new Map<string, { e: Entry; n: number; meal: number; newest: string }>();
+    for (const e of live) {
+      const k = identity(e.name);
+      const g = groups.get(k);
+      const at = e.logged_at ?? e.date;
+      if (!g) groups.set(k, { e, n: 1, meal: e.meal === i.meal ? 1 : 0, newest: at });
+      else {
+        g.n++;
+        if (e.meal === i.meal) g.meal++;
+        if (at > g.newest) {
+          g.newest = at;
+          g.e = e;
+        }
       }
     }
-  }
-  const newestAll = [...groups.values()].reduce((m, g) => (g.newest > m ? g.newest : m), '');
-  const newestMs = Date.parse(newestAll) || 0;
-  for (const g of groups.values()) {
-    const ageDays = newestMs ? Math.max(0, (newestMs - (Date.parse(g.newest) || newestMs)) / 864e5) : 0;
-    const freq = Math.min(g.n, 20) * 1.5;
-    const recency = Math.max(0, 10 - ageDays / 3);
-    const affinity = i.meal && g.n ? (g.meal / g.n) * 8 : 0;
-    add({ tier: 2, source: 'entry', name: g.e.name, ref: g.e.id, score: 50 + freq + recency + affinity, kcal: g.e.kcal, serving_label: g.e.serving_label }, g.e.name, bonus(g.e.name));
-  }
-  for (const f of i.foods ?? []) {
-    if (f.deleted || f.builtin_ref) continue;
-    add({ tier: 2, source: 'food', name: f.name, ref: f.id, score: 48 + (f.favorite ? 6 : 0), kcal: f.kcal, serving_label: f.serving_label }, f.name, bonus(f.name));
+    const newestAll = [...groups.values()].reduce((m, g) => (g.newest > m ? g.newest : m), '');
+    const newestMs = Date.parse(newestAll) || 0;
+    for (const g of groups.values()) {
+      const ageDays = newestMs ? Math.max(0, (newestMs - (Date.parse(g.newest) || newestMs)) / 864e5) : 0;
+      const freq = Math.min(g.n, 20) * 1.5;
+      const recency = Math.max(0, 10 - ageDays / 3);
+      const affinity = i.meal && g.n ? (g.meal / g.n) * 8 : 0;
+      add({ tier: 2, source: 'entry', name: g.e.name, ref: g.e.id, score: 50 + freq + recency + affinity, kcal: g.e.kcal, serving_label: g.e.serving_label }, g.e.name, bonus(g.e.name));
+    }
+    for (const f of i.foods ?? []) {
+      if (f.deleted || f.builtin_ref) continue;
+      add({ tier: 2, source: 'food', name: f.name, ref: f.id, score: 48 + (f.favorite ? 6 : 0), kcal: f.kcal, serving_label: f.serving_label }, f.name, bonus(f.name));
+    }
+  };
+  // Whichever tier runs first claims a food that is in both (identity dedupe).
+  if (i.recentFirst) {
+    tier2();
+    tier1();
+  } else {
+    tier1();
+    tier2();
   }
 
   // Tier 3: recipes (a query is required; the empty state is tiers 1 and 2 only).
@@ -123,7 +137,8 @@ export function rankFoods(i: RankInput): SearchHit[] {
 
   // gentleOnly filters the starter DB only; the owner's own list and history are never hidden by guesswork.
   const out = hits;
-  out.sort((a, b) => a.tier - b.tier || b.score - a.score || a.name.localeCompare(b.name));
+  const rank = (t: SearchTier) => (i.recentFirst ? [2, 1, 3, 4].indexOf(t) : t);
+  out.sort((a, b) => rank(a.tier) - rank(b.tier) || b.score - a.score || a.name.localeCompare(b.name));
   const limit = i.limit ?? (empty ? 12 : 60);
   return out.slice(0, limit);
 }

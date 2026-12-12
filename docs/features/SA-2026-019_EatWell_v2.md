@@ -3,7 +3,7 @@
 - **Feature ID:** SA-2026-019
 - **Doc ID:** D02 (PRD) · **Producer:** Qz (`gemini-antigravity`) · **Consumers:** Anansi (D03), Mara (D04), Priya (D18), Russ (D09), Jules, Jane
 - **Version:** 1.0 · **Status:** Approved (Nick, 2026-12-08 — `EW-Q1..EW-Q4` locked; Zero APK in Phase 3 Sprint P3-3) · **Date:** 2026-12-08 (EST)
-- **Subapp id:** `eatwell` (`1.0.0`)
+- **Subapp id:** `eatwell` (`1.1.0`; Addendum A §4)
 - **Depends on:** SA-2026-008 (EatWell R1/R2), SA-2026-011 (Weather), SA-2026-012 (Stride v1.0 & `core_training_day` projection), SA-2026-016 (Recipe Book `core_recipes`).
 
 ---
@@ -81,3 +81,53 @@ Deterministic priority ranking in food search (`subapps/eatwell/src/foods.ts` & 
 - **New server-derived read-only collections (`null` client write rules + `SERVER_DERIVED` in `ops.js`):**
   - `core_training_day` (projected from Stride `stride_activities` + `stride_readiness` + `stride_goals`).
   - `core_air_quality` (projected by `weather.pb.js` from Open-Meteo Air Quality: `date`, `us_aqi`, `pm25`, `pollen_tree`, `pollen_grass`, `pollen_weed`, `mold`, `pressure_hpa`, `pressure_delta_24h`).
+
+---
+
+## 4. Addendum A: EatWell 1.1.0, Nick's phone feedback (2026-12-12, `EW-11..EW-17`)
+
+Subapp-only change (Zero APK, ADR-009: ships through `published/`). No change to the shell, SDK, server or Android project. Where an item needs one, it is listed under §4.3 as a blocker instead.
+
+### 4.1 Requirements
+
+| ID | Nick's request | Built in 1.1.0 |
+| :-- | :-- | :-- |
+| **EW-11** | Standard hydration amount is 12 oz of water | One tap of **+12 oz Water** logs 355 ml (`waterStep`; 355 ml in metric too). Stored rows keep their own `ml`, so older 8 oz taps are unchanged. Supersedes the "+8 oz" in `EW-Q4`/§2.5. |
+| **EW-12** | Logging a meal from an Agenda item must be searchable, using the existing SKU/UPC lookup, ranked recent → shopping list → rest | Supra Today's meal slots open `superapp://eatwell/add?meal=<meal>` (shell `Today.svelte`). A `/add` link with **only** a meal now opens the searchable **Add to <meal>** sheet (`addRouteMode`). A link with `name` or `kcal` still opens Quick add, unchanged. Opening a link never writes (T-66). When logging, results are ordered **Recent / Frequent → In pantry / list → Recipe Book → Starter DB**, and a food that is in both shows once, under Recent (`LOG_ORDER`, `rankFoods({ recentFirst })`). Planning a meal keeps the EW-7 order (list first). Typing 8–14 digits offers **Look up UPC** through the existing `food.lookup`. Shopping List items the food catalog doesn't know are still listed: with a UPC they go to the lookup, otherwise to **Create a food** with the name filled in. |
+| **EW-13** | Don't snap back to the top after entering food; portions as pieces and household sizes, with oz/g second | **Scroll:** the first sheet records the tab, its scroll offset and the meal card it came from. Closing the last sheet restores the offset, brings that meal card into view and focuses its **Add** button (`id="add-<meal>"`, so later re-renders keep the focus). **Portions** (`portions.ts`): foods logged by weight offer household units first. Meat, fish and tofu get `1 sm piece (1 oz)`, `1 med piece (3 oz)` and `1 lg piece (6 oz)`. Then come the food's own SR28 or package-label measures. Then `1 serving (½ cup)`, when only other cup sizes exist. The weight is secondary: oz for imperial, g for metric. Diary and plan rows read `2 eggs (100 g)`, `2 sm pieces (2 oz)`, `2 servings (1 cup · 5.6 oz)`. |
+| **EW-14** | Grocery deep links use the item's UPC | A grocery row with a known UPC links to `…target.com/s?searchTerm=<UPC>` and `…shaws.com/shop/search-results.html?q=<UPC>` with only the number in them. Otherwise the link carries the name, as before (T-91). UPCs come from packaged foods (`off:<barcode>` on **+ Restock**), from **Find a product** and **Plan an event**, and from typing a barcode into the add box. An EAN-13 with a leading 0 is sent as the 12-digit UPC-A. Rows show `UPC <n>`. |
+| **EW-15** | Event planning is unusable; simplify, use SKU search | **Groceries → Plan an event** is one sheet: name, date and headcount. Items are added by product search (name, UPC lookup or the server's product search, each with its UPC) or as typed, each with a quantity. **Add to shopping list** merges them into `eatwell_groceries` (`source` `ev:<name>`, UPC suffix), and the rows show `For <event>`. The draft is kept on this device until it is added. |
+| **EW-16** | Retire EatWell's Recipes page; Recipe Book is the home for recipes | The Recipes tab view, the recipe editor and the "Recipes" buttons are removed. Goals and Plan show **Recipe Book**, which opens `superapp://recipes/` (Recipe Book's main screen, via `nav.open`). Plan shows a **Recipes are in Recipe Book** card. **Data is kept:** `eatwell_recipes` is never deleted. Rows still appear in search and planning and still feed groceries. Unsent recipes go to Recipe Book automatically over the durable `eatwell.recipes.export` topic (on start, and again when synced data arrives; each recipe version once). There is also a manual **Goals → Send recipes to Recipe Book**. The export is lossless: full notes, every ingredient line, and all seven per-serving nutrients. Transfer ids carry a content hash, so an edited recipe is a new transfer and is not dropped as a duplicate. |
+| **EW-17** | Shaw's link opens the website, not the Shaw's app | The web link is kept. The subapp cannot target the app, see §4.3. |
+
+### 4.2 Storage (backward compatible, no migration)
+
+- **Portions.** A portion entry is stored like any per-serving food. `servings` is the count, `serving_label` is the portion with its weight (e.g. `1 sm piece (1 oz)`, at most 60 characters), and the nutrients are for the whole amount. By-weight entries (`100 g`, `servings` = grams/100) are unchanged, and older rows of both shapes display as before. Editing a reference food reopens it with all its units.
+- **Grocery UPC.** `eatwell_groceries` has no UPC column, and server field names are fixed. A known UPC is appended to `source` as `;upc:<digits>` (text, 40 characters; nothing else reads `source`), e.g. `manual;upc:818290011565` or `ev:Cookout;upc:072250011372`. `plan.ts` holds `upcOf` / `withUpc`. A real `upc` column would be cleaner; it is optional follow-up, see §4.3.
+- **`eatwell_recipes` (unchanged, kept for Recipe Book's import).** Fields: `id` (15 chars a-z0-9), `version`, `deleted`, `owner`, `origin_device`, `created`, `updated`; `name` (text ≤ 120, required); `yield_servings` (1–100); `ingredients` (JSON `[{ qty?: number, unit?: string, name: string }]`, ≤ 100 lines); `notes` (text ≤ 5000); `favorite` (bool); per serving `kcal`, `protein_g`, `carbs_g`, `fat_g`, `fiber_g`, `sugar_g`, `sodium_mg`. `eatwell_plan.recipe_id` links planned meals to these ids. Export event `eatwell.recipes.export` (target `recipes`) carries `{ items: [{ id, name, favorite, yield_servings?, notes?, ingredients: [{ name, qty?, unit? }], kcal?, protein_g?, carbs_g?, fat_g?, fiber_g?, sugar_g?, sodium_mg? }] }`, at most 20 recipes and about 12 KB per event.
+
+### 4.3 Blockers and assumptions
+
+- **EW-17 Shaw's app (blocked on the shell, web fallback kept).** `launcher.open` accepts only `https:`, `tel:`, `sms:`, `mailto:`, `geo:` and `google.navigation:` URLs, or allowlisted package ids (`apps/shell/src/launcher/external.ts`). `intent:` is refused by design (T-44). The native side sends an https URL as a plain `ACTION_VIEW` with no package (`CapabilityBroker.launch` → `AppLauncher.openUrl`). Android therefore opens the Shaw's app only if that app holds **verified App Links** for that `www.shaws.com` path. On Nick's phone it does not, so the browser opens. **Smallest core change:** add a launch target `{ kind: 'url-in-package', url, package }` (same https validation) that sets `Intent.setPackage(<package>)` with a fallback to the plain URL. Add the Shaw's package (`com.safeway.client.android.shaws`) to `EXTERNAL_APPS` and the manifest `<queries>`. That needs an APK. If the app does not accept the search URL in an intent, the fallback is to open the app's home screen by package (the same allowlist entry). **Verified:** the package name, from public app listings (APKMirror, AppGoblin). **Not verified:** whether the app declares intent filters or App Links for `shaws.com/shop/search-results.html`. The session could not reach `shaws.com/.well-known/assetlinks.json`, so this is assumed. **Phone check:** `adb shell am start -W -a android.intent.action.VIEW -d "https://www.shaws.com/shop/search-results.html?q=milk" com.safeway.client.android.shaws`, and `adb shell pm get-app-links com.safeway.client.android.shaws`.
+- **UPC search at the stores (assumed).** Target's search accepts UPCs. Whether Shaw's website search matches a bare UPC is not verified; Nick to check on the phone.
+- **Event planner in Recipe Book.** The large-gathering planner (SA-2026-016 RB-5) lives in `subapps/recipes` and was out of scope here. EW-15 is EatWell's minimal shopping flow; whether RB-5 is also simplified is for the Recipe Book owner.
+- **Optional server follow-up.** An `upc` text field on `eatwell_groceries` (migration plus `FakeOpsServer`) would replace the `source` suffix. Not needed for 1.1.0.
+
+### 4.4 Acceptance
+
+| ID | Evidence |
+| :-- | :-- |
+| EW-11 | Unit `model.test.ts` "EW-11 hydration step"; E2E "EW-11/EW-13 …" (+12 oz Water writes 355 ml) |
+| EW-12 | Unit `model.test.ts` "EW-12 /add route mode", `search.test.ts` "EW-12 recentFirst", `v2-search.test.ts`; E2E "EW-12: a Today meal-slot link …" |
+| EW-13 | Unit `portions.test.ts`; E2E "EW-11/EW-13 …" (piece portion stored and shown, dinner card in view and focused after adding, edit reopens on the portion) |
+| EW-14 | Unit `plan.test.ts` "EW-14 grocery UPCs"; E2E "EW-14: grocery store links use the UPC …" |
+| EW-15 | Unit `events.test.ts`; E2E "EW-15: plan an event …" |
+| EW-16 | Unit `plan.test.ts` (lossless export, unsent tracking); E2E "legacy recipe → meal plan …", "EW-16: Goals and Plan point to Recipe Book …", "EW-16: unsent EatWell recipes go to Recipe Book …" |
+| EW-17 | Manual on the phone (see §4.3) |
+
+## Change log
+
+| Version | Date | Change |
+| :-- | :-- | :-- |
+| 1.0 | 2026-12-08 | Approved by Nick (`EW-Q1..EW-Q4`); EatWell 1.0.0. |
+| 1.1 | 2026-12-12 | Addendum A (§4, `EW-11..EW-17`) from Nick's phone feedback: 12 oz water, searchable meal-slot logging (recent → list → rest, UPC lookup), scroll return, household portions, UPC grocery links, minimal event shopping, Recipes page retired in favour of Recipe Book (lossless automatic send). Shaw's app link blocked on a shell change (§4.3). EatWell 1.1.0, Jules. |
