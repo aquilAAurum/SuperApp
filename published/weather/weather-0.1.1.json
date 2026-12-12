@@ -1,8 +1,8 @@
 {
-  "id": "uat",
-  "name": "Test checklist",
+  "id": "weather",
+  "name": "Weather",
   "version": "0.1.1",
-  "sdk": ">=1.5 <2.0",
+  "sdk": ">=1.1 <2.0",
   "entry": "index.html",
   "formFactors": [
     "phone",
@@ -13,14 +13,15 @@
       "data.own"
     ],
     "optional": [
-      "nav.open",
-      "files.write",
-      "device.info"
+      "device.location"
     ]
   },
   "collections": [
-    "uat_runs",
-    "uat_results"
+    "weather_places",
+    "weather_settings",
+    "weather_snapshots",
+    "weather_alerts",
+    "weather_briefs"
   ],
   "events": {
     "emits": [],

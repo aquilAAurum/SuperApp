@@ -1,6 +1,6 @@
 {
   "name": "@superapp/subapp-weather",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "Weather & Sky R1: NWS forecast, warnings, the 7 pm brief and the Today glance (SA-2026-011).",
   "license": "UNLICENSED",

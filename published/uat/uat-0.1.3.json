@@ -1,7 +1,7 @@
 {
-  "id": "aerie",
-  "name": "Aerie",
-  "version": "0.1.0",
+  "id": "uat",
+  "name": "Test checklist",
+  "version": "0.1.3",
   "sdk": ">=1.5 <2.0",
   "entry": "index.html",
   "formFactors": [
@@ -13,23 +13,20 @@
       "data.own"
     ],
     "optional": [
-      "apps.launch",
-      "nav.open"
+      "nav.open",
+      "files.write",
+      "device.info"
     ]
   },
   "collections": [
-    "aerie_items",
-    "aerie_feeds",
-    "aerie_settings"
+    "uat_runs",
+    "uat_results"
   ],
   "events": {
     "emits": [],
     "listens": []
   },
-  "deepLinks": [
-    "/item/:id",
-    "/section/:name"
-  ],
+  "deepLinks": [],
   "intents": [],
   "car": null,
   "background": {

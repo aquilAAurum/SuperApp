@@ -1,0 +1,51 @@
+{
+  "id": "tasks",
+  "name": "Home Director",
+  "version": "0.4.0",
+  "sdk": ">=1.6 <2.0",
+  "entry": "index.html",
+  "formFactors": [
+    "phone"
+  ],
+  "scopes": {
+    "required": [
+      "data.own",
+      "core.agenda.write",
+      "core.glances.write"
+    ],
+    "optional": [
+      "core.agenda.read",
+      "core.glances.read",
+      "core.people.read",
+      "core.forecast.read",
+      "files.read",
+      "files.write",
+      "apps.launch",
+      "device.haptics",
+      "nav.open"
+    ]
+  },
+  "collections": [
+    "tasks_assets",
+    "tasks_pm_rules",
+    "tasks_items",
+    "tasks_service_logs",
+    "tasks_weather_state"
+  ],
+  "events": {
+    "emits": [],
+    "listens": []
+  },
+  "deepLinks": [
+    "/today",
+    "/upcoming",
+    "/chores",
+    "/assets",
+    "/appliances"
+  ],
+  "intents": [],
+  "car": null,
+  "background": {
+    "tasks": []
+  }
+}
