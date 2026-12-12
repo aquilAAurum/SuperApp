@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { BusEvent } from '@superapp/sdk';
-import { sentKey, unsentRecipes } from './bridge.ts';
+import { sentKey, splitUpcTag, unsentRecipes } from './bridge.ts';
 import { coreRecipeFoods, HANDLED_MAX, ingestGroceries, ingestMenu, legacyExportPayloads, RECIPE_BOOK_LABEL, rememberHandled, TOPIC_GROCERIES_SEND, TOPIC_MENU_SEND, transferKey } from './bridge.ts';
 import { normalizeUpc, upcFromRef, upcOf, withUpc } from './plan.ts';
 import { aisleFor, cleanSearchName, copyWeek, formatIngredient, GROCERY_STORES, storeSearchUrl,groceriesForWeek, groupByAisle, mergeIntoList, parseIngredient, plannedKcal, weekDays, weekStart, type PlanItem, type Recipe } from './plan.ts';
@@ -182,6 +182,35 @@ describe('Recipe Book bridge (RB-7, RB-8, T-101)', () => {
     expect(ingestGroceries(e, rememberHandled([], res.key), [])).toBeNull();
     // the same id on the other topic is a different event
     expect(transferKey(TOPIC_MENU_SEND, 'g1')).not.toBe(transferKey(TOPIC_GROCERIES_SEND, 'g1'));
+  });
+
+  it('1.1.1: a UPC sent by Recipe Book (`;upc:` tag on the name) rides on the row, so store links search that product', () => {
+    const e = ev(TOPIC_GROCERIES_SEND, 'g2', {
+      sourceLabel: 'Cookout',
+      items: [
+        { name: 'Greek Yogurt, Strawberry;upc:0818290011565', qty: 12 },
+        { name: 'greek yogurt, strawberry', qty: 2 },
+        { name: 'Paper plates;upc:12', qty: 1 },
+        { name: 'milk', qty: 2, unit: 'cup' },
+      ],
+    });
+    const rows = ingestGroceries(e, [], [])!.rows;
+    expect(rows.map((r) => [r.name, r.qty, r.source])).toEqual([
+      ['Greek Yogurt, Strawberry', 14, 'recipes:Cookout;upc:818290011565'],
+      ['Paper plates;upc:12', 1, 'recipes:Cookout'],
+      ['milk', 2, 'recipes:Cookout'],
+    ]);
+    expect(upcOf(rows[0]!)).toBe('818290011565');
+    expect(storeSearchUrl('target', rows[0]!.name, upcOf(rows[0]!))).toBe('https://www.target.com/s?searchTerm=818290011565');
+    // A long event name is cut so the UPC always fits the 40-character `source`.
+    // The tag is cut before the 80-character name limit, so a long name keeps its UPC.
+    expect(splitUpcTag(`${'x'.repeat(150)};upc:072250011372`)).toEqual({ name: 'x'.repeat(80), upc: '072250011372' });
+    expect(splitUpcTag(42)).toEqual({ name: '', upc: null });
+    const long = ingestGroceries(ev(TOPIC_GROCERIES_SEND, 'g3', { sourceLabel: 'Family reunion at the lake house 2027', items: [{ name: 'Rolls;upc:072250011372' }] }), [], [])!.rows[0]!;
+    expect(long.source!.length).toBeLessThanOrEqual(40);
+    expect(upcOf(long)).toBe('072250011372');
+    // Rows EatWell 1.1.0's removed event planner wrote still read their UPC.
+    expect(upcOf({ source: 'ev:Cookout;upc:072250011372' })).toBe('072250011372');
   });
 
   it('remembers at most HANDLED_MAX ids without repeats', () => {

@@ -50,7 +50,8 @@ export interface Grocery {
   aisle?: Aisle;
   checked?: boolean;
   /**
-   * 'plan:<week>' when added from a week's plan, 'manual', 'eatwell' (restock), 'recipes:<label>' or 'ev:<event>'.
+   * 'plan:<week>' when added from a week's plan, 'manual', 'eatwell' (restock), or 'recipes:<label>' (Recipe Book, incl. its event planner).
+   * 'ev:<event>' rows were written by EatWell 1.1.0's removed event planner and read like any other row.
    * A known UPC rides along as a `;upc:<digits>` suffix (EW-14): the server schema has no upc column, and `source`
    * (text, 40 chars) is the one field nothing else reads. Read it with upcOf(), write it with withUpc().
    */
