@@ -152,16 +152,42 @@ export function ingestGroceries(ev: BusEvent, handled: readonly string[], list: 
 const EXPORT_PAYLOAD_BYTES = 12_000;
 const EXPORT_MAX_ITEMS = 20;
 
+/** FNV-1a, base 36: a short stable fingerprint of a payload. */
+function fnv(text: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(36);
+}
+
 export const legacyRecipes = (recipes: readonly Recipe[]): Recipe[] => recipes.filter((r) => !r.deleted && r.name);
+
+/** Per-serving nutrients sent with each recipe (the eatwell_recipes nutrient fields). */
+export const LEGACY_NUTRIENTS = ['kcal', 'protein_g', 'carbs_g', 'fat_g', 'fiber_g', 'sugar_g', 'sodium_mg'] as const;
+
+/**
+ * What a recipe looks like when it was sent: id + version. An edit (or an import) after a send changes it, so the
+ * recipe counts as unsent again. Used for the once-per-launch automatic send (EW-16).
+ */
+export const sentKey = (r: Pick<Recipe, 'id' | 'version'>): string => `${r.id}@${r.version ?? 0}`;
+
+/** Live recipes not yet sent to Recipe Book in their current version. */
+export function unsentRecipes(recipes: readonly Recipe[], sent: Iterable<string>): Recipe[] {
+  const done = new Set(sent);
+  return legacyRecipes(recipes).filter((r) => !done.has(sentKey(r)));
+}
 
 /** Payloads for `eatwell.recipes.export`, split so each stays under the size cap. Recipe Book derives its ids from `id`. */
 export function legacyExportPayloads(recipes: readonly Recipe[]): { transferId: string; payload: { items: Record<string, unknown>[] } }[] {
   const items = legacyRecipes(recipes).map((r) => {
     const o: Record<string, unknown> = { id: r.id, name: r.name.slice(0, 120), favorite: Boolean(r.favorite) };
     if (r.yield_servings) o.yield_servings = r.yield_servings;
-    if (r.notes) o.notes = r.notes.slice(0, 2000);
-    o.ingredients = (r.ingredients ?? []).slice(0, 60).map((i) => ({ name: i.name, ...(i.qty !== undefined ? { qty: i.qty } : {}), ...(i.unit ? { unit: i.unit } : {}) }));
-    for (const k of ['kcal', 'protein_g', 'carbs_g', 'fat_g'] as const) if (typeof r[k] === 'number') o[k] = r[k];
+    // Lossless (EW-16): notes in full, every ingredient line, all seven per-serving nutrients. Recipe Book accepts them all.
+    if (r.notes) o.notes = r.notes;
+    o.ingredients = (r.ingredients ?? []).map((i) => ({ name: i.name, ...(i.qty !== undefined ? { qty: i.qty } : {}), ...(i.unit ? { unit: i.unit } : {}) }));
+    for (const k of LEGACY_NUTRIENTS) if (typeof r[k] === 'number') o[k] = r[k];
     return o;
   });
   const out: { transferId: string; payload: { items: Record<string, unknown>[] } }[] = [];
@@ -169,8 +195,9 @@ export function legacyExportPayloads(recipes: readonly Recipe[]): { transferId: 
   let size = 0;
   const flush = () => {
     if (!cur.length) return;
-    // Deterministic id: resending the same recipes is recognised as a duplicate by the bus.
-    out.push({ transferId: `legacy-${String(out.length).padStart(2, '0')}-${String(cur[0]!.id).slice(0, 40)}`, payload: { items: cur } });
+    // Deterministic id: resending the same recipes is recognised as a duplicate by the bus. The content hash makes an
+    // edited recipe (or a different set starting with the same recipe) a new transfer instead of a dropped duplicate.
+    out.push({ transferId: `legacy-${String(out.length).padStart(2, '0')}-${String(cur[0]!.id).slice(0, 24)}-${fnv(JSON.stringify(cur))}`, payload: { items: cur } });
     cur = [];
     size = 0;
   };

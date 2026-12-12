@@ -1,7 +1,7 @@
 {
   "id": "recipes",
   "name": "Recipe Book",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "sdk": ">=1.8 <2.0",
   "entry": "index.html",
   "formFactors": [
@@ -16,6 +16,8 @@
     "optional": [
       "apps.launch",
       "recipes.import",
+      "food.lookup",
+      "files.read",
       "core.dietary_profile.read",
       "core.dietary_profile.write",
       "core.people.read",

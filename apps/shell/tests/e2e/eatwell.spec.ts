@@ -62,19 +62,20 @@ test.describe('EatWell subapp', () => {
     await expect(f.getByTestId('food-empty')).toContainText('Nothing matches');
   });
 
-  test('recipe → meal plan → groceries → check off → log, all through ops', async ({ page, server }) => {
+  // EW-16: EatWell no longer creates recipes (Recipe Book does). A recipe already in eatwell_recipes stays readable:
+  // it can be planned, feeds the grocery list, and is offered to Recipe Book; it is never deleted.
+  test('legacy recipe → meal plan → groceries → check off → log, all through ops; recipes point to Recipe Book', async ({ page, server }) => {
+    server.ops.records.set('eatwell_recipes/rcp000000000001', { id: 'rcp000000000001', owner: 'user00000000001', deleted: false, version: 1, updated: new Date().toISOString(), name: 'Chicken stir-fry', yield_servings: 4, ingredients: [{ qty: 2, unit: 'cup', name: 'brown rice' }, { qty: 1, unit: 'lb', name: 'chicken breast' }, { qty: 2, unit: 'clove', name: 'garlic' }], kcal: 520 } as never);
     await openEatWell(page);
     const f = eatwell(page);
     await f.getByTestId('tab-plan').click();
-    await f.getByRole('button', { name: 'Recipes' }).click();
-    await f.getByTestId('recipe-new').click();
-    await f.getByLabel('Name').fill('Chicken stir-fry');
-    await f.getByLabel('Makes (servings)').fill('4');
-    await f.getByLabel('Ingredients, one per line').fill('2 cups brown rice\n1 lb chicken breast\n2 cloves garlic');
-    await f.getByLabel('Calories').fill('520');
+    await expect(f.getByTestId('tab-recipes')).toHaveCount(0);
+    await expect(f.getByTestId('recipe-new')).toHaveCount(0);
+    await expect(f.getByTestId('recipes-moved')).toContainText('Recipes are in Recipe Book');
+    await expect(f.getByTestId('recipes-moved')).toContainText('Your 1 EatWell recipe stays here');
+    await expect(f.getByTestId('recipes-move-legacy')).toHaveText('Send 1 to Recipe Book');
+    await expect(f.getByTestId('recipes-open-book')).toBeVisible();
     await axe(page);
-    await f.getByTestId('recipe-save').click();
-    await f.getByRole('button', { name: 'Back to Plan' }).click();
     await f.getByRole('button', { name: /^Add a meal on/ }).first().click();
     await f.getByLabel('Search foods').fill('stir');
     await f.getByTestId('food-result').first().click();
@@ -557,4 +558,181 @@ test.describe('EatWell v2', () => {
       await check();
     });
   }
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// EatWell 1.1 (Nick 2026-12-12, SA-2026-019 addendum A, EW-11..EW-17). Same pinned clock as v2.
+const YESTERDAY = '2026-12-07';
+const opened = (page: Page) => page.evaluate(() => (window as unknown as { opened: string[] }).opened);
+const captureOpens = (page: Page) =>
+  page.evaluate(() => {
+    (window as unknown as { opened: string[] }).opened = [];
+    window.open = ((u: string) => void (window as unknown as { opened: string[] }).opened.push(u)) as unknown as typeof window.open;
+  });
+
+test.describe('EatWell 1.1', () => {
+  test.use({ timezoneId: 'America/New_York' });
+
+  test.beforeEach(async ({ page, server }) => {
+    expect(server.ops).toBeDefined();
+    await page.clock.install({ time: NOON });
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+  });
+
+  test('EW-12: a Today meal-slot link opens searchable logging, recent first, then the list; UPC lookup; nothing written until Add', async ({ page, server }) => {
+    seed(server, 'eatwell_entries', { date: YESTERDAY, meal: 'lunch', name: 'Greek yogurt', servings: 1, serving_label: '170 g container', kcal: 100, logged_at: `${YESTERDAY}T17:00:00.000Z` });
+    seed(server, 'eatwell_groceries', { name: 'Greek olives', unit: '', aisle: 'Pantry', checked: false, source: 'manual' });
+    seed(server, 'eatwell_groceries', { name: 'Greek yogurt', unit: '', aisle: 'Dairy & eggs', checked: false, source: 'manual' });
+    await signIn(page);
+    // The link Supra's Today sends for a meal slot (Today.svelte mealLink): only the meal.
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent('superapp:link', { detail: 'superapp://eatwell/add?meal=lunch' })));
+    const f = eatwell(page);
+    await expect(f.getByRole('heading', { name: 'Add to Lunch' })).toBeVisible({ timeout: 10_000 });
+    await expect(f.getByTestId('add-source')).toContainText('Nothing is logged until you add it.');
+    await expect(f.getByLabel('Search foods')).toBeVisible();
+    await f.getByLabel('Search foods').fill('greek');
+    // Recently logged first (a food on both lists shows once, as recent), then the shopping list, then the rest.
+    const heads = f.getByTestId('tier-head');
+    await expect(heads.nth(0)).toHaveAttribute('data-tier', '2');
+    await expect(heads.nth(1)).toHaveAttribute('data-tier', '1');
+    await expect(f.getByTestId('food-result').first()).toContainText('Greek yogurt');
+    await expect(f.getByTestId('food-result').nth(1)).toContainText('Greek olives');
+    await axe(page);
+    // The existing UPC lookup works from the same box.
+    await f.getByLabel('Search foods').fill('0818290011565');
+    await f.getByTestId('upc-lookup').click();
+    await expect(f.getByRole('heading', { name: 'Greek Yogurt, Strawberry' })).toBeVisible();
+    await page.waitForTimeout(500);
+    expect(server.ops.liveRecords('eatwell_entries')).toHaveLength(1);
+    await f.getByTestId('serving-submit').click();
+    await expect.poll(() => server.ops.liveRecords('eatwell_entries').length, { timeout: 15_000 }).toBe(2);
+    expect(server.ops.liveRecords('eatwell_entries').find((e) => e.date === TODAY)).toMatchObject({ meal: 'lunch', food_ref: 'off:0818290011565', kcal: 120 });
+    // Back on Today at the lunch card.
+    await expect(f.getByRole('button', { name: 'Add food to Lunch' })).toBeFocused();
+  });
+
+  test('EW-11/EW-13: 12 oz water; household portions with oz second; back to the meal section after adding', async ({ page, server }) => {
+    await page.setViewportSize({ width: 360, height: 640 });
+    await signIn(page);
+    await openEatWell(page);
+    const f = eatwell(page);
+    // EW-11: one tap is 12 oz.
+    await expect(f.getByTestId('water-add')).toHaveText('+12 oz Water');
+    await f.getByTestId('water-add').click();
+    await expect.poll(() => server.ops.liveRecords('eatwell_water')[0], { timeout: 15_000 }).toMatchObject({ ml: 355 });
+    await expect(f.getByTestId('water-total')).toContainText('12 fl oz');
+
+    // EW-13 scroll: open Dinner from far down the page.
+    const main = f.locator('#main');
+    await f.getByRole('button', { name: 'Add food to Dinner' }).scrollIntoViewIfNeeded();
+    const before = await main.evaluate((el) => el.scrollTop);
+    expect(before).toBeGreaterThan(0);
+    await f.getByRole('button', { name: 'Add food to Dinner' }).click();
+    // EW-13 portions: a piece of chicken first, its weight second.
+    await f.getByLabel('Search foods').fill('chicken broilers fryers breast meat only cooked roasted');
+    await f.getByTestId('food-result').first().click();
+    await expect(f.getByLabel('Unit')).toHaveValue('p0');
+    await expect(f.getByLabel('Unit').locator('option').first()).toHaveText('× 1 sm piece (1 oz)');
+    await f.getByLabel('Amount').fill('2');
+    await axe(page);
+    await f.getByTestId('serving-submit').click();
+    await expect.poll(() => server.ops.liveRecords('eatwell_entries')[0], { timeout: 15_000 }).toMatchObject({ meal: 'dinner', servings: 2, serving_label: '1 sm piece (1 oz)', food_ref: expect.stringMatching(/^u:/) });
+    await expect(f.locator('[data-meal="dinner"]').getByTestId('entry-amount')).toHaveText('2 sm pieces (2 oz)');
+    // Not snapped to the top: the dinner card is in view and its Add button has focus.
+    expect(await main.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+    await expect(f.locator('[data-meal="dinner"]')).toBeInViewport();
+    await expect(f.getByRole('button', { name: 'Add food to Dinner' })).toBeFocused();
+    // Editing reopens it on the same portion.
+    await f.locator('[data-meal="dinner"]').getByTestId('entry').click();
+    await expect(f.getByLabel('Unit')).toHaveValue('p0');
+    await expect(f.getByLabel('Amount')).toHaveValue('2');
+  });
+
+  test('EW-14: grocery store links use the UPC; a typed barcode adds the product with its UPC', async ({ page, server }) => {
+    seed(server, 'eatwell_groceries', { name: 'Greek Yogurt, Strawberry', unit: '', aisle: 'Dairy & eggs', checked: false, source: 'manual;upc:818290011565' });
+    await signIn(page);
+    await openEatWell(page);
+    const f = eatwell(page);
+    await f.getByTestId('tab-list').click();
+    await expect(f.getByTestId('grocery-meta')).toHaveText('UPC 818290011565');
+    await captureOpens(page);
+    await f.getByRole('button', { name: 'Find Greek Yogurt, Strawberry (UPC 818290011565) at Target' }).click();
+    await page.getByRole('button', { name: 'Allow', exact: true }).click(); // apps.launch consent
+    await expect.poll(() => opened(page)).toEqual(['https://www.target.com/s?searchTerm=818290011565']);
+    await f.getByRole('button', { name: "Find Greek Yogurt, Strawberry (UPC 818290011565) at Shaw's" }).click();
+    await expect.poll(() => opened(page)).toEqual(['https://www.target.com/s?searchTerm=818290011565', 'https://www.shaws.com/shop/search-results.html?q=818290011565']);
+    // Typing the numbers under a barcode looks the product up and keeps its UPC (an open row with that name gets it).
+    await f.getByLabel('New grocery item').fill('0 81829-00115 65');
+    await f.getByLabel('New grocery item').press('Enter');
+    await expect.poll(() => server.ops.liveRecords('eatwell_groceries').length, { timeout: 15_000 }).toBe(1);
+    await axe(page);
+  });
+
+  test('EW-15: plan an event with product search, then add it to the shopping list', async ({ page, server }) => {
+    await signIn(page);
+    await openEatWell(page);
+    const f = eatwell(page);
+    await f.getByTestId('tab-list').click();
+    await f.getByTestId('event-open').click();
+    await expect(f.getByRole('heading', { name: 'Plan an event' })).toBeVisible();
+    await f.getByTestId('event-submit').click();
+    await expect(f.getByTestId('product-error')).toHaveText('Give the event a name.');
+    await f.getByLabel('Event name').fill('Cookout');
+    await f.getByLabel('Date').fill('2026-12-20');
+    await f.getByLabel('Headcount').fill('12');
+    await f.getByLabel('Search products by name or UPC').fill('strawberry yogurt');
+    await f.getByTestId('product-online').click();
+    await expect(f.getByTestId('product-online-results')).toContainText('UPC 818290011565');
+    await f.getByTestId('product-online-results').getByTestId('product-result').first().click();
+    await f.getByLabel('How many Greek Yogurt, Strawberry').fill('12');
+    await f.getByLabel('Search products by name or UPC').fill('paper plates');
+    await f.getByTestId('product-typed').click();
+    await expect(f.getByTestId('event-item')).toHaveCount(2);
+    await axe(page);
+    await f.getByTestId('event-submit').click();
+    await expect(f.locator('#toast')).toContainText('Added 2 items for Cookout');
+    await expect(f.getByTestId('grocery-item')).toHaveCount(2);
+    await expect.poll(() => server.ops.liveRecords('eatwell_groceries').length, { timeout: 15_000 }).toBe(2);
+    const rows = server.ops.liveRecords('eatwell_groceries');
+    expect(rows.find((g) => g.name === 'Greek Yogurt, Strawberry')).toMatchObject({ qty: 12, source: 'ev:Cookout;upc:818290011565', checked: false });
+    expect(rows.find((g) => g.name === 'paper plates')).toMatchObject({ qty: 1, source: 'ev:Cookout' });
+    await expect(f.getByTestId('grocery-meta').first()).toContainText('For Cookout');
+  });
+
+  test('EW-16: Goals and Plan point to Recipe Book instead of a Recipes page', async ({ page }) => {
+    await signIn(page);
+    await openEatWell(page);
+    const f = eatwell(page);
+    await f.getByTestId('tab-goals').click();
+    await expect(f.getByRole('button', { name: 'Recipes', exact: true })).toHaveCount(0);
+    await expect(f.getByTestId('open-recipe-book')).toHaveText('Recipe Book');
+    await f.getByTestId('open-recipe-book').click();
+    await expect(page.locator('iframe[data-app-id="recipes"]')).toBeVisible({ timeout: 10_000 });
+  });
+
+  test('EW-16: unsent EatWell recipes go to Recipe Book once on launch (and on demand); EatWell keeps them', async ({ page, server }) => {
+    const notes = 'Simmer slowly. '.repeat(200); // 3,000 characters: sent in full
+    seed(server, 'eatwell_recipes', { name: 'Chili', yield_servings: 6, ingredients: [{ qty: 2, unit: 'can', name: 'kidney beans' }, { qty: 1, unit: 'lb', name: 'ground beef' }], notes, kcal: 410, fiber_g: 9, sodium_mg: 700 });
+    await signIn(page);
+    await openEatWell(page);
+    const f = eatwell(page);
+    await expect(f.locator('#toast')).toContainText('Sent 1 recipe to Recipe Book', { timeout: 15_000 });
+    await f.getByTestId('tab-goals').click();
+    await expect(f.getByTestId('recipes-send')).toBeEnabled();
+    await expect(f.getByTestId('recipes-send')).toHaveText('Send recipes to Recipe Book');
+    // Recipe Book receives it over the durable bus.
+    await page.getByRole('button', { name: 'Back to launcher' }).click();
+    await page.getByTestId('tile-recipes').click();
+    await expect(page.frameLocator('iframe[data-app-id="recipes"]').getByText('Chili').first()).toBeVisible({ timeout: 15_000 });
+    // EatWell's own row is untouched.
+    expect(server.ops.liveRecords('eatwell_recipes')).toHaveLength(1);
+    expect(server.ops.liveRecords('eatwell_recipes')[0]).toMatchObject({ name: 'Chili', notes, kcal: 410 });
+    // Coming back to EatWell sends nothing new (already sent in this version); one event only.
+    await page.getByRole('button', { name: 'Back to launcher' }).click();
+    await page.getByTestId('tile-eatwell').click();
+    await eatwell(page).getByTestId('tab-today').click();
+    await expect(eatwell(page).getByTestId('kcal-left')).toBeVisible({ timeout: 10_000 });
+    await page.waitForTimeout(1_000);
+    expect(server.ops.liveRecords('core_events').filter((e) => e.topic === 'eatwell.recipes.export')).toHaveLength(1);
+  });
 });

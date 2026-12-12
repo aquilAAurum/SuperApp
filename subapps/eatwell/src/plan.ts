@@ -49,7 +49,11 @@ export interface Grocery {
   unit?: string;
   aisle?: Aisle;
   checked?: boolean;
-  /** 'plan:<week>' when added from a week's plan, else 'manual'. */
+  /**
+   * 'plan:<week>' when added from a week's plan, 'manual', 'eatwell' (restock), 'recipes:<label>' or 'ev:<event>'.
+   * A known UPC rides along as a `;upc:<digits>` suffix (EW-14): the server schema has no upc column, and `source`
+   * (text, 40 chars) is the one field nothing else reads. Read it with upcOf(), write it with withUpc().
+   */
   source?: string;
 }
 
@@ -128,7 +132,7 @@ export function formatIngredient(g: { qty?: number; unit?: string; name: string 
   return [q, unit, g.name].filter(Boolean).join(' ');
 }
 
-function fmtQty(n: number): string {
+export function fmtQty(n: number): string {
   const whole = Math.floor(n);
   const frac = n - whole;
   const near = (x: number) => Math.abs(frac - x) < 0.02;
@@ -254,8 +258,48 @@ const STORE_SEARCH: Record<GroceryStoreId, string> = {
   shaws: 'https://www.shaws.com/shop/search-results.html?q=',
 };
 
-/** Fixed https: search link for a store. Only the item's name goes in it (T-91); null when there is no name. */
-export function storeSearchUrl(store: GroceryStoreId, name: string): string | null {
+/**
+ * A barcode as stores index it: digits only, 8 to 14 of them. An EAN-13 with a leading 0 (how Open Food Facts
+ * returns US products) becomes its 12-digit UPC-A. null for anything else.
+ */
+export function normalizeUpc(code: string | null | undefined): string | null {
+  const d = String(code ?? '').replace(/[\s-]/g, '');
+  if (!/^\d{8,14}$/.test(d)) return null;
+  if (d.length === 13 && d.startsWith('0')) return d.slice(1);
+  if (d.length === 14 && d.startsWith('00')) return d.slice(2);
+  return d;
+}
+
+const SOURCE_MAX = 40;
+const UPC_TAG = /(?:^|;)upc:(\d{8,14})$/;
+
+/** The UPC carried on a grocery row (`source` suffix), or null. */
+export function upcOf(g: { source?: string }): string | null {
+  const m = UPC_TAG.exec(g.source ?? '');
+  return m ? normalizeUpc(m[1]) : null;
+}
+
+/** `source` with a UPC attached (replacing any earlier one); the origin part is cut so the whole fits 40 characters. */
+export function withUpc(source: string | undefined, upc: string | null | undefined): string {
+  const base = (source ?? '').replace(UPC_TAG, '');
+  const code = normalizeUpc(upc);
+  if (!code) return base.slice(0, SOURCE_MAX);
+  const tag = `upc:${code}`;
+  const room = SOURCE_MAX - tag.length - 1;
+  const head = base.slice(0, Math.max(0, room)).trim();
+  return head ? `${head};${tag}` : tag;
+}
+
+/** The UPC from a food ref of a packaged food (`off:<barcode>`), or null. */
+export const upcFromRef = (ref: string | undefined): string | null => (ref?.startsWith('off:') ? normalizeUpc(ref.slice(4)) : null);
+
+/**
+ * Fixed https: search link for a store (T-91). With a known UPC the link searches that exact product number
+ * (EW-14) and carries nothing else; otherwise only the item's name goes in it. null when there is neither.
+ */
+export function storeSearchUrl(store: GroceryStoreId, name: string, upc?: string | null): string | null {
+  const code = normalizeUpc(upc);
+  if (code) return STORE_SEARCH[store] + code;
   const cleaned = cleanSearchName(name);
   return cleaned ? STORE_SEARCH[store] + encodeURIComponent(cleaned) : null;
 }

@@ -2,9 +2,9 @@ import AxeBuilder from '@axe-core/playwright';
 import type { Page } from '@playwright/test';
 import { expect, signIn, test, type MockServer } from './fixtures.ts';
 
-// Recipe Book 0.1.0 + EatWell 0.9.0 bridge (SA-2026-016, P2-6 S4c) inside the real shell, against the mocked
-// server. RB-3/RB-4 import + Cook View, RB-5/RB-6 gatherings, RB-7/RB-8/T-101 the durable bus, P26-G3 the
-// status-bar chip opt-in, RB-10 axe + 360 px.
+// Recipe Book 0.2.0 + EatWell 0.9.0 bridge (SA-2026-016, P2-6 S4c) inside the real shell, against the mocked
+// server. RB-3/RB-4 import + Cook View, RB-5/RB-6 gatherings, RB-7/RB-8/T-101 the durable bus, RB-9 the legacy
+// EatWell import, barcode ingredients and ingredient search (0.2.0), P26-G3 the status-bar chip opt-in, RB-10 axe + 360 px.
 const recipes = (page: Page) => page.frameLocator('iframe[data-app-id="recipes"]');
 const eatwell = (page: Page) => page.frameLocator('iframe[data-app-id="eatwell"]');
 const OWNER = 'user00000000001';
@@ -201,6 +201,135 @@ test.describe('Recipe Book + EatWell bridge', () => {
     await eatwell(page).getByLabel('Search foods').fill('mac and cheese');
     await expect(eatwell(page).getByTestId('food-result').first()).toContainText('Mac and cheese');
     await expect(eatwell(page).getByTestId('food-result').first()).toContainText('Recipe Book');
+  });
+
+  // RB-9 (Recipe Book 0.2.0): EatWell's legacy recipes arrive as durable `eatwell.recipes.export` events (EatWell
+  // sends; neither app may read the other's collections). Seeded straight into core_events as the shell would write
+  // them, three overlapping events: Recipe Book imports automatically on open, maps every field, and makes no duplicate.
+  test('EatWell legacy recipes import automatically on open, field by field, and never twice', async ({ page, server }) => {
+    const chili = { id: 'ewchili00000001', name: 'Turkey chili', yield_servings: 6, favorite: true, notes: 'Freezes well.', kcal: 410, protein_g: 32, carbs_g: 38, fat_g: 12, ingredients: [{ qty: 1, unit: 'lb', name: 'ground turkey' }, { qty: 2, unit: 'can', name: 'kidney beans' }] };
+    const soup = { id: 'ewsoup000000001', name: 'Miso soup', ingredients: [{ name: 'miso paste' }] };
+    const seedEvent = (id: string, transferId: string, items: unknown[], at: number) =>
+      server.ops.records.set(`core_events/${id}`, {
+        id,
+        owner: OWNER,
+        deleted: false,
+        version: 1,
+        updated: new Date(1_690_000_000_000 + at).toISOString(),
+        topic: 'eatwell.recipes.export',
+        source_app: 'eatwell',
+        target_app: 'recipes',
+        transfer_id: transferId,
+        payload_json: { items },
+        created_at: new Date(1_690_000_000_000 + at).toISOString(),
+        acked_at: '',
+      } as never);
+    seedEvent('evtlegacy000001', 'legacy-00-ewchili00000001', [chili, soup], 0);
+    seedEvent('evtlegacy000002', 'legacy-00-ewchili00000001-b', [chili], 1000); // a replay
+    seedEvent('evtlegacy000003', 'legacy-00-ewsoup000000001', [soup, chili], 2000); // an overlapping resend
+
+    await openRecipes(page);
+    const f = recipes(page);
+    await expect(f.getByTestId('recipe-row')).toHaveCount(2, { timeout: 15_000 });
+    await expect.poll(() => server.ops.liveRecords('recipes_recipes').length, { timeout: 15_000 }).toBe(2);
+    // Every event is acked, so the server stops offering them.
+    await expect.poll(() => server.ops.liveRecords('core_events').filter((e) => !(e as unknown as { acked_at?: string }).acked_at).length, { timeout: 15_000 }).toBe(0);
+    const saved = server.ops.liveRecords('recipes_recipes').find((r) => (r as unknown as { title: string }).title === 'Turkey chili');
+    expect(saved).toMatchObject({
+      yield_servings: 6,
+      favorite: true,
+      notes: 'Freezes well.',
+      tags: ['from EatWell'],
+      ingredients: [{ qty: 1, unit: 'lb', name: 'ground turkey' }, { qty: 2, unit: 'can', name: 'kidney beans' }],
+      nutrition: { kcal: 410, protein_g: 32, carb_g: 38, fat_g: 12 },
+    });
+
+    // Search by ingredient, then the Cook View shows the kept per-serving nutrition.
+    await f.getByRole('searchbox', { name: 'Search' }).fill('KIDNEY');
+    await expect(f.getByTestId('recipe-row')).toHaveCount(1);
+    await expect(f.getByTestId('ingredient-hit')).toHaveText('Has: kidney beans');
+    await f.getByTestId('recipe-row').click();
+    await expect(f.getByTestId('nutrition')).toHaveText('Per serving: 410 kcal · protein 32 g · carbs 38 g · fat 12 g');
+    await f.getByTestId('back').click();
+    await f.getByRole('button', { name: 'Clear search' }).click();
+    await expect(f.getByTestId('recipe-row')).toHaveCount(2);
+
+    // Manual "Import from EatWell" with nothing waiting adds nothing and says so.
+    await f.getByTestId('add').click();
+    await f.getByTestId('import-eatwell').click();
+    await expect(f.getByText('Nothing new from EatWell.')).toBeVisible();
+    await expect(f.getByTestId('toast-action')).toHaveText('Open EatWell');
+
+    // Reopening polls again: still exactly two recipes.
+    await page.getByRole('button', { name: 'Back to launcher' }).click();
+    await openRecipes(page);
+    await expect(recipes(page).getByTestId('recipe-row')).toHaveCount(2, { timeout: 15_000 });
+    await page.waitForTimeout(1_500);
+    expect(server.ops.liveRecords('recipes_recipes').length).toBe(2);
+  });
+
+  // UPC/EAN ingredients (Recipe Book 0.2.0): the same server lookup EatWell uses; the product rides on the line,
+  // and the Library finds the recipe by ingredient, product, brand or barcode.
+  test('add an ingredient by barcode, keep its UPC and label details, and find the recipe by ingredient or UPC', async ({ page, server }) => {
+    seedRecipe(server, BEANS.id, BEANS.title, BEANS.ingredients);
+    await openRecipes(page);
+    const f = recipes(page);
+    await expect(f.getByTestId('recipe-row')).toHaveCount(1, { timeout: 15_000 });
+    await f.getByTestId('add').click();
+    await f.getByTestId('add-blank').click();
+    await f.getByLabel('Title (required)').fill('Breakfast parfait');
+
+    await f.getByTestId('add-upc').click();
+    await f.getByTestId('upc-input').fill('0 81829-00115 65');
+    await axeFor(page, 'recipes'); // the barcode dialog
+    await f.getByTestId('upc-go').click();
+    await expect(f.getByTestId('ingredient-row')).toHaveCount(1);
+    await expect(f.locator('#in0')).toHaveValue('Greek Yogurt, Strawberry');
+    await expect(f.getByTestId('ingredient-product')).toHaveText('UPC 0818290011565 · Demo Dairy · Greek Yogurt, Strawberry · 80 kcal per 100 g · serving 1 container (150 g)');
+    await f.locator('#iq0').fill('1');
+    await f.locator('#iu0').fill('cup');
+
+    // Unknown barcode: kept on a line whose name the cook types.
+    await f.getByTestId('add-upc').click();
+    await f.getByTestId('upc-input').fill('12345670');
+    await f.getByTestId('upc-go').click();
+    await expect(f.getByTestId('upc-error')).toContainText('does not know this barcode');
+    await f.getByTestId('upc-keep').click();
+    await expect(f.getByTestId('ingredient-row')).toHaveCount(2);
+    await f.locator('#in1').fill('Store granola');
+
+    await f.getByTestId('save').click();
+    await expect(f.getByTestId('cook')).toBeVisible();
+    await expect(f.getByTestId('cook-product').first()).toContainText('UPC 0818290011565');
+    await expect.poll(() => server.ops.liveRecords('recipes_recipes').length, { timeout: 15_000 }).toBe(2);
+    const saved = server.ops.liveRecords('recipes_recipes').find((r) => (r as unknown as { title: string }).title === 'Breakfast parfait');
+    expect(saved).toMatchObject({
+      ingredients: [
+        {
+          qty: 1,
+          unit: 'cup',
+          name: 'Greek Yogurt, Strawberry',
+          product: { upc: '0818290011565', name: 'Greek Yogurt, Strawberry', brand: 'Demo Dairy', per100: { kcal: 80, protein_g: 7.3, carbs_g: 10, fat_g: 1.3, sugar_g: 8.7, sodium_mg: 30 }, serving: { label: '1 container (150 g)', grams: 150 }, label: ['Cultured nonfat milk', 'Cane sugar', 'Strawberries'] },
+        },
+        { name: 'Store granola', product: { upc: '12345670' } },
+      ],
+    });
+    // The package label is scanned too: the yogurt's milk shows as an allergen.
+    await expect(f.getByTestId('badges').first()).toContainText('Contains');
+
+    // Library search: ingredient name (any case, part of a word), product brand, and the barcode with or without spaces.
+    await f.getByTestId('back').click();
+    const search = f.getByRole('searchbox', { name: 'Search' });
+    for (const q of ['granola', 'GREEK YOG', 'demo dairy', '0818290011565', '0 81829-00115 65', '12345670']) {
+      await search.fill(q);
+      await expect(f.getByTestId('recipe-row')).toHaveCount(1);
+      await expect(f.getByTestId('recipe-row')).toContainText('Breakfast parfait');
+    }
+    await search.fill('green bean');
+    await expect(f.getByTestId('recipe-row')).toHaveCount(1);
+    await expect(f.getByTestId('recipe-row')).toContainText('Green beans');
+    await search.fill('garlic yogurt');
+    await expect(f.getByTestId('recipe-row')).toHaveCount(0);
   });
 
   // P26-G3: the status-bar chip is an opt-in switch, off by default, with a lock-screen privacy note.

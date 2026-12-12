@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { BusEvent } from '@superapp/sdk';
+import { sentKey, unsentRecipes } from './bridge.ts';
 import { coreRecipeFoods, HANDLED_MAX, ingestGroceries, ingestMenu, legacyExportPayloads, RECIPE_BOOK_LABEL, rememberHandled, TOPIC_GROCERIES_SEND, TOPIC_MENU_SEND, transferKey } from './bridge.ts';
+import { normalizeUpc, upcFromRef, upcOf, withUpc } from './plan.ts';
 import { aisleFor, cleanSearchName, copyWeek, formatIngredient, GROCERY_STORES, storeSearchUrl,groceriesForWeek, groupByAisle, mergeIntoList, parseIngredient, plannedKcal, weekDays, weekStart, type PlanItem, type Recipe } from './plan.ts';
 
 describe('weeks', () => {
@@ -195,7 +197,66 @@ describe('Recipe Book bridge (RB-7, RB-8, T-101)', () => {
     const r = { id: 'a1', name: 'Chili', ingredients: [{ name: 'beans', qty: 2 }], kcal: 300 } as Recipe;
     const out = legacyExportPayloads([r, { ...r, id: 'a2', deleted: true } as Recipe]);
     expect(out).toHaveLength(1);
-    expect(out[0]!.transferId).toBe('legacy-00-a1');
+    expect(out[0]!.transferId).toMatch(/^legacy-00-a1-[a-z0-9]+$/);
+    expect(out[0]!.transferId.length).toBeLessThanOrEqual(64);
     expect(legacyExportPayloads([r])).toEqual(out);
+    // An edited recipe is a new transfer, not a duplicate the bus would drop.
+    expect(legacyExportPayloads([{ ...r, kcal: 310 }])[0]!.transferId).not.toBe(out[0]!.transferId);
+  });
+
+  it('EW-16: the export is lossless (full notes, every ingredient line, all seven nutrients)', () => {
+    const notes = 'n'.repeat(5000);
+    const ingredients = Array.from({ length: 100 }, (_, i) => ({ name: `item ${i}`, qty: i + 1, unit: 'g' }));
+    const r = { id: 'a1', version: 3, name: 'Big pot', yield_servings: 8, notes, ingredients, favorite: true, kcal: 400, protein_g: 30, carbs_g: 40, fat_g: 12, fiber_g: 9, sugar_g: 6, sodium_mg: 820 } as Recipe;
+    const [p] = legacyExportPayloads([r]);
+    expect(p!.payload.items).toEqual([{ id: 'a1', name: 'Big pot', favorite: true, yield_servings: 8, notes, ingredients, kcal: 400, protein_g: 30, carbs_g: 40, fat_g: 12, fiber_g: 9, sugar_g: 6, sodium_mg: 820 }]);
+    // Under the server's 16 KB event payload cap even at the schema's limits.
+    expect(JSON.stringify(p!.payload).length).toBeLessThan(16_000);
+  });
+
+  it('EW-16: only recipes not yet sent in their current version are sent automatically', () => {
+    const a = { id: 'a1', version: 1, name: 'Chili' } as Recipe;
+    const b = { id: 'b2', version: 2, name: 'Soup' } as Recipe;
+    const gone = { id: 'c3', version: 1, name: 'Old', deleted: true } as Recipe;
+    expect(unsentRecipes([a, b, gone], []).map((r) => r.id)).toEqual(['a1', 'b2']);
+    expect(unsentRecipes([a, b], [sentKey(a), sentKey(b)])).toEqual([]);
+    expect(unsentRecipes([a, { ...b, version: 3 }], [sentKey(a), sentKey(b)]).map((r) => r.id)).toEqual(['b2']);
+    expect(sentKey({ id: 'x' })).toBe('x@0');
+  });
+});
+
+describe('EW-14 grocery UPCs', () => {
+  it('normalizes barcodes to what stores index (EAN-13 with a leading 0 → UPC-A)', () => {
+    expect(normalizeUpc('0818290011565')).toBe('818290011565');
+    expect(normalizeUpc('0 81829-00115 65')).toBe('818290011565');
+    expect(normalizeUpc('818290011565')).toBe('818290011565');
+    expect(normalizeUpc('4006381333931')).toBe('4006381333931');
+    expect(normalizeUpc('12345670')).toBe('12345670');
+    expect(normalizeUpc('1234567')).toBeNull();
+    expect(normalizeUpc('abc123456789')).toBeNull();
+    expect(normalizeUpc(undefined)).toBeNull();
+  });
+
+  it('carries the UPC in source within 40 characters and reads it back', () => {
+    expect(withUpc('manual', '0818290011565')).toBe('manual;upc:818290011565');
+    expect(upcOf({ source: 'manual;upc:818290011565' })).toBe('818290011565');
+    expect(withUpc(undefined, '818290011565')).toBe('upc:818290011565');
+    expect(withUpc('manual;upc:111111111111', '222222222222')).toBe('manual;upc:222222222222');
+    expect(withUpc('manual', null)).toBe('manual');
+    const long = withUpc('ev:A very long event name for the whole family', '4006381333931');
+    expect(long.length).toBeLessThanOrEqual(40);
+    expect(upcOf({ source: long })).toBe('4006381333931');
+    expect(upcOf({ source: 'plan:2026-12-07' })).toBeNull();
+    expect(upcOf({})).toBeNull();
+    expect(upcFromRef('off:0818290011565')).toBe('818290011565');
+    expect(upcFromRef('b:egg')).toBeNull();
+  });
+
+  it('store links search the UPC when known, else the name', () => {
+    expect(storeSearchUrl('target', 'Greek Yogurt, Strawberry', '0818290011565')).toBe('https://www.target.com/s?searchTerm=818290011565');
+    expect(storeSearchUrl('shaws', 'Greek Yogurt, Strawberry', '818290011565')).toBe('https://www.shaws.com/shop/search-results.html?q=818290011565');
+    expect(storeSearchUrl('shaws', '', '818290011565')).toBe('https://www.shaws.com/shop/search-results.html?q=818290011565');
+    expect(storeSearchUrl('target', 'milk', 'not-a-upc')).toBe('https://www.target.com/s?searchTerm=milk');
+    expect(storeSearchUrl('target', 'milk', null)).toBe('https://www.target.com/s?searchTerm=milk');
   });
 });

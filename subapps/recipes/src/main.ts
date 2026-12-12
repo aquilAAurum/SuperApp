@@ -2,7 +2,7 @@
 // Cook View and Dietary Profile. Data: recipes_recipes + the shared core_dietary_profile through
 // @superapp/sdk. Web/YouTube import goes through the shell (recipes.importUrl); paste works offline.
 // DOM via createElement/textContent only: imported text is untrusted and never becomes markup (T-100).
-import { BridgeError, connect, type BusEvent, type RecipeDraft } from '@superapp/sdk';
+import { BridgeError, connect, type BusEvent, type FoodProduct, type RecipeDraft } from '@superapp/sdk';
 import { NUTRITION_DISCLAIMER } from '@superapp/nutrition';
 import {
   AVOID_TEXT,
@@ -18,16 +18,21 @@ import {
   fmtClock,
   fmtFactor,
   fmtQty,
+  cleanUpc,
   hostOf,
   ingredientFlags,
+  ingredientFromProduct,
+  ingredientHits,
   isHttpsUrl,
   LIMITS,
   normalizeRecipe,
+  nutritionLine,
   parseClock,
   parseQtyText,
   parseRoute,
   parseServings,
   PROFILE_COLLECTION,
+  productLine,
   recipeFlags,
   round,
   saveBlocker,
@@ -48,7 +53,8 @@ import {
   type RecipeInput,
 } from './model.ts';
 import { classifyShared, parsePaste } from './parser.ts';
-import { legacyRecipes, TOPIC_EXPORT } from './bridge.ts';
+import { importPlan, importSummary, TOPIC_EXPORT } from './bridge.ts';
+import { readBarcode } from './upc.ts';
 import {
   boardGroups,
   CELL_TEXT,
@@ -180,6 +186,10 @@ let returnTo: Screen = { kind: 'library' };
 /** False once the shell says the durable bus is not available on this version (B5.3). */
 let sendAvailable = true;
 let recipes: Recipe[] = [];
+/** Every recipes_recipes id on this phone, deleted ones too: a migrated recipe the owner deleted is never brought back. */
+const knownIds = new Set<string>();
+/** True when this shell can look up packaged foods by barcode (API 1.5, `food.lookup`). */
+let canLookup = false;
 let avoid: string[] = [];
 let profileId: string | null = null;
 let profileNote = '';
@@ -311,6 +321,7 @@ function libraryView(): HTMLElement {
     type: 'search',
     value: filter.query,
     autocomplete: 'off',
+    'aria-describedby': 'q-hint',
     'data-fk': 'search',
     oninput: (e: Event) => {
       filter = { ...filter, query: (e.target as HTMLInputElement).value };
@@ -326,6 +337,7 @@ function libraryView(): HTMLElement {
         ...shown.map((r) => {
           const mins = totalMinutes(r);
           const meta = [r.course, r.yield_servings ? `${r.yield_servings} servings` : '', mins ? `${mins} min` : ''].filter(Boolean).join(' · ');
+          const hits = ingredientHits(r, filter.query);
           return h(
             'li',
             null,
@@ -334,6 +346,7 @@ function libraryView(): HTMLElement {
               { type: 'button', class: 'recipe-row', 'data-fk': `row-${r.id}`, 'data-testid': 'recipe-row', onclick: () => openCook(r.id) },
               h('span', { class: 'title' }, r.favorite ? `${r.title} ★ Favorite` : r.title),
               meta ? h('span', { class: 'muted small' }, meta) : null,
+              hits.length ? h('span', { class: 'muted small', 'data-testid': 'ingredient-hit' }, `Has: ${hits.slice(0, 3).join(', ')}${hits.length > 3 ? ` +${hits.length - 3}` : ''}`) : null,
               badgeStrip(r, 3),
             ),
           );
@@ -359,6 +372,7 @@ function libraryView(): HTMLElement {
       { class: 'field' },
       h('label', { for: 'q' }, 'Search'),
       h('div', { class: 'row' }, h('div', { class: 'grow' }, search), filter.query ? btn('×', () => setFilter({ query: '' }, 'search'), 'raised', { 'aria-label': 'Clear search' }) : null),
+      h('p', { class: 'muted small', id: 'q-hint' }, 'Title, tag, ingredient, product or barcode'),
     ),
     h(
       'div',
@@ -473,6 +487,7 @@ function openAdd(prefill?: { mode: 'web' | 'youtube' | 'paste'; value: string })
         offline ? h('p', { class: 'muted small' }, 'Web and YouTube import need a connection to your Mini PC. Paste text still works.') : null,
         optionButton('Paste text', false, () => ((mode = 'paste'), (value = ''), draw('paste')), 'add-paste'),
         optionButton('Write from scratch', false, () => finish(newReview(emptyInput(), { dirty: false })), 'add-blank'),
+        optionButton('Import from EatWell', false, () => (dialogClose(), void importFromEatWell(true)), 'import-eatwell'),
         btn('Cancel', () => dialogClose(), 'raised'),
       );
     } else if (mode === 'paste') {
@@ -667,6 +682,7 @@ function reviewView(rv: Review): HTMLElement {
         h('div', { class: 'field' }, h('label', { for: `in${i}` }, 'Name'), h('input', { id: `in${i}`, type: 'text', value: ing.name, maxLength: LIMITS.ingredient, 'data-fk': `ing-${i}`, oninput: (e: Event) => ((ing.name = (e.target as HTMLInputElement).value), touch()) })),
       ),
       text(`ino${i}`, 'Note', ing.note ?? '', (v) => (v.trim() ? (ing.note = v) : delete ing.note), { maxLength: 200 }),
+      ing.product ? h('p', { class: 'muted small', 'data-testid': 'ingredient-product' }, productLine(ing.product)) : null,
       box,
       h(
         'div',
@@ -770,6 +786,7 @@ function reviewView(rv: Review): HTMLElement {
           rv.dirty = true;
           rerender(`ing-${d.ingredients.length - 1}`);
         }, 'raised', { 'data-fk': 'add-ing', 'data-testid': 'add-ingredient' }),
+        canLookup ? btn('+ Add by barcode', () => openBarcode(rv), 'raised', { 'data-fk': 'add-upc', 'data-testid': 'add-upc' }) : null,
       ),
       h(
         'details',
@@ -892,7 +909,7 @@ function cookView(r: Recipe, c: Cook): HTMLElement {
       updateHeading();
     });
     items.push({ box, label });
-    lis.push(h('li', null, label, lines.length ? h('div', { id: descId }, ...lines) : null));
+    lis.push(h('li', null, label, ing.product ? h('p', { class: 'muted small', 'data-testid': 'cook-product' }, productLine(ing.product)) : null, lines.length ? h('div', { id: descId }, ...lines) : null));
   });
   updateHeading();
 
@@ -945,6 +962,7 @@ function cookView(r: Recipe, c: Cook): HTMLElement {
     h('div', { class: 'bar' }, title(r.title), btn(r.favorite ? '★ Favorite' : '☆ Favorite', () => void toggleFavorite(r), 'raised', { 'aria-pressed': String(r.favorite), 'data-testid': 'favorite' })),
     sourceLine,
     meta ? h('p', { class: 'muted' }, meta) : null,
+    r.nutrition && nutritionLine(r.nutrition) ? h('p', { class: 'muted small', 'data-testid': 'nutrition' }, nutritionLine(r.nutrition)) : null,
     badgeStrip(r),
     h('p', { class: 'about', 'data-testid': 'short-disclaimer' }, 'Ingredient-scanning help only, not medical advice. ', btn('About these flags', openFlagsInfo, 'link', { 'data-testid': 'about-flags' })),
     r.dietary_notes ? h('p', { class: 'notice' }, `ⓘ Your note: ${r.dietary_notes}`) : null,
@@ -1674,7 +1692,8 @@ function afterSend(text: string, where: 'plan' | 'groceries'): void {
   toast(queued ? 'Queued. Will reach EatWell when you are back online.' : text, 'ok', {
     label: 'Open EatWell',
     ms: 8000,
-    run: () => void sa.nav.open(`superapp://eatwell/${where}`).catch(() => toast('Could not open EatWell.', 'error')),
+    // EatWell declares no /plan or /groceries deep link, so the shell refuses those paths; its root needs no declaration.
+    run: () => void sa.nav.open('superapp://eatwell/').catch(() => toast(`Could not open EatWell. Open it from the launcher and look in ${where === 'plan' ? 'Plan' : 'the List'}.`, 'error')),
   });
 }
 
@@ -1815,38 +1834,198 @@ function onShared(text: string): void {
 }
 
 /**
- * EatWell's 1-tap "Move recipes" (RB-9) arrives as the durable `eatwell.recipes.export` topic. Recipe Book owns
- * recipes_recipes, so it creates the rows here, under ids derived from the legacy ids: delivery is at-least-once and a
- * repeat never makes a second copy. Events not meant for us (bad shape) are acked and dropped.
+ * EatWell's legacy recipes (RB-9) arrive as the durable `eatwell.recipes.export` topic: EatWell sends, because neither
+ * app may read the other's collections. Recipe Book owns recipes_recipes, so it creates the rows here under ids derived
+ * from the legacy ids. Import is automatic: every launch polls what is waiting and a live listener takes the rest.
+ * Delivery is at-least-once and EatWell may send again, so it is idempotent three ways: `importPlan` skips ids already
+ * on this phone (deleted ones too), the shell refuses a second create of the same id (CONFLICT), and handled events are
+ * acked. Events with a bad shape are acked and dropped.
  */
-async function listenLegacyExport(): Promise<void> {
-  const seen = new Set<string>();
-  const handle = async (e: BusEvent): Promise<void> => {
-    if (seen.has(e.id)) return;
-    seen.add(e.id);
-    let made = 0;
-    for (const { id, record } of legacyRecipes(e.payload)) {
-      if (recipeById(id)) continue;
-      try {
-        const res = await sa.data.create<Record<string, unknown>>(COLLECTION, record, id);
-        recipes = [...recipes.filter((r) => r.id !== id), normalizeRecipe(res.record)];
-        made++;
-      } catch (err) {
-        if (errCode(err) === 'OFFLINE_QUEUED') made++;
-        else if (!/exist|unique|duplicate/i.test((err as Error).message ?? '')) return void seen.delete(e.id); // leave un-acked: it will be retried
+const seenEvents = new Set<string>();
+/** Events are handled one at a time, so a live push and a poll can never race on the same recipe. */
+type LegacyResult = { made: number; already: number; retry: boolean };
+let legacyInbox: Promise<LegacyResult> = Promise.resolve({ made: 0, already: 0, retry: false });
+let legacyAvailable = true;
+
+async function handleLegacy(e: BusEvent): Promise<LegacyResult> {
+  if (seenEvents.has(e.id)) return { made: 0, already: 0, retry: false };
+  if (e.topic !== TOPIC_EXPORT || e.sourceApp !== 'eatwell') {
+    seenEvents.add(e.id);
+    await sa.bus.ack(e.id).catch(() => undefined);
+    return { made: 0, already: 0, retry: false };
+  }
+  seenEvents.add(e.id);
+  const plan = importPlan(e.payload, knownIds);
+  let made = 0;
+  let already = plan.already;
+  for (const { id, record } of plan.create) {
+    try {
+      const res = await sa.data.create<Record<string, unknown>>(COLLECTION, record, id);
+      knownIds.add(id);
+      recipes = [...recipes.filter((r) => r.id !== id), normalizeRecipe(res.record)];
+      made++;
+    } catch (err) {
+      if (errCode(err) === 'OFFLINE_QUEUED') made++;
+      else if (errCode(err) === 'CONFLICT' || /exist|unique|duplicate/i.test((err as Error).message ?? '')) {
+        knownIds.add(id);
+        already++;
+      } else {
+        seenEvents.delete(e.id); // leave it un-acked: the next launch (or Import from EatWell) retries it
+        return { made, already, retry: true };
       }
     }
-    await sa.bus.ack(e.id).catch(() => undefined);
-    if (made) toast(`Added ${made} ${made === 1 ? 'recipe' : 'recipes'} from EatWell.`);
-    if (screen.kind === 'library' && !document.querySelector('dialog[open]')) render();
-  };
-  try {
-    await sa.bus.on(TOPIC_EXPORT, (e) => void handle(e));
-    const { events: pending } = await sa.bus.poll(TOPIC_EXPORT, 50);
-    for (const e of pending) await handle(e);
-  } catch {
-    // Older shell or the scope is off: moving legacy recipes is simply not offered (EatWell says so).
   }
+  await sa.bus.ack(e.id).catch(() => undefined);
+  return { made, already, retry: false };
+}
+
+function queueLegacy(e: BusEvent): Promise<LegacyResult> {
+  legacyInbox = legacyInbox.then(() => handleLegacy(e)).catch(() => ({ made: 0, already: 0, retry: true }));
+  return legacyInbox;
+}
+
+function afterLegacy(r: Pick<LegacyResult, 'made' | 'already'>, manual: boolean): void {
+  if (r.made || manual) toast(importSummary(r.made, r.already), 'ok', r.made || r.already ? undefined : { label: 'Open EatWell', ms: 8000, run: () => void sa.nav.open('superapp://eatwell/').catch(() => toast('Could not open EatWell.', 'error')) });
+  if (r.made && screen.kind === 'library' && !document.querySelector('dialog[open]')) render();
+}
+
+/** Takes everything EatWell has sent and not yet been handled (several polls when more than one page is waiting). */
+async function importFromEatWell(manual: boolean): Promise<void> {
+  if (!legacyAvailable) {
+    if (manual) toast('Importing from EatWell is not available on this version.', 'error');
+    return;
+  }
+  const total = { made: 0, already: 0 };
+  try {
+    for (let round = 0; round < 10; round++) {
+      const { events: pending } = await sa.bus.poll(TOPIC_EXPORT, 50);
+      const fresh = pending.filter((e) => !seenEvents.has(e.id));
+      if (!fresh.length) break;
+      let retry = false;
+      for (const e of fresh) {
+        const r = await queueLegacy(e);
+        total.made += r.made;
+        total.already += r.already;
+        retry ||= r.retry;
+      }
+      if (retry) break; // a write failed: stop here, the un-acked event is tried again next time
+    }
+  } catch (err) {
+    const code = errCode(err);
+    if (code === 'SCOPE_DENIED' || code === 'NOT_IMPLEMENTED' || code === 'UNKNOWN_METHOD') legacyAvailable = false;
+    if (manual) toast(legacyAvailable ? 'Could not check EatWell just now. Try again.' : 'Importing from EatWell is not available on this version.', 'error');
+    return;
+  }
+  afterLegacy(total, manual);
+}
+
+async function listenLegacyExport(): Promise<void> {
+  try {
+    await sa.bus.on(TOPIC_EXPORT, (e) => void queueLegacy(e).then((r) => afterLegacy(r, false)));
+  } catch {
+    // Older shell or the scope is off: moving legacy recipes is simply not offered.
+    legacyAvailable = false;
+    return;
+  }
+  await importFromEatWell(false);
+}
+
+// ------------------------------------------------------------------ Add by barcode (UPC/EAN), like EatWell's lookup
+
+/** Lookup through the owner's server (Open Food Facts); only the barcode leaves the phone. */
+function openBarcode(rv: Review): void {
+  let code = '';
+  let error = '';
+  let busy = false;
+  let missing = '';
+  const body = h('div', { class: 'view' });
+  let close: () => void = () => undefined;
+
+  const addLine = (ing: Ingredient, focusName: boolean) => {
+    rv.input.ingredients.push(ing);
+    rv.dirty = true;
+    close();
+    const i = rv.input.ingredients.length - 1;
+    rerender(`ing-${i}`);
+    if (!focusName) main.querySelector<HTMLInputElement>(`#iq${i}`)?.focus();
+  };
+
+  const lookup = async (raw: string) => {
+    const upc = cleanUpc(raw);
+    if (!upc) {
+      error = 'A barcode is 8 to 14 digits.';
+      return draw('upc');
+    }
+    busy = true;
+    error = '';
+    missing = '';
+    draw();
+    try {
+      const { product } = await sa.food.lookup(upc);
+      const ing = ingredientFromProduct(product as FoodProduct, upc);
+      toast(`Added ${ing.name || `UPC ${upc}`}. Set the amount.`);
+      addLine(ing, !ing.name);
+    } catch (err) {
+      busy = false;
+      const c = errCode(err);
+      if (c === 'NOT_FOUND') {
+        missing = upc;
+        error = 'Open Food Facts does not know this barcode yet. Add it with the barcode kept, and type the name.';
+      } else if (c === 'SCOPE_DENIED' || c === 'NOT_IMPLEMENTED') error = 'Barcode lookup is off for Recipe Book on this version.';
+      else if (c === 'RATE_LIMITED') error = 'Too many lookups just now. Wait a minute.';
+      else error = 'Could not reach your Mini PC. Try again, or add the ingredient by name.';
+      draw('upc');
+    }
+  };
+
+  const scan = async () => {
+    try {
+      const { files } = await sa.files.pick({ accept: ['image/*'], capture: 'environment' });
+      const photo = files[0];
+      if (!photo) return;
+      const found = await readBarcode(photo);
+      if (!found) {
+        error = "Couldn't read a barcode in that photo. Type the numbers printed under it.";
+        return draw('upc');
+      }
+      code = found;
+      await lookup(found);
+    } catch (err) {
+      const c = errCode(err);
+      error = c === 'SCOPE_DENIED' || c === 'PERMISSION_DENIED' ? 'Photos are off for Recipe Book. Type the numbers instead.' : 'Could not take a photo. Type the numbers instead.';
+      draw('upc');
+    }
+  };
+
+  function draw(focus?: string): void {
+    body.replaceChildren(
+      dlgTitle('Add by barcode', () => close()),
+      h('p', { class: 'muted small' }, 'Looked up on Open Food Facts by your server; the barcode is all that is sent.'),
+      h(
+        'form',
+        { class: 'view', novalidate: true, onsubmit: (ev: Event) => (ev.preventDefault(), void lookup(code)) },
+        h('div', { class: 'field' }, h('label', { for: 'upc' }, 'UPC / barcode numbers'), h('input', { id: 'upc', type: 'text', inputMode: 'numeric', autocomplete: 'off', maxLength: 24, value: code, disabled: busy, 'data-dlg': 'upc', 'data-testid': 'upc-input', 'aria-invalid': error && !missing ? 'true' : 'false', oninput: (e: Event) => (code = (e.target as HTMLInputElement).value) })),
+        h('p', { class: 'error', role: 'alert', 'data-testid': 'upc-error' }, error),
+        busy ? h('p', { role: 'status', 'aria-busy': 'true' }, 'Looking up…') : null,
+        h(
+          'div',
+          { class: 'row' },
+          h('button', { type: 'submit', class: 'primary', disabled: busy, 'data-testid': 'upc-go' }, 'Look up'),
+          btn('Scan with camera', () => void scan(), 'raised', { disabled: busy, 'data-testid': 'upc-scan' }),
+          missing ? btn('Add with barcode', () => addLine({ name: '', product: { upc: missing } }, true), 'raised', { 'data-testid': 'upc-keep' }) : null,
+          btn('Cancel', () => close(), 'raised'),
+        ),
+      ),
+    );
+    if (focus) body.querySelector<HTMLElement>(`[data-dlg="${focus}"]`)?.focus();
+  }
+
+  const dlg = openDialog('dlg-title', () => body);
+  close = () => dlg.close();
+  dlg.addEventListener('close', () => {
+    if (screen.kind === 'review' && !main.contains(document.activeElement)) main.querySelector<HTMLElement>('[data-fk="add-upc"]')?.focus();
+  });
+  draw('upc');
 }
 
 async function boot(): Promise<void> {
@@ -1856,6 +2035,7 @@ async function boot(): Promise<void> {
   render();
 
   await sa.data.subscribe<Record<string, unknown>>(COLLECTION, (items) => {
+    for (const r of items) if (typeof r.id === 'string') knownIds.add(r.id);
     recipes = items.filter((r) => r.deleted !== true).map(normalizeRecipe);
     loaded = true;
     // Keep what the owner is typing; library and cook refresh in place.
@@ -1896,6 +2076,11 @@ async function boot(): Promise<void> {
   eventsLoaded = true;
 
   void listenLegacyExport();
+  // Barcode lookup needs shell API 1.5 (ADR-017); older shells simply don't show "Add by barcode".
+  canLookup = await sa.sys
+    .capabilities()
+    .then((c) => c.methods.includes('food.lookup'))
+    .catch(() => false);
 
   sa.onShare((s) => {
     const text = [s.text, s.subject].find((t) => typeof t === 'string' && t.trim());

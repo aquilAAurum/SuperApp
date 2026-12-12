@@ -4,7 +4,7 @@
 import { btn, fmtHHMM, h } from './dom.ts';
 import { dinnerOutOn, trainingOn, weatherHighF, type Ecosystem } from './eco.ts';
 import { ELECTROLYTE_PRESETS, hydrationCue, type ElectrolyteDrink } from './electrolytes.ts';
-import { aisleFor, type Grocery } from './plan.ts';
+import { aisleFor, normalizeUpc, upcOf, withUpc, type Grocery } from './plan.ts';
 import {
   addDays,
   computeNutrientTargets,
@@ -320,15 +320,20 @@ const groceryKey = (name: string): string =>
     .join(' ');
 
 /** Adds a diary food to the Shopping List (deduped). `undo` reverses exactly what this call did. */
-export async function restock(w: Writer, groceries: Grocery[], name: string): Promise<{ message: string; undo?: () => Promise<void> }> {
+export async function restock(w: Writer, groceries: Grocery[], name: string, upc?: string | null): Promise<{ message: string; undo?: () => Promise<void> }> {
   const key = groceryKey(name);
   const hit = groceries.find((g) => !g.deleted && groceryKey(g.name) === key);
-  if (hit && !hit.checked) return { message: 'Already on your list' };
+  // EW-14: a packaged food's UPC rides along so the store links search that exact product.
+  const code = normalizeUpc(upc);
+  if (hit && !hit.checked) {
+    if (code && !upcOf(hit)) await w.save(COLLECTIONS.groceries, { source: withUpc(hit.source, code) }, hit);
+    return { message: 'Already on your list' };
+  }
   if (hit) {
-    await w.save(COLLECTIONS.groceries, { checked: false }, hit);
+    await w.save(COLLECTIONS.groceries, { checked: false, ...(code && !upcOf(hit) ? { source: withUpc(hit.source, code) } : {}) }, hit);
     return { message: `Added ${name} to Shopping List`, undo: async () => void (await w.save(COLLECTIONS.groceries, { checked: true }, { id: hit.id })) };
   }
-  const id = await w.save(COLLECTIONS.groceries, { name: name.slice(0, 100), unit: '', aisle: aisleFor(name), checked: false, source: 'eatwell' });
+  const id = await w.save(COLLECTIONS.groceries, { name: name.slice(0, 80), unit: '', aisle: aisleFor(name), checked: false, source: withUpc('eatwell', code) });
   return { message: `Added ${name} to Shopping List`, undo: () => w.remove(COLLECTIONS.groceries, id) };
 }
 

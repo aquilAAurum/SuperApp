@@ -226,8 +226,10 @@ export function weightFromKg(kg: number, units: Settings['units']): number {
 export function fmtWater(ml: number, units: Settings['units']): string {
   return units === 'metric' ? (ml >= 1000 ? `${round(ml / 1000, 2)} L` : `${Math.round(ml)} ml`) : `${Math.round(ml / ML_PER_FLOZ)} fl oz`;
 }
-/** One tap of the water button: a 250 ml glass, or 8 fl oz. */
-export const waterStep = (units: Settings['units']): number => (units === 'metric' ? 250 : round(8 * ML_PER_FLOZ));
+/** Standard hydration amount (EW-11, Nick 2026-12-12): 12 fl oz of water per tap, 355 ml in metric. */
+export const WATER_STEP_FLOZ = 12;
+/** One tap of the water button: 12 fl oz (355 ml). Earlier releases used 8 fl oz / 250 ml; stored rows keep their own ml. */
+export const waterStep = (units: Settings['units']): number => (units === 'metric' ? 355 : round(WATER_STEP_FLOZ * ML_PER_FLOZ));
 export function heightParts(cm: number): { ft: number; inch: number } {
   const total = cm / 2.54;
   let ft = Math.floor(total / 12);
@@ -414,7 +416,8 @@ export interface Loggable extends Nutrients {
   serving_label: string;
   /** builtin: curated with real servings; db: reference database, per 100 g (logged by weight). */
   /** off: a packaged food from Open Food Facts (via the owner's server), per 100 g. */
-  source: 'builtin' | 'db' | 'own' | 'recipe' | 'recent' | 'off';
+  /** list: a Shopping List item the catalog does not know (EW-12); picking it looks up its UPC or creates the food. */
+  source: 'builtin' | 'db' | 'own' | 'recipe' | 'recent' | 'off' | 'list';
   favorite: boolean;
   gentle?: boolean;
   /** Household measures for by-weight foods (per 100 g), e.g. ["1 cup, chopped", 91]. */
@@ -838,6 +841,18 @@ export function parseAddRoute(route: string, hour: number): AddPrefill | null {
     kcal: n >= 1 && n <= 10_000 ? String(n) : '',
     name: (q.get('name') ?? '').replace(/\s+/g, ' ').trim().slice(0, 120),
   };
+}
+
+/**
+ * What an `/add` link opens (EW-12). Today's meal slots send `/add?meal=<meal>` with nothing else: that opens the
+ * searchable Add food sheet for the meal. A link that carries `name` or `kcal` (Supra quick add) keeps opening
+ * Quick add calories, filled in. null for any other route. Opening either sheet never writes (T-66).
+ */
+export function addRouteMode(route: string): 'search' | 'quick' | null {
+  const m = /^\/add(?:\?(.*))?$/.exec(route);
+  if (!m) return null;
+  const q = new URLSearchParams(m[1] ?? '');
+  return q.has('name') || q.has('kcal') ? 'quick' : 'search';
 }
 
 /** The line above a prefilled sheet: who filled it (D03 §5, T-66/T-68). */
