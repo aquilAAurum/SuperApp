@@ -1,15 +1,16 @@
 // Home Director shell integration (SA-2026-018): bottom nav, routing (deep links only navigate or prefill, T-66),
 // theme, toasts, Android Back (sheets close before tabs), live sync and the Today glance. Screens live in
-// today-view.ts, upcoming-view.ts, chores-view.ts and assets-view.ts; text only reaches the DOM via dom.ts.
+// checklist-view.ts, chores-view.ts and assets-view.ts (Appliances); text only reaches the DOM via dom.ts.
 import { assetsView, openAssetDetail, refreshDetail } from './assets-view.ts';
 import { choresView } from './chores-view.ts';
 import { h } from './dom.ts';
 import { openFlagIssue } from './flag.ts';
 import { publish } from './glance.ts';
+import { checklistModel, checklistView, glanceItems } from './checklist-view.ts';
+import { setFamilyLabels } from './family.ts';
+import { refreshItemDetail } from './item-detail.ts';
 import { closeAllSheets, closeTopSheet, initEditingMode, sheetOpen } from './sheet.ts';
 import { LIVE, S, TABS, assetById, consumeOwnEcho, loadAll, loadCapabilities, loadCollections, logCount, sa, ui, type Tab, type ToastOpts } from './store.ts';
-import { todayModel, todayView } from './today-view.ts';
-import { upcomingView } from './upcoming-view.ts';
 import { skeleton } from './widgets.ts';
 
 const $ = (id: string): HTMLElement => document.getElementById(id)!;
@@ -17,10 +18,9 @@ let toastTimer = 0;
 
 function view(): HTMLElement[] {
   switch (S.tab) {
-    case 'upcoming': return upcomingView();
     case 'chores': return choresView();
     case 'assets': return assetsView();
-    default: return todayView();
+    default: return checklistView();
   }
 }
 
@@ -38,6 +38,7 @@ function render(focusKey?: string): void {
   if (keep) main.querySelector<HTMLElement>(`[data-k="${CSS.escape(keep)}"]`)?.focus({ preventScroll: true });
   window.scrollTo(0, scroll);
   refreshDetail();
+  refreshItemDetail();
   syncBack();
   if (S.ready) queuePublish();
 }
@@ -49,8 +50,8 @@ let lastSig = '';
 let publishing: Promise<void> = Promise.resolve();
 function queuePublish(): void {
   if (deferWrites) return;
-  const m = todayModel();
-  const input = { today: S.today, count: m.main.length + m.visits.length, ...(m.main[0] ? { firstTitle: m.main[0].title } : {}) };
+  const due = glanceItems(checklistModel());
+  const input = { today: S.today, count: due.length, ...(due[0] ? { firstTitle: due[0].title } : {}) };
   const sig = JSON.stringify(input);
   if (sig === lastSig) return;
   lastSig = sig;
@@ -102,10 +103,10 @@ function openRoute(route: string): void {
   const [rawPath = '', rawQuery = ''] = route.split('#')[0]!.split('?');
   const path = rawPath.replace(/\/+$/, '');
   const lower = path.toLowerCase();
-  const hit = TABS.find((t) => t.path === lower);
+  const hit = TABS.find((t) => t.path === lower || t.alias === lower);
   if (hit) return go(hit.id);
   const idOk = (v: string | null | undefined): v is string => !!v && /^[A-Za-z0-9_-]{1,40}$/.test(v);
-  const detail = /^\/assets\/([^/]+)$/i.exec(path);
+  const detail = /^\/(?:assets|appliances)\/([^/]+)$/i.exec(path);
   if (detail) {
     go('assets');
     const id = detail[1];
@@ -165,6 +166,8 @@ async function main(): Promise<void> {
   sa.app.onNavigate((e) => openRoute(e.route));
   sa.data.onSyncFailed(() => toast('A change needs attention. Open the Sync centre.'));
   const start = await sa.app.getContext().catch(() => null);
+  // Family names from Settings, if this shell passes them (see family.ts); the defaults otherwise.
+  setFamilyLabels((start as { familyLabels?: unknown } | null)?.familyLabels);
   // T-66: an inbound link or cross-app open writes nothing (not even the glance) until the user acts.
   deferWrites = start !== null && start.openedBy !== undefined && start.openedBy !== 'shell';
   if (deferWrites) {
