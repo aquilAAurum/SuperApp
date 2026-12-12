@@ -1,6 +1,6 @@
 {
   "name": "@superapp/subapp-aerie",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "description": "The Aerie R1: Milford town alerts, news and meetings from RSS, read offline from the phone mirror (SA-2026-014).",
   "license": "UNLICENSED",

@@ -12,6 +12,17 @@ const axe = async (page: Page) => {
   expect(r.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`)).toEqual([]);
 };
 
+/** Veridian readiness (CD-14): the shell still sends 'dark' for Veridian, so the test paints the palette the subapp will get. */
+const paint = async (page: Page, frame: string, p: 'light' | 'dark' | 'veridian') => {
+  const html = page.frameLocator(frame).locator('html');
+  await html.evaluate((el, v) => {
+    if (v !== 'light') el.dataset.theme = 'dark';
+    if (v === 'veridian') el.dataset.palette = 'veridian';
+  }, p);
+  // Polled: a reduced-motion rule may give the change a 0.01 ms transition. #1A1E17 is the Veridian canvas.
+  if (p === 'veridian') await expect.poll(() => html.evaluate(() => getComputedStyle(document.body).backgroundColor)).toBe('rgb(26, 30, 23)');
+};
+
 async function openUat(page: Page): Promise<void> {
   // CA-8: uat is deprecated from Today's launcher; it opens from Settings → Diagnostics like hello.
   await expect(page.getByTestId('tile-uat')).toHaveCount(0);
@@ -240,13 +251,15 @@ test.describe('Test checklist subapp', () => {
   });
 
   // P2-2 D08 (Jane, UAT audit): D03 §D asks for AA in both themes; the Pixel 7 profile renders light.
-  test('every screen meets WCAG 2.1 AA in the dark theme', async ({ page, server }) => {
+  for (const theme of ['dark', 'veridian'] as const) {
+  test(`every screen meets WCAG 2.1 AA in the ${theme} theme`, async ({ page, server }) => {
     void server;
     await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
     await signIn(page);
     await openUat(page);
     const f = uat(page);
     await expect(f.locator('html')).toHaveAttribute('data-theme', 'dark');
+    await paint(page, 'iframe[data-app-id="uat"]', theme);
     await axe(page);
     await f.getByTestId('open-p2-1').click();
     await expect(f.getByRole('heading', { level: 1, name: 'P2-1 Pixel checks' })).toBeVisible();
@@ -262,6 +275,7 @@ test.describe('Test checklist subapp', () => {
     await expect(f.getByRole('heading', { level: 1, name: 'Report: P2-1' })).toBeVisible();
     await axe(page);
   });
+  }
 });
 
 async function openItemAfterRestart(page: Page): Promise<void> {

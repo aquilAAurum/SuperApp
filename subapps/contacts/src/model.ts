@@ -1261,6 +1261,76 @@ export function inLens(m: Model, e: Entity, lens: Lens): boolean {
   return false;
 }
 
+// ------------------------------------------------------------------ calendar context (0.12.0, Nick 2026-12-12)
+/**
+ * The quick context a person belongs to for calendar purposes: Work, Personal, Family, Events. Agenda is meant to
+ * use the same four on its items and to list same-context people first when adding guests (core backlog CD-8).
+ * Stored as entity tags `context/<key>` (Obsidian nested-tag form) on `contacts_entities.tags`, so no migration;
+ * `context/none` records "explicitly none" so a cleared person does not fall back to the suggestion.
+ * With no tag, the context is read from the person's existing network contexts (Work and Professional → Work,
+ * Personal → Personal). That read-time mapping writes nothing until the owner taps.
+ */
+export type LifeContext = 'work' | 'personal' | 'family' | 'events';
+export const LIFE_CONTEXTS: readonly LifeContext[] = ['work', 'personal', 'family', 'events'];
+export const LIFE_CONTEXT_LABEL: Record<LifeContext, string> = { work: 'Work', personal: 'Personal', family: 'Family', events: 'Events' };
+const LIFE_TAG = 'context/';
+const LIFE_NONE = 'context/none';
+const NETWORK_LIFE: Record<Network, LifeContext> = { work: 'work', professional: 'work', personal: 'personal' };
+
+const lifeTags = (e: Pick<Entity, 'tags'>): string[] => asStrings(e.tags).map((t) => t.trim().replace(/^#/, '').toLowerCase()).filter((t) => t.startsWith(LIFE_TAG));
+
+/** The contexts the owner set (tags), in display order; null when none were ever set. */
+export function explicitLifeContexts(e: Pick<Entity, 'tags'>): LifeContext[] | null {
+  const tags = lifeTags(e);
+  if (!tags.length) return null;
+  return LIFE_CONTEXTS.filter((k) => tags.includes(`${LIFE_TAG}${k}`));
+}
+
+/** The read-time suggestion from the person's network contexts (contacts_memberships), in display order. */
+export function derivedLifeContexts(m: Pick<Model, 'memberships' | 'contexts'>, personEntity: string): LifeContext[] {
+  const got = new Set<LifeContext>();
+  for (const x of m.memberships.get(personEntity) ?? []) {
+    const c = m.contexts.find((y) => y.id === x.context);
+    if (c && NETWORK_LIFE[c.network]) got.add(NETWORK_LIFE[c.network]);
+  }
+  return LIFE_CONTEXTS.filter((k) => got.has(k));
+}
+
+export interface LifeContextView {
+  contexts: LifeContext[];
+  /** `set`: the owner chose them; `suggested`: read from network contexts; `none`: nothing yet. */
+  source: 'set' | 'suggested' | 'none';
+}
+
+export function lifeContextsOf(m: Pick<Model, 'memberships' | 'contexts' | 'entities'>, personEntity: string): LifeContextView {
+  const e = m.entities.get(personEntity);
+  const set = e ? explicitLifeContexts(e) : null;
+  if (set) return { contexts: set, source: 'set' };
+  const d = derivedLifeContexts(m, personEntity);
+  return { contexts: d, source: d.length ? 'suggested' : 'none' };
+}
+
+/** One tap: the shown set with `k` toggled (a suggestion becomes the owner's choice). */
+export const toggleLifeContext = (shown: readonly LifeContext[], k: LifeContext): LifeContext[] => LIFE_CONTEXTS.filter((x) => (x === k ? !shown.includes(k) : shown.includes(x)));
+
+/** The entity's tags with the context tags replaced; every other tag is kept as written. */
+export function withLifeContexts(tags: unknown, next: readonly LifeContext[]): string[] {
+  const keep = asStrings(tags).filter((t) => !t.trim().replace(/^#/, '').toLowerCase().startsWith(LIFE_TAG));
+  const want = LIFE_CONTEXTS.filter((k) => next.includes(k)).map((k) => `${LIFE_TAG}${k}`);
+  return [...keep, ...(want.length ? want : [LIFE_NONE])];
+}
+
+/**
+ * The order a guest picker should offer people for an item in `ctx` (the CD-8 rule, kept here so Agenda can copy
+ * it byte for byte): same-context people first, then everyone else; each group keeps the incoming order. Nobody
+ * is hidden.
+ */
+export function rankForContext<T>(people: readonly T[], contextsOf: (p: T) => readonly LifeContext[], ctx: LifeContext | null): T[] {
+  if (!ctx) return [...people];
+  const same = people.filter((p) => contextsOf(p).includes(ctx));
+  return [...same, ...people.filter((p) => !contextsOf(p).includes(ctx))];
+}
+
 // ------------------------------------------------------------------ phone contacts (0.5.0, E1.3)
 export interface PhoneContact {
   id: string;

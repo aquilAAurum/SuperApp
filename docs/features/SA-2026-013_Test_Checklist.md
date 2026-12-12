@@ -105,3 +105,15 @@ Publish by pull (ADR-009): `pnpm publish:subapp uat` writes `published/uat/`; af
 | Input Model notes (focus order for the Profile's primary input model) | §5; D03 §C.2 | ☑ |
 | NFRs | §6 | ☑ |
 | Scope confirmation recorded in the header | Header | ☑ (Nick's request, 2026-12-03, proceed without a separate check) |
+
+---
+
+## Addendum: Test checklist 0.1.3, Veridian readiness (2026-12-12)
+
+**Test checklist 0.1.3 (2026-12-12, subapp-only, zero APK):** Veridian readiness from Nick's request that Veridian carry through to subapps. The shell still sends `theme: 'dark'` for Veridian (V-5), so this release adds `src/theme.ts` (reads `palette` or `theme`; adds `data-palette="veridian"`) and a Veridian token block, with every text colour at least 4.5:1 and every control at least 3:1 on the Veridian surfaces. It paints Veridian as soon as the shell change CD-14 ships; until then nothing changes on the phone. Root cause, values and tests: [SA-2026-015 §5](SA-2026-015_Veridian_Dark_Mode.md). Tests: `theme.test.ts`; `uat.spec.ts` runs its every-screen WCAG sweep in Veridian as well as Dark.
+
+## Change log
+
+| Version | Date | Change |
+| :-- | :-- | :-- |
+| 0.2 | 2026-12-12 | Test checklist 0.1.3: Veridian readiness (SA-2026-015 §5; shell part CD-14). Jules with Qz. |

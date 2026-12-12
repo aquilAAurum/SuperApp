@@ -81,6 +81,7 @@ export interface GlanceData {
   list(collection: string, opts?: { perPage?: number }): Promise<{ items: Rec[] }>;
   create(collection: string, data: Record<string, unknown>): Promise<{ record: Rec }>;
   update(collection: string, id: string, data: Record<string, unknown>): Promise<{ record: Rec }>;
+  delete?(collection: string, id: string): Promise<unknown>;
 }
 
 const same = (a: Rec, want: Record<string, unknown>): boolean => Object.entries(want).every(([k, v]) => (a[k] ?? undefined) === v);
@@ -98,8 +99,33 @@ async function upsert(data: GlanceData, collection: string, cache: Rec[], existi
 // Per data-API instance: the first publish lists both collections, later ones reuse the cached rows.
 const cache = new WeakMap<GlanceData, { glances: Rec[]; agenda: Rec[] }>();
 
-/** Writes today's glance and today's planned sessions. Idempotent; best effort (callers ignore failures). */
-export async function publish(data: GlanceData, input: GlanceInput, sessions: readonly SessionLike[]): Promise<void> {
+const dayOf = (start: unknown): string => (typeof start === 'string' ? start.slice(0, 10) : '');
+
+/**
+ * Stride's agenda rows from today on that no longer sit where their session is (0.1.1, Nick 2026-12-12): a
+ * session flipped, swapped or picked to another day keeps its id, so its row is rewritten to the new day; a row
+ * whose session is gone from the plan is removed. Rows before today are history and are never touched.
+ */
+export function staleAgenda(rows: readonly Rec[], plan: readonly SessionLike[], today: string, publishedKeys: ReadonlySet<string>): { move: { row: Rec; want: AgendaRecord }[]; drop: Rec[] } {
+  const byKey = new Map(plan.map((s) => [buildAgenda(s).source_key, s]));
+  const move: { row: Rec; want: AgendaRecord }[] = [];
+  const drop: Rec[] = [];
+  for (const row of rows) {
+    const key = typeof row.source_key === 'string' ? row.source_key : '';
+    if (!key.startsWith(AGENDA_PREFIX) || publishedKeys.has(key) || row.deleted === true || dayOf(row.start) < today) continue;
+    const s = byKey.get(key);
+    if (!s) drop.push(row);
+    else if (s.date !== dayOf(row.start)) move.push({ row, want: buildAgenda(s) });
+  }
+  return { move, drop };
+}
+
+/**
+ * Writes today's glance and today's planned sessions. With `plan` (every session Stride knows), it also moves or
+ * removes rows from today on whose session has moved or gone (`staleAgenda`). Idempotent; best effort (callers
+ * ignore failures).
+ */
+export async function publish(data: GlanceData, input: GlanceInput, sessions: readonly SessionLike[], plan?: readonly SessionLike[]): Promise<void> {
   let c = cache.get(data);
   if (!c) {
     const glances = (await data.list('core_glances', { perPage: 200 })).items;
@@ -109,8 +135,19 @@ export async function publish(data: GlanceData, input: GlanceInput, sessions: re
   }
   const g = buildGlance(input);
   await upsert(data, 'core_glances', c.glances, c.glances.find((r) => r.app_id === 'stride' && r.key === g.key && r.date === g.date), { ...g });
+  const keys = new Set<string>();
   for (const s of sessions) {
     const want = buildAgenda(s);
+    keys.add(want.source_key);
     await upsert(data, 'core_agenda', c.agenda, c.agenda.find((r) => r.source_key === want.source_key), { ...want });
+  }
+  if (!plan) return;
+  const { move, drop } = staleAgenda(c.agenda, plan, input.today, keys);
+  for (const { row, want } of move) await upsert(data, 'core_agenda', c.agenda, row, { ...want });
+  if (!data.delete) return;
+  for (const row of drop) {
+    await data.delete('core_agenda', row.id);
+    const at = c.agenda.indexOf(row);
+    if (at >= 0) c.agenda.splice(at, 1);
   }
 }

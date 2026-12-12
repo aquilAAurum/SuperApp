@@ -31,6 +31,17 @@ const axe = async (page: Page) => {
   expect(r.violations.map((v) => `${v.id}: ${v.nodes.map((x) => x.target.join(' ')).join(', ')}`)).toEqual([]);
 };
 
+/** Veridian readiness (CD-14): the shell still sends 'dark' for Veridian, so the test paints the palette the subapp will get. */
+const paint = async (page: Page, frame: string, p: 'light' | 'dark' | 'veridian') => {
+  const html = page.frameLocator(frame).locator('html');
+  await html.evaluate((el, v) => {
+    if (v !== 'light') el.dataset.theme = 'dark';
+    if (v === 'veridian') el.dataset.palette = 'veridian';
+  }, p);
+  // Polled: a reduced-motion rule may give the change a 0.01 ms transition. #1A1E17 is the Veridian canvas.
+  if (p === 'veridian') await expect.poll(() => html.evaluate(() => getComputedStyle(document.body).backgroundColor)).toBe('rgb(26, 30, 23)');
+};
+
 const set = (reps: number, lb: number, rpe: number) => ({ reps, load_kg: Math.round(lb * 0.45359237 * 1000) / 1000, rpe });
 
 test.describe('Stride subapp', () => {
@@ -133,6 +144,22 @@ test.describe('Stride subapp', () => {
     await expect.poll(() => server.ops.liveRecords('core_agenda').filter((a) => a.source_app === 'stride').map((a) => a.status), { timeout: 15_000 }).toContain('skipped');
   });
 
+  test('a flipped session moves its Agenda item, and Undo moves it back (0.1.1, Nick 2026-12-12)', async ({ page, server }) => {
+    await openStride(page, MON);
+    const f = stride(page);
+    const rows = () => server.ops.liveRecords('core_agenda').filter((a) => a.source_app === 'stride');
+    const dayOf = (title: string) => String(rows().find((a) => a.title === title)?.start ?? '').slice(0, 10);
+    await expect.poll(() => dayOf('Lower Body & Posterior Chain'), { timeout: 15_000 }).toBe('2026-12-07');
+    await f.getByRole('button', { name: 'Flip to Tomorrow' }).click();
+    await expect(f.locator('#toast')).toContainText('Moved to Tue');
+    // The Monday row follows its session to Tuesday instead of staying on Monday's Agenda.
+    await expect.poll(() => dayOf('Lower Body & Posterior Chain'), { timeout: 15_000 }).toBe('2026-12-08');
+    await expect.poll(() => rows().filter((a) => String(a.start).startsWith('2026-12-07')).map((a) => a.title), { timeout: 15_000 }).not.toContain('Lower Body & Posterior Chain');
+    await axe(page);
+    await f.getByRole('button', { name: 'Undo' }).first().click();
+    await expect.poll(() => dayOf('Lower Body & Posterior Chain'), { timeout: 15_000 }).toBe('2026-12-07');
+  });
+
   test('weather swaps an outdoor run indoors; EatWell weight and protein insights come from core_nutrition_day (ST-11, ST-12)', async ({ page, server }) => {
     const slots = Array.from({ length: 96 }, (_, k) => ({ t: `2026-12-08T${String(Math.floor(k / 4)).padStart(2, '0')}:${String((k % 4) * 15).padStart(2, '0')}-05:00`, temp: 38, pop: 80, type: 'rain', sky: 95, thunder: 0, gust: 8 }));
     seed(server, 'core_forecast', { app_id: 'weather', date: '2026-12-08', place_name: 'Milford', issued_at: '2026-12-08T09:45:00', slots });
@@ -205,10 +232,11 @@ test.describe('Stride subapp', () => {
     await expect(page.locator('iframe[data-app-id="eatwell"]')).toBeVisible({ timeout: 10_000 });
   });
 
-  for (const theme of ['light', 'dark'] as const) {
+  for (const theme of ['light', 'dark', 'veridian'] as const) {
     test(`Today, Check-in and Trends meet WCAG 2.1 AA in the ${theme} theme with reduced motion (ST-5)`, async ({ page }) => {
-      await page.emulateMedia({ reducedMotion: 'reduce', colorScheme: theme });
+      await page.emulateMedia({ reducedMotion: 'reduce', colorScheme: theme === 'light' ? 'light' : 'dark' });
       await openStride(page, MON);
+      await paint(page, 'iframe[data-app-id="stride"]', theme);
       await axe(page);
       await tab(page, 'Check-in').click();
       await expect(stride(page).getByRole('heading', { level: 1, name: 'Check-in' })).toBeVisible();

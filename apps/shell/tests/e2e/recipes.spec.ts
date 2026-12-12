@@ -21,6 +21,17 @@ const axeFor = async (page: Page, appId?: 'recipes' | 'eatwell') => {
   expect(r.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`)).toEqual([]);
 };
 
+/** Veridian readiness (CD-14): the shell still sends 'dark' for Veridian, so the test paints the palette the subapp will get. */
+const paint = async (page: Page, frame: string, p: 'light' | 'dark' | 'veridian') => {
+  const html = page.frameLocator(frame).locator('html');
+  await html.evaluate((el, v) => {
+    if (v !== 'light') el.dataset.theme = 'dark';
+    if (v === 'veridian') el.dataset.palette = 'veridian';
+  }, p);
+  // Polled: a reduced-motion rule may give the change a 0.01 ms transition. #1A1E17 is the Veridian canvas.
+  if (p === 'veridian') await expect.poll(() => html.evaluate(() => getComputedStyle(document.body).backgroundColor)).toBe('rgb(26, 30, 23)');
+};
+
 /** Seed saved recipes straight into the mocked server (what Test 1 does through the UI). */
 function seedRecipe(server: MockServer, id: string, title: string, ingredients: { qty?: number; unit?: string; name: string }[], collection = 'recipes_recipes'): void {
   server.ops.records.set(`${collection}/${id}`, {
@@ -419,9 +430,9 @@ test.describe('Recipe Book + EatWell bridge', () => {
   });
 
   // RB-10: axe WCAG 2.1 AA in both themes with reduced motion, and no horizontal scroll at 360 px.
-  for (const theme of ['light', 'dark'] as const) {
+  for (const theme of ['light', 'dark', 'veridian'] as const) {
     test(`Recipe Book screens and Settings meet WCAG 2.1 AA with no horizontal scroll at 360 px (${theme})`, async ({ page, server }) => {
-      await page.emulateMedia({ colorScheme: theme, reducedMotion: 'reduce' });
+      await page.emulateMedia({ colorScheme: theme === 'light' ? 'light' : 'dark', reducedMotion: 'reduce' });
       await page.setViewportSize({ width: 360, height: 780 });
       seedRecipe(server, MAC.id, MAC.title, MAC.ingredients);
       seedRecipe(server, BEANS.id, BEANS.title, BEANS.ingredients);
@@ -433,6 +444,7 @@ test.describe('Recipe Book + EatWell bridge', () => {
       };
 
       await openRecipes(page);
+      await paint(page, 'iframe[data-app-id="recipes"]', theme);
       const f = recipes(page);
       await expect(f.getByTestId('recipe-row')).toHaveCount(2, { timeout: 15_000 });
       await axeFor(page, 'recipes'); // Library

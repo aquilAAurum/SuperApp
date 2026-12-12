@@ -1345,4 +1345,56 @@ test.describe('Contacts subapp', () => {
     await f.locator('#toast').getByRole('button', { name: 'Undo' }).click();
     await expect.poll(() => [title('acme'), title('jsm')], { timeout: 15_000 }).toEqual(['acme_corp', 'john smith']);
   });
+
+  // ------------------------------------------------------------------ 0.12.0: calendar context and Veridian readiness
+  const palette = (page: Page, p: 'light' | 'dark' | 'veridian') =>
+    contacts(page).locator('html').evaluate((el, v) => {
+      el.dataset.theme = v === 'light' ? 'light' : 'dark';
+      if (v === 'veridian') el.dataset.palette = 'veridian';
+      else delete el.dataset.palette;
+    }, p);
+
+  test('0.12.0: calendar context is one tap on the card, suggested from the network context, saved as tags; axe is clean in Light, Dark and Veridian', async ({ page, server }) => {
+    await page.setViewportSize({ width: 360, height: 800 });
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    putMore(server, [
+      ['contacts_contexts', { id: id('cper'), name: 'Personal', network: 'personal', orgs: [], sort: 6 }],
+      ['contacts_memberships', { id: id('mben'), person: id('ben'), context: id('cper'), primary: true }],
+    ]);
+    await openWith(page, 3);
+    const f = contacts(page);
+    const tags = () => live(server, 'contacts_entities').find((x) => x.id === id('ben'))?.tags;
+    await f.getByRole('button', { name: 'People', exact: true }).click();
+    await f.getByLabel('Search').fill('ben');
+    await f.getByTestId('search-results').getByRole('button', { name: /Ben Okafor/ }).click();
+    const group = f.getByRole('group', { name: 'Calendar context' });
+    await expect(group).toHaveAttribute('data-source', 'suggested');
+    await expect(group.getByRole('button', { name: 'Personal' })).toHaveAttribute('aria-pressed', 'true');
+    await expect(group.getByRole('button', { name: 'Work' })).toHaveAttribute('aria-pressed', 'false');
+    await expect(group).toContainText('Suggested from their network context');
+    expect(tags()).toBeUndefined(); // the read-time suggestion writes nothing
+    expect(await f.locator('html').evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    for (const t of ['light', 'dark', 'veridian'] as const) {
+      await palette(page, t);
+      await scanAxe(page);
+    }
+
+    // One tap: Family joins the suggested Personal and both become the owner's choice.
+    await group.getByRole('button', { name: 'Family' }).click();
+    await expect(f.locator('#toast')).toContainText('Calendar context: Personal, Family.');
+    await expect.poll(tags, { timeout: 15_000 }).toEqual(['context/personal', 'context/family']);
+    await expect(group).toHaveAttribute('data-source', 'set');
+    await expect(group.getByRole('button', { name: 'Family' })).toBeFocused();
+    for (const t of ['light', 'dark', 'veridian'] as const) {
+      await palette(page, t);
+      await scanAxe(page);
+    }
+    await group.getByRole('button', { name: 'Personal' }).click();
+    await expect.poll(tags, { timeout: 15_000 }).toEqual(['context/family']);
+    // Clearing the last one is remembered as "none", so the suggestion does not come back.
+    await group.getByRole('button', { name: 'Family' }).click();
+    await expect.poll(tags, { timeout: 15_000 }).toEqual(['context/none']);
+    await expect(group.locator('[aria-pressed="true"]')).toHaveCount(0);
+    await expect(group).toHaveAttribute('data-source', 'set');
+  });
 });

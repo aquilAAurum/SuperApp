@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { scheduledLabel, profileRows, yamlText, editableYamlFields, planQuickEdit, planLinkedAdd, linkRelations, linkEdge, bulkCadencePatches, similarPeople, parsePersonRoute, addEmailWrite, nameFromEmail, personNameKey, type QuickEdit, suggestContext, inLens, primaryContext, matchPhoneContact, toE164, exportCsv, exportMarkdown, mdInline, entityWithEmail, newContactWrites, parseNewRoute, addDays, alumniOf, buildModel, cadenceLabel, reachTargets, launchUrl, identityFor, fromReminder, openerApp, departmentOf, withDepartment, sharedBackground, seniorityOf, vaultAttributes, cardView, consolidatedLinks, sharedWork, dueList, emptyRaw, graphData, healthOf, linkGroups, nextScheduled, search, sharedContext, touchWrites, upcomingDates, validatePersonEdit, proposedFactsFor, orgNewsFor, orgNewsSinceTouch, planOrgMentionAssociation, normalizeInterest, interestsRoster, interestConnections, enrichmentAchievements, nextTrailSuggestion, parseLinkedInShare, matchLinkedInShare, subtitle as subtitleOf, quietCandidates, quietLine, dailyOrder, seedHash, STALE_AFTER_DAYS, QUIET_LINE_SIZE, dismissedToday, planDismissToday, TODAY_DISMISS_FIELD, SUGGESTION_DISMISS_FIELD, currentOrgIds, planAddCurrentOrg, planRemoveCurrentOrg, orgsMentionedIn, buildSuggestions, quickUpdates, planAcceptSuggestion, planDismissSuggestion, QUICK_LOG_KINDS, quickLogPlan, quickLogNote, newRecordId, RECORD_ID_ALPHABET, RECORD_ID_LENGTH, type Raw } from './model.ts';
+import { scheduledLabel, profileRows, yamlText, editableYamlFields, planQuickEdit, planLinkedAdd, linkRelations, linkEdge, bulkCadencePatches, similarPeople, parsePersonRoute, addEmailWrite, nameFromEmail, personNameKey, type QuickEdit, suggestContext, inLens, primaryContext, matchPhoneContact, toE164, exportCsv, exportMarkdown, mdInline, entityWithEmail, newContactWrites, parseNewRoute, addDays, alumniOf, buildModel, cadenceLabel, reachTargets, launchUrl, identityFor, fromReminder, openerApp, departmentOf, withDepartment, sharedBackground, seniorityOf, vaultAttributes, cardView, consolidatedLinks, sharedWork, dueList, emptyRaw, graphData, healthOf, linkGroups, nextScheduled, search, sharedContext, touchWrites, upcomingDates, validatePersonEdit, proposedFactsFor, orgNewsFor, orgNewsSinceTouch, planOrgMentionAssociation, normalizeInterest, interestsRoster, interestConnections, enrichmentAchievements, nextTrailSuggestion, parseLinkedInShare, matchLinkedInShare, subtitle as subtitleOf, quietCandidates, quietLine, dailyOrder, seedHash, STALE_AFTER_DAYS, QUIET_LINE_SIZE, dismissedToday, planDismissToday, TODAY_DISMISS_FIELD, SUGGESTION_DISMISS_FIELD, currentOrgIds, planAddCurrentOrg, planRemoveCurrentOrg, orgsMentionedIn, buildSuggestions, quickUpdates, planAcceptSuggestion, planDismissSuggestion, QUICK_LOG_KINDS, quickLogPlan, quickLogNote, newRecordId, RECORD_ID_ALPHABET, RECORD_ID_LENGTH, type Raw, explicitLifeContexts, derivedLifeContexts, lifeContextsOf, toggleLifeContext, withLifeContexts, rankForContext, type LifeContext } from './model.ts';
 
 // Fictional people and organisations only (Supra---Contacts AGENTS.md rule 5).
 const id = (s: string) => s.padEnd(15, '0').slice(0, 15);
@@ -371,6 +371,55 @@ describe('0.4.3 new contact from a calendar attendee', () => {
   });
 });
 
+
+describe('0.12.0 calendar context (Nick 2026-12-12)', () => {
+  function withNetworks(): Raw {
+    const raw = fixture();
+    raw.contexts = [{ id: 'cwork', name: 'Northwind', network: 'work', orgs: [], sort: 0 }, { id: 'cpro', name: 'General', network: 'professional', orgs: [], sort: 1 }, { id: 'cper', name: 'Personal', network: 'personal', orgs: [], sort: 2 }];
+    raw.memberships = [{ id: 'm1', person: E.dee, context: 'cper', primary: true }, { id: 'm2', person: E.dee, context: 'cpro' }, { id: 'm3', person: E.ben, context: 'cwork', primary: true }];
+    return raw;
+  }
+  const tag = (raw: Raw, id: string, tags: unknown) => {
+    raw.entities = raw.entities.map((e) => (e.id === id ? { ...e, tags } : e));
+    return raw;
+  };
+
+  it('reads the owner\'s tags (any case, with or without #) in display order, and nothing when never set', () => {
+    expect(explicitLifeContexts({ tags: ['#Context/Family', 'context/work', 'friends'] })).toEqual(['work', 'family']);
+    expect(explicitLifeContexts({ tags: 'context/events' })).toEqual(['events']);
+    expect(explicitLifeContexts({ tags: ['context/none'] })).toEqual([]);
+    expect(explicitLifeContexts({ tags: ['friends'] })).toBeNull();
+    expect(explicitLifeContexts({})).toBeNull();
+  });
+
+  it('suggests from network contexts at read time (Work and Professional to Work, Personal to Personal) and writes nothing', () => {
+    const m = buildModel(withNetworks(), TODAY);
+    expect(derivedLifeContexts(m, E.dee)).toEqual(['work', 'personal']);
+    expect(lifeContextsOf(m, E.dee)).toEqual({ contexts: ['work', 'personal'], source: 'suggested' });
+    expect(lifeContextsOf(m, E.ben)).toEqual({ contexts: ['work'], source: 'suggested' });
+    expect(lifeContextsOf(m, E.ava)).toEqual({ contexts: [], source: 'none' });
+  });
+
+  it('the owner\'s choice wins over the suggestion, including an explicit "none"', () => {
+    const m = buildModel(tag(tag(withNetworks(), E.dee, ['context/family']), E.ben, ['context/none']), TODAY);
+    expect(lifeContextsOf(m, E.dee)).toEqual({ contexts: ['family'], source: 'set' });
+    expect(lifeContextsOf(m, E.ben)).toEqual({ contexts: [], source: 'set' });
+  });
+
+  it('one tap toggles; saving keeps every other tag and records "none" when all are cleared', () => {
+    expect(toggleLifeContext(['work', 'personal'], 'family')).toEqual(['work', 'personal', 'family']);
+    expect(toggleLifeContext(['events', 'work'], 'work')).toEqual(['events']);
+    expect(withLifeContexts(['friends', '#context/work', 'Context/Personal'], ['events', 'family'])).toEqual(['friends', 'context/family', 'context/events']);
+    expect(withLifeContexts(['friends', 'context/work'], [])).toEqual(['friends', 'context/none']);
+    expect(withLifeContexts(undefined, ['work'])).toEqual(['context/work']);
+  });
+
+  it('ranks same-context people first for a guest picker and hides nobody', () => {
+    const people: { n: string; c: LifeContext[] }[] = [{ n: 'a', c: ['personal'] }, { n: 'b', c: ['work'] }, { n: 'c', c: [] }, { n: 'd', c: ['work', 'family'] }];
+    expect(rankForContext(people, (p) => p.c, 'work').map((p) => p.n)).toEqual(['b', 'd', 'a', 'c']);
+    expect(rankForContext(people, (p) => p.c, null).map((p) => p.n)).toEqual(['a', 'b', 'c', 'd']);
+  });
+});
 
 describe('0.5.0 contexts, phone contacts, export', () => {
   const ctx = (id: string, name: string, network: 'work' | 'professional' | 'personal', orgs: string[] = [], sort = 0) => ({ id, name, network, orgs, sort });

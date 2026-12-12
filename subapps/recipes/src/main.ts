@@ -2,6 +2,7 @@
 // Cook View and Dietary Profile. Data: recipes_recipes + the shared core_dietary_profile through
 // @superapp/sdk. Web/YouTube import goes through the shell (recipes.importUrl); paste works offline.
 // DOM via createElement/textContent only: imported text is untrusted and never becomes markup (T-100).
+import { applyTheme } from './theme.ts';
 import { BridgeError, connect, type BusEvent, type FoodProduct, type RecipeDraft } from '@superapp/sdk';
 import { NUTRITION_DISCLAIMER } from '@superapp/nutrition';
 import {
@@ -1964,7 +1965,7 @@ function openBarcode(rv: Review): void {
 
 async function boot(): Promise<void> {
   const ctx = await sa.ready;
-  document.documentElement.dataset.theme = ctx.theme;
+  applyTheme(document.documentElement, ctx);
   void sa.app.setTitle('Recipe Book').catch(() => undefined);
   render();
 

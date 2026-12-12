@@ -1,6 +1,7 @@
 // Home Director shell integration (SA-2026-018): bottom nav, routing (deep links only navigate or prefill, T-66),
 // theme, toasts, Android Back (sheets close before tabs), live sync and the Today glance. Screens live in
 // checklist-view.ts, chores-view.ts and assets-view.ts (Appliances); text only reaches the DOM via dom.ts.
+import { applyTheme } from './theme.ts';
 import { assetsView, openAssetDetail, refreshDetail } from './assets-view.ts';
 import { choresView } from './chores-view.ts';
 import { h } from './dom.ts';
@@ -162,7 +163,7 @@ async function main(): Promise<void> {
   });
   render();
   const ctx = await sa.ready;
-  document.documentElement.dataset.theme = ctx.theme;
+  applyTheme(document.documentElement, ctx);
   await sa.app.setTitle('Home Director');
   sa.app.onBack(onBack);
   sa.app.onNavigate((e) => openRoute(e.route));

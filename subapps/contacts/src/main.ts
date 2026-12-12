@@ -2,6 +2,7 @@
 // cards with edit and touch logging, and the network graph (Supra---Contacts viewer). Reads and
 // writes only contacts_* through @superapp/sdk; everything works offline from the shell's mirror.
 // DOM is built with createElement/textContent only (HB-SEC-04).
+import { applyTheme } from './theme.ts';
 import { connect, BridgeError } from '@superapp/sdk';
 import { watchAll, type LoadState, type Watch } from './data.ts';
 import {
@@ -14,6 +15,12 @@ import {
   cardView,
   ALL_LENS,
   NETWORK_LABEL,
+  LIFE_CONTEXTS,
+  LIFE_CONTEXT_LABEL,
+  lifeContextsOf,
+  toggleLifeContext,
+  withLifeContexts,
+  type LifeContext,
   SEED_CONTEXTS,
   contextLabel,
   primaryContext,
@@ -1537,6 +1544,7 @@ function renderCard(m: Model, id: string, mode?: CardMode): Node[] {
   if (doc && e.kind === 'person') out.push(...(newsSinceTouchSection(m, id) ?? []));
   if (pendingAddEmail?.id === id && !mode) out.push(addEmailNotice(m, id, pendingAddEmail.email));
   if (e.kind === 'person' && !mode) out.push(...contextNotice(m, id));
+  if (e.kind === 'person' && !mode) out.push(lifeContextChips(m, id));
   if (e.kind === 'person' && mode === 'contexts') out.push(contextsForm(m, id));
   if (e.kind === 'person' && mode === 'phone') out.push(phonePanel(m, e.title, id));
 
@@ -3171,6 +3179,37 @@ function lensControl(m: Model): HTMLElement | null {
   return h('div', { class: 'c-lens' }, h('label', { for: 'lens', class: 'c-label c-sr', text: 'Network' }), sel);
 }
 
+/**
+ * Calendar context (0.12.0): Work · Personal · Family · Events, one tap each, several allowed. A suggestion read
+ * from the person's network contexts shows pressed with a note and is saved only when the owner taps.
+ */
+function lifeContextChips(m: Model, id: string): HTMLElement {
+  const v = lifeContextsOf(m, id);
+  const sub = v.source === 'suggested' ? 'Suggested from their network context. Tap to keep or change.' : v.source === 'none' ? 'Not set. Agenda will list people with the same context first.' : '';
+  return h('div', { class: 'c-life', role: 'group', 'aria-labelledby': 'life-h', 'aria-describedby': sub ? 'life-sub' : null, 'data-testid': 'life-context', 'data-source': v.source },
+    h('span', { id: 'life-h', class: 'c-life-h', text: 'Calendar context' }),
+    h('div', { class: 'c-chips' },
+      ...LIFE_CONTEXTS.map((k) => h('button', { type: 'button', class: `c-life-chip life-${k}`, 'aria-pressed': v.contexts.includes(k) ? 'true' : 'false', 'data-testid': `life-${k}`, onclick: () => void setLifeContexts(m, id, toggleLifeContext(v.contexts, k), k) },
+        h('span', { class: 'c-life-dot', 'aria-hidden': 'true' }), LIFE_CONTEXT_LABEL[k]))),
+    sub ? h('p', { id: 'life-sub', class: 'c-row-sub', text: sub }) : null);
+}
+
+async function setLifeContexts(m: Model, id: string, next: LifeContext[], tapped: LifeContext): Promise<void> {
+  const e = m.entities.get(id);
+  if (!e) return;
+  const tags = withLifeContexts(e.tags, next);
+  try {
+    await sa.data.update(COLLECTIONS.entities, id, { tags });
+    applyLocal({ entity: { id, patch: { tags } } });
+    toast(next.length ? `Calendar context: ${next.map((k) => LIFE_CONTEXT_LABEL[k]).join(', ')}.` : 'Calendar context cleared.');
+    render(false);
+    document.querySelector<HTMLElement>(`[data-testid="life-${tapped}"]`)?.focus();
+  } catch (err) {
+    const code = err instanceof BridgeError ? err.code : 'UNKNOWN';
+    toast(`Couldn't save the calendar context (${code}). ${(err as Error).message}`, 'error');
+  }
+}
+
 /** The notice on a person's card: their context, and which account and channel to use. Nothing is chosen for you (ADR-007 §2.1). */
 function contextNotice(m: Model, id: string): Node[] {
   if (!m.contexts.length) return [];
@@ -3953,7 +3992,7 @@ window.addEventListener('pagehide', () => void activeFlush?.());
 
 async function main(): Promise<void> {
   const ctx = await sa.ready;
-  document.documentElement.dataset.theme = ctx.theme;
+  applyTheme(document.documentElement, ctx);
   await sa.app.ready();
   const { route } = await sa.app.getContext();
   if (route && route !== '/') pendingRoute = route;

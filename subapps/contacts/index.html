@@ -10,6 +10,14 @@
               --danger: #b3261e; --warning: #8a5300; --success: #1e7a3d; --focus: #2952cc; --tap: 48px; --r: 10px; }
       @media (prefers-color-scheme: dark) { :root:not([data-theme='light']) { --bg: #111317; --surface: #1c1f25; --text: #e7e9ee; --muted: #a3aab6; --border: #343943; --accent: #8fa8ff; --accent-text: #0b1020; --danger: #ffb4ab; --warning: #ffcc80; --success: #7dd99a; --focus: #8fa8ff; } }
       :root[data-theme='dark'] { --bg: #111317; --surface: #1c1f25; --text: #e7e9ee; --muted: #a3aab6; --border: #343943; --accent: #8fa8ff; --accent-text: #0b1020; --danger: #ffb4ab; --warning: #ffcc80; --success: #7dd99a; --focus: #8fa8ff; }
+      /* Veridian (SA-2026-015 tokens; Nick 2026-12-12, CD-14): painted when the shell sends the palette. WCAG AA on all three surfaces. */
+      :root[data-palette='veridian'] { --bg: #1a1e17; --surface: #252a23; --text: #e0e0d1; --muted: #a8ac9a; --border: #78826e; --accent: #daa520; --accent-text: #1a1e17; --danger: #f28b82; --warning: #e8a33d; --success: #6fcf97; --focus: #9ccbf2; }
+      /* Calendar context colours (0.12.0, Nick 2026-12-12; Google Calendar Blueberry, Cherry Blossom, Pumpkin, Eucalyptus).
+         --life-* is the edge-and-text-safe ink (>= 4.5:1 on --bg and --surface), --lifefill-* the swatch, --lifeon-* the text on it (>= 4.5:1). */
+      :root { --life-work: #3f51b5; --lifefill-work: #3f51b5; --lifeon-work: #ffffff; --life-personal: #d81b60; --lifefill-personal: #d81b60; --lifeon-personal: #ffffff; --life-family: #b85300; --lifefill-family: #ef6c00; --lifeon-family: #111827; --life-events: #007e72; --lifefill-events: #009688; --lifeon-events: #111827; }
+      @media (prefers-color-scheme: dark) { :root:not([data-theme='light']) { --life-work: #7582ca; --lifefill-work: #6777c3; --lifeon-work: #0b0e14; --life-personal: #e15286; --lifefill-personal: #df3875; --lifeon-personal: #0b0e14; --life-family: #ef6c00; --lifefill-family: #ef6c00; --lifeon-family: #0b0e14; --life-events: #039789; --lifefill-events: #009688; --lifeon-events: #0b0e14; } }
+      :root[data-theme='dark'] { --life-work: #7582ca; --lifefill-work: #6777c3; --lifeon-work: #0b0e14; --life-personal: #e15286; --lifefill-personal: #df3875; --lifeon-personal: #0b0e14; --life-family: #ef6c00; --lifefill-family: #ef6c00; --lifeon-family: #0b0e14; --life-events: #039789; --lifefill-events: #009688; --lifeon-events: #0b0e14; }
+      :root[data-palette='veridian'] { --life-work: #808cce; --lifefill-work: #7180c7; --lifeon-work: #1a1e17; --life-personal: #e46291; --lifefill-personal: #e44c84; --lifeon-personal: #1a1e17; --life-family: #ef6c00; --lifefill-family: #ef6c00; --lifeon-family: #1a1e17; --life-events: #19a094; --lifefill-events: #009688; --lifeon-events: #1a1e17; }
       * { box-sizing: border-box; } [hidden] { display: none !important; }
       body { font: 16px/1.45 system-ui, sans-serif; margin: 0; background: var(--bg); color: var(--text); }
       #app { display: flex; flex-direction: column; min-height: 100vh; }
@@ -38,6 +46,19 @@
       .c-notice { background: var(--surface); border-left: 4px solid var(--accent); border-radius: 6px; padding: 8px 12px; margin: 4px 0 10px; font-size: .92rem; }
       .c-notice .c-link { min-height: 0; padding: 0 2px; }
       .c-lens { margin: 0 0 8px; }
+      .c-life { margin: 4px 0 10px; }
+      .c-life-h { font-size: .8rem; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+      .c-life .c-chips { margin: 6px 0 4px; }
+      .c-life .c-row-sub { margin: 0; }
+      .c-life-chip { display: inline-flex; align-items: center; gap: 8px; border-radius: 999px; border: 2px solid var(--life); background: var(--surface); }
+      .c-life-dot { flex: none; width: 14px; height: 14px; border-radius: 50%; background: var(--lifefill); }
+      .c-life-chip[aria-pressed='true'] { background: var(--lifefill); color: var(--lifeon); font-weight: 600; }
+      .c-life-chip[aria-pressed='true'] .c-life-dot { width: 8px; height: 8px; background: var(--lifeon); }
+      .c-life[data-source='suggested'] .c-life-chip[aria-pressed='true'] { border-style: dashed; border-color: var(--text); }
+      .life-work { --life: var(--life-work); --lifefill: var(--lifefill-work); --lifeon: var(--lifeon-work); }
+      .life-personal { --life: var(--life-personal); --lifefill: var(--lifefill-personal); --lifeon: var(--lifeon-personal); }
+      .life-family { --life: var(--life-family); --lifefill: var(--lifefill-family); --lifeon: var(--lifeon-family); }
+      .life-events { --life: var(--life-events); --lifefill: var(--lifefill-events); --lifeon: var(--lifeon-events); }
       .c-lens select { width: 100%; }
       .c-ctx-row { display: grid; grid-template-columns: auto 1fr auto auto; gap: 8px; align-items: center; min-height: 44px; }
       .c-ctx-row input { width: 22px; height: 22px; min-height: 0; }

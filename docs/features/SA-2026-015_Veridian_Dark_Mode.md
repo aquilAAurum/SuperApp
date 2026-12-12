@@ -42,3 +42,45 @@ Give Supra a calmer, warm forest-and-cream dark theme (**Veridian**) inspired by
 - **VR-3 (Contrast Table):** Every token pair in `[data-theme='veridian']` meets ≥ 4.5:1 text / ≥ 3:1 non-text contrast (documented in D03 and verified in unit/token check).
 - **VR-4 (Subapps & System Bars):** Subapps receive `theme: 'dark'` when Veridian is active; Android system bars render `#1A1E17` in Veridian and `#000000` in Obsidian Dark.
 - **VR-5 (Performance & Reduced Motion):** Cold-start and local-write frame times remain within P2-1 baselines; transitions drop to `0s` when `prefers-reduced-motion: reduce` is enabled.
+
+---
+
+## 5. Addendum: subapps ready for Veridian (2026-12-12, subapp-only, zero APK)
+
+**Source:** Nick (2026-12-12): *the Veridian theme colours must carry through to subapps; they currently use dark.* Built by Jules with Qz, inside `subapps/**` only. No shell, contract, SDK, server or Android change.
+
+**Root cause (by design in R1, V-5 / VR-4).** The bridge cannot say "Veridian":
+
+- The welcome message types the theme as `theme: 'light' | 'dark'` (`packages/contracts/src/envelope.ts:24`).
+- `Shell.effectiveTheme()` (`apps/shell/src/shell.ts`, the method under "The bridge theme (V-5)") returns `isDarkTheme(choice, systemPrefersDark) ? 'dark' : 'light'`. `isDarkTheme()` (`apps/shell/src/core/theme.ts`) is true for `veridian`, `dark` and `system` on a dark phone, so Veridian and Obsidian both reach subapps as `'dark'`.
+- Every subapp then sets `document.documentElement.dataset.theme = ctx.theme`, and its stylesheet has only a light set and an Obsidian-like dark set. A subapp could not tell Veridian apart, so it painted Obsidian.
+
+The shell half is core work, deferred to Antigravity as **CD-14** in [the core backlog](../sprints/phase-2/Backlog_Core_Deferred_for_Antigravity.md).
+
+**Subapp half (built now, so no subapp change is needed when CD-14 ships):**
+
+- Each subapp has `src/theme.ts`: `paletteOf(ctx)` reads `ctx.palette` when the shell sends one (`'light' | 'dark' | 'veridian'`), else `ctx.theme` (which may also be `'veridian'`), else light. `applyTheme()` keeps `data-theme` as `light` or `dark`, so every existing dark rule still applies, and adds `data-palette="veridian"` for Veridian. Today's behaviour is unchanged: `'dark'` paints dark, `'light'` paints light.
+- Each stylesheet gains a `:root[data-palette='veridian']` token block after its dark block, using this PRD's Veridian values: canvas `#1A1E17`, card `#252A23`, raised `#2F352C`, cream text `#E0E0D1`, muted `#A8AC9A`, control outline `#78826E`, amber `#DAA520` with `#1A1E17` text, copper fill `#C4803F`, focus `#9CCBF2`, danger `#F28B82`, success `#6FCF97`, warning `#E8A33D`. Each subapp's data colours (protein, carbs, fat, strength, endurance, over-budget, weather watch) were re-picked to the Veridian family. Every text colour is at least 4.5:1 and every control or graphic at least 3:1 on all three Veridian surfaces (the lowest is muted on raised, 5.42:1).
+
+| Subapp | Version | Published |
+| :-- | :-- | :-- |
+| The Aerie | 0.2.1 | yes |
+| Contacts | 0.12.0 (also calendar context, SA-2026-007 §18) | yes |
+| EatWell | 1.1.2 | yes |
+| Hello (sample) | 1.1.1 | built into the APK only (it has no `published/` channel) |
+| Recipe Book | 0.3.1 | yes |
+| Stride | 0.1.1 (also the Agenda move fix, SA-2026-012 §7) | yes |
+| Home Director | 0.4.0 (also the people palette, SA-2026-018 §8) | yes |
+| Test checklist | 0.1.3 | yes |
+| Weather | 0.1.1 | yes |
+
+**Tests.** Each subapp has a `theme.test.ts` (light and dark unchanged; Veridian via `palette` or `theme`; the attributes it paints). The subapp E2E specs run axe (WCAG 2.1 AA) in Veridian over the same screens as their Light and Dark runs, by painting the palette the shell will send. The helper also checks that the canvas really is `#1A1E17`. Each test that does this first checks that the shell still sends `'dark'` today, so it records the gap. Covered: Aerie, EatWell (EW-10 screens), Recipe Book, Stride, Home Director, Test checklist, Weather, Contacts and Hello.
+
+**Acceptance once CD-14 ships:** with Settings → Theme → Veridian (or System on a dark phone), each subapp's background is `#1A1E17` with cream text; with Dark (Obsidian) it stays as today; with Light, unchanged.
+
+## Change log
+
+| Version | Date | Change |
+| :-- | :-- | :-- |
+| 1.0 | 2026-12-07 | Approved by Nick: Veridian as the fourth theme and the default dark; shell-only in R1 (V-5). |
+| 1.1 | 2026-12-12 | §5 addendum: Nick asked for Veridian in subapps. The root cause is V-5: the bridge sends `'dark'` for Veridian. All nine subapps are now ready: they read `palette`/`theme` and carry a Veridian token block, with axe in Veridian. The shell change is backlogged as CD-14. Jules with Qz. |

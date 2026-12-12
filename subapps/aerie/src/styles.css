@@ -56,6 +56,25 @@
   --color-domain-news: #a78bfa;
   --color-domain-news-mark: #8b5cf6;
 }
+/* Veridian (SA-2026-015 tokens; Nick 2026-12-12, CD-14): painted when the shell sends the palette. WCAG AA on all three surfaces. */
+:root[data-palette='veridian'] {
+  color-scheme: dark;
+  --color-bg: #1a1e17;
+  --color-surface: #252a23;
+  --color-surface-raised: #2f352c;
+  --color-border: #4a5245;
+  --color-text: #e0e0d1;
+  --color-text-muted: #a8ac9a;
+  --color-accent: #daa520;
+  --color-accent-fill: #c4803f;
+  --color-accent-text: #1a1e17;
+  --color-accent-soft: rgb(218 165 32 / 0.12);
+  --color-danger: #f28b82;
+  --color-warning: #e8a33d;
+  --color-focus: #9ccbf2;
+  --color-domain-news: #b9a4f0;
+  --color-domain-news-mark: #8f7ad6;
+}
 @media (prefers-reduced-motion: reduce) {
   :root { --motion-duration: 0s; }
 }

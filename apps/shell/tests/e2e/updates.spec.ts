@@ -6,8 +6,8 @@ import type { Page } from '@playwright/test';
 import { SERVER, expect, launchHello, signIn, test, type MockServer } from './fixtures.ts';
 
 // ADR-009: subapps pulled from the server's `subapps` collection, verified on the phone, applied on
-// the next start, rolled back when an update keeps crashing. The builtin Hello (1.1.0) is the base.
-const BUILTIN = new URL('../../public/builtin/hello/1.1.0/', import.meta.url).pathname;
+// the next start, rolled back when an update keeps crashing. The builtin Hello (1.1.1) is the base.
+const BUILTIN = new URL('../../public/builtin/hello/1.1.1/', import.meta.url).pathname;
 const hello = (page: Page) => page.frameLocator('iframe[data-app-id="hello"]');
 
 function publish(server: MockServer, version: string, html: string, opts: { sha?: string } = {}): void {
@@ -78,7 +78,7 @@ test.describe('subapp updates by pull', () => {
     publish(server, '1.2.0', builtinHtml().replace('Hello from a subapp', 'TAMPERED'), { sha: 'a'.repeat(64) });
     await checkForUpdates(page);
     await expect(page.getByText(/Update rejected: hello 1\.2\.0 \(SHA-256 does not match/)).toBeVisible();
-    await expect(managerRow(page, 'hello')).toContainText('1.1.0 · built-in');
+    await expect(managerRow(page, 'hello')).toContainText('1.1.1 · built-in');
   });
 
   test('an update that crashes twice within 60 s is rolled back to the builtin version', async ({ page, server }) => {
@@ -107,7 +107,7 @@ test.describe('App manager (SA-2026-005 S2)', () => {
     await openAppManager(page);
     const list = page.getByTestId('settings-subapps');
     for (const id of ['contacts', 'eatwell', 'hello']) await expect(list.locator(`[data-app-id="${id}"]`)).toBeVisible();
-    await expect(managerRow(page, 'hello')).toContainText('1.1.0 · built-in');
+    await expect(managerRow(page, 'hello')).toContainText('1.1.1 · built-in');
     // Hello is a bridge test app (ADR-012 #6): listed under its own sub-heading.
     await expect(page.getByRole('heading', { level: 2, name: 'Bridge test apps' })).toBeVisible();
     await expectNoAxeViolations(page);
@@ -115,7 +115,7 @@ test.describe('App manager (SA-2026-005 S2)', () => {
     await managerRow(page, 'hello').getByRole('button').click();
     const detail = page.getByTestId('app-detail');
     await expect(page.getByRole('heading', { level: 1, name: 'Hello' })).toBeFocused();
-    await expect(detail.getByTestId('detail-running')).toHaveText('1.1.0 · built-in');
+    await expect(detail.getByTestId('detail-running')).toHaveText('1.1.1 · built-in');
     await expect(detail.getByTestId('detail-previous')).toHaveText('None kept');
     await expect(detail.getByTestId('detail-sdk')).toContainText('OK');
     await expect(detail.getByTestId('detail-never')).toHaveText('—');
@@ -204,14 +204,14 @@ test.describe('App manager (SA-2026-005 S2)', () => {
     await managerRow(page, 'hello').getByRole('button').click();
     await expect(page.getByTestId('detail-previous')).toHaveText('None kept');
     const rollback = page.getByTestId('rollback');
-    await expect(rollback).toHaveText('Roll back to built-in 1.1.0');
+    await expect(rollback).toHaveText('Roll back to built-in 1.1.1');
     await expect(rollback).not.toHaveAttribute('aria-disabled', 'true');
     await expect(page.locator('#rollback-note')).toHaveText('Uses the copy built into Supra. Works offline.');
     const before = server.requests.filter((r) => r === 'GET /api/collections/subapps/records').length;
     await rollback.click(); // one tap (K5)
-    await expect(page.getByText("Hello rolled back to built-in 1.1.0. 1.2.0 won't be offered again.")).toBeVisible();
+    await expect(page.getByText("Hello rolled back to built-in 1.1.1. 1.2.0 won't be offered again.")).toBeVisible();
     expect(server.requests.filter((r) => r === 'GET /api/collections/subapps/records').length).toBe(before); // no server check
-    await expect(page.getByTestId('detail-running')).toHaveText('1.1.0 · built-in');
+    await expect(page.getByTestId('detail-running')).toHaveText('1.1.1 · built-in');
     await expect(page.getByTestId('detail-never')).toHaveText('1.2.0');
     await expect(page.getByTestId('rollback')).toHaveCount(0); // nothing further back
     await expect(page.getByTestId('toggle-app')).toBeFocused();
@@ -225,7 +225,7 @@ test.describe('App manager (SA-2026-005 S2)', () => {
     await openAppManager(page);
     await page.getByRole('button', { name: 'Check for updates' }).click();
     await expect(page.getByText('All subapps are up to date.')).toBeVisible();
-    await expect(managerRow(page, 'hello')).toContainText('1.1.0 · built-in');
+    await expect(managerRow(page, 'hello')).toContainText('1.1.1 · built-in');
     await leaveAppManager(page);
     await launchHello(page);
     await expect(hello(page).getByRole('heading', { level: 1 })).toHaveText('Hello from a subapp');

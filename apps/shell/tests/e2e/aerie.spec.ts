@@ -45,6 +45,17 @@ const axe = async (page: Page) => {
   expect(r.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`)).toEqual([]);
 };
 
+/** Veridian readiness (CD-14): the shell still sends 'dark' for Veridian, so the test paints the palette the subapp will get. */
+const paint = async (page: Page, frame: string, p: 'light' | 'dark' | 'veridian') => {
+  const html = page.frameLocator(frame).locator('html');
+  await html.evaluate((el, v) => {
+    if (v !== 'light') el.dataset.theme = 'dark';
+    if (v === 'veridian') el.dataset.palette = 'veridian';
+  }, p);
+  // Polled: a reduced-motion rule may give the change a 0.01 ms transition. #1A1E17 is the Veridian canvas.
+  if (p === 'veridian') await expect.poll(() => html.evaluate(() => getComputedStyle(document.body).backgroundColor)).toBe('rgb(26, 30, 23)');
+};
+
 test.describe('The Aerie R1', () => {
   test.use({ timezoneId: 'America/New_York' });
 
@@ -141,11 +152,12 @@ test.describe('The Aerie R1', () => {
     await expect(f.getByRole('button', { name: 'News', exact: true })).toHaveAttribute('aria-pressed', 'true');
   });
 
-  for (const theme of ['light', 'dark'] as const) {
+  for (const theme of ['light', 'dark', 'veridian'] as const) {
     test(`meets WCAG 2.1 AA in the ${theme} theme`, async ({ page }) => {
       await page.emulateMedia({ reducedMotion: 'reduce' });
-      await page.emulateMedia({ colorScheme: theme });
+      await page.emulateMedia({ colorScheme: theme === 'light' ? 'light' : 'dark' });
       await openAerie(page);
+      await paint(page, 'iframe[data-app-id="aerie"]', theme);
       const f = aerie(page);
       await axe(page);
       await f.getByRole('button', { name: 'News', exact: true }).click();

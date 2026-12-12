@@ -1,7 +1,7 @@
 {
   "id": "aerie",
   "name": "Aerie",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "sdk": ">=1.5 <2.0",
   "entry": "index.html",
   "formFactors": [
