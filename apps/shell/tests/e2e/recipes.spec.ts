@@ -261,11 +261,19 @@ test.describe('Recipe Book + EatWell bridge', () => {
     await expect(e.getByTestId('kcal-left')).toBeVisible({ timeout: 10_000 });
     await e.getByTestId('tab-plan').click();
     await expect(e.getByTestId('plan-item')).toHaveCount(2, { timeout: 15_000 });
+    const planned = await e.getByTestId('plan-item').count();
     await e.getByTestId('tab-list').click();
-    await expect.poll(() => e.getByTestId('grocery-item').count(), { timeout: 15_000 }).toBeGreaterThanOrEqual(4);
+    // Milk, pasta, green beans, garlic: one row each, never a second copy of a transfer.
+    await expect(e.getByTestId('grocery-item')).toHaveCount(4, { timeout: 15_000 });
     const groceries = await e.getByTestId('grocery-item').count();
+    // EatWell writes local-first; the shell's sync engine pushes to the server after a debounce (and later still under
+    // load), so the server catches up with what the list shows rather than matching it at once. Wait for exactly that.
+    await expect.poll(() => server.ops.liveRecords('eatwell_groceries').length, { timeout: 15_000 }).toBe(groceries);
+    await expect.poll(() => server.ops.liveRecords('eatwell_plan').length, { timeout: 15_000 }).toBe(planned);
+    // Appends once: after the push has landed, a further window brings no second write of the same transfer.
+    await page.waitForTimeout(1_500);
     expect(server.ops.liveRecords('eatwell_groceries').length).toBe(groceries);
-    const planned = server.ops.liveRecords('eatwell_plan').length;
+    expect(server.ops.liveRecords('eatwell_plan').length).toBe(planned);
 
     // Idempotent by transferId: reopening EatWell polls the same events again and adds nothing.
     await page.getByRole('button', { name: 'Back to launcher' }).click();
@@ -275,6 +283,10 @@ test.describe('Recipe Book + EatWell bridge', () => {
     await page.waitForTimeout(1_500);
     expect(server.ops.liveRecords('eatwell_groceries').length).toBe(groceries);
     expect(server.ops.liveRecords('eatwell_plan').length).toBe(planned);
+    // The local list agrees too (a replayed write would show here before it ever reached the server).
+    await eatwell(page).getByTestId('tab-list').click();
+    await expect(eatwell(page).getByTestId('grocery-item')).toHaveCount(groceries);
+    await eatwell(page).getByTestId('tab-today').click();
 
     // RB-8: saved Recipe Book recipes (core_recipes) appear in the food picker.
     await eatwell(page).getByRole('button', { name: 'Add food to Dinner' }).click();
