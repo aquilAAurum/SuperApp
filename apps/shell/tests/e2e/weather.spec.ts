@@ -32,6 +32,17 @@ const axe = async (page: Page) => {
   expect(r.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`)).toEqual([]);
 };
 
+/** Veridian readiness (CD-14): the shell still sends 'dark' for Veridian, so the test paints the palette the subapp will get. */
+const paint = async (page: Page, frame: string, p: 'light' | 'dark' | 'veridian') => {
+  const html = page.frameLocator(frame).locator('html');
+  await html.evaluate((el, v) => {
+    if (v !== 'light') el.dataset.theme = 'dark';
+    if (v === 'veridian') el.dataset.palette = 'veridian';
+  }, p);
+  // Polled: a reduced-motion rule may give the change a 0.01 ms transition. #1A1E17 is the Veridian canvas.
+  if (p === 'veridian') await expect.poll(() => html.evaluate(() => getComputedStyle(document.body).backgroundColor)).toBe('rgb(26, 30, 23)');
+};
+
 test.describe('Weather subapp', () => {
   test.use({ timezoneId: 'America/New_York' });
 
@@ -55,6 +66,21 @@ test.describe('Weather subapp', () => {
     await expect(f.getByTestId('weather-daily')).toContainText('Today');
     await axe(page);
     await page.screenshot({ path: 'test-results/weather-home.png', fullPage: true });
+  });
+
+  test('home meets WCAG 2.1 AA in Dark and in Veridian (CD-14 readiness)', async ({ page }) => {
+    await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
+    await openWeather(page);
+    const f = weather(page);
+    // Today the shell sends 'dark' while Veridian is showing (SA-2026-015 V-5); the subapp is ready for the palette.
+    await expect(f.locator('html')).toHaveAttribute('data-theme', 'dark');
+    await expect(f.locator('html')).not.toHaveAttribute('data-palette', /./);
+    for (const p of ['dark', 'veridian'] as const) {
+      await paint(page, 'iframe[data-app-id="weather"]', p);
+      await expect(f.getByText('Wind Advisory', { exact: true })).toBeVisible();
+      await axe(page);
+    }
+    expect(await f.locator('body').evaluate((el) => getComputedStyle(el).backgroundColor)).toBe('rgb(26, 30, 23)');
   });
 
   test('reports the phone position rounded to 0.01° through ops (§3.3, WX-7)', async ({ page, server }) => {

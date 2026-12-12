@@ -3,6 +3,7 @@
 // article), read and hidden items with swipe and Undo, a compact filter, and Sources and settings. Everything is read from aerie_* records the mini PC writes and the
 // phone mirrors, so it opens and reads offline; the app makes no network calls. DOM via
 // createElement/textContent only (HB-SEC-04): feed text is never parsed as markup.
+import { applyTheme } from './theme.ts';
 import { connect, BridgeError } from '@superapp/sdk';
 import './styles.css';
 import {
@@ -774,7 +775,7 @@ function openRoute(route: string): void {
 
 async function main(): Promise<void> {
   const ctx = await sa.ready;
-  document.documentElement.dataset.theme = ctx.theme;
+  applyTheme(document.documentElement, ctx);
   document.body.append(el('p', { id: 'toast', role: 'status', class: 'toast' }));
   state.api = ctx.apiVersion;
   await sa.sys

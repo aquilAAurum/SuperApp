@@ -1,6 +1,7 @@
 // Stride shell integration: bottom nav, routing (deep links only navigate), theme, toasts and Android Back.
 // Screens live in today.ts, checkin.ts, log.ts, plan.ts and trends.ts; text only reaches the DOM via dom.ts.
 
+import { applyTheme } from './theme.ts';
 import { checkinView, initCheckin } from './checkin.ts';
 import { h } from './dom.ts';
 import { publish } from './glance.ts';
@@ -163,7 +164,7 @@ async function main(): Promise<void> {
   ui.go = go;
   render();
   const ctx = await sa.ready;
-  document.documentElement.dataset.theme = ctx.theme;
+  applyTheme(document.documentElement, ctx);
   await sa.app.setTitle('Stride');
   sa.app.onBack(onBack);
   sa.app.onNavigate((e) => openRoute(e.route));
