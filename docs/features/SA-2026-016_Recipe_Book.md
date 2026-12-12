@@ -3,7 +3,7 @@
 **Feature ID:** SA-2026-016
 **Status:** Approved (Nick, 2026-12-08; RB-Q1..RB-Q6 accepted as recommended)
 - **Doc ID:** D02 (PRD) · **Producer:** Qz (`gemini-antigravity`) · **Consumers:** Anansi (D03), Mara (D04), Priya (D18), Jane, Jules, Russ, Kumi Wai
-- **Version:** 1.0 · **Date:** 2026-12-08 (EST)
+- **Version:** 1.1 · **Date:** 2026-12-12 (EST) (1.0 approved 2026-12-08; 1.1 adds the §9 addendum for Recipe Book `0.2.0`)
 - **Owner(s):** Qz (content), Nick (approval)
 - **Subapp id:** `recipes` · **Display name:** `Recipe Book` (`RB-Q1`)
 - **Depends on:** SA-2026-003 (data & sync), SA-2026-004 S4 (Share-to-Supra `share.receive`, `launcher.open`), SA-2026-005 (M5 inter-app message bus `bus.emit`/`bus.on` + `nav.open`), SA-2026-008 (EatWell menu planner, grocery list & trigger engine), ADR-009 (subapp updates by pull), ADR-017 / ADR-023 (Mini PC server-side fetch & SSRF hardening).
@@ -234,3 +234,64 @@ All synced collections carry standard Supra metadata (`owner`, `version`, `delet
 | **`RB-Q4`** | Event Planner grocery export default | **`Confirmed` host dishes by default** (excluding *"Guest bringing"*), with checkboxes to add `Maybe` items or untick pantry staples |
 | **`RB-Q5`** | Roadmap placement | **Bundled into P2-6 APK alongside Glanceable** (right after P2-5 Contacts v2) to share one Pixel APK install cycle |
 | **`RB-Q6`** | Personal Avoid List source of truth | **Shared `core_dietary_profile`** synced between EatWell and Recipe Book |
+
+---
+
+## 9. Addendum: Recipe Book 0.2.0 (2026-12-12, Zero APK)
+
+Nick's requests of 2026-12-12: move EatWell's recipes into Recipe Book as EatWell's Recipes page is retired, add ingredients by UPC/barcode, and search by ingredient. Built subapp-only (ADR-009): `subapps/recipes/**`, its E2E spec and this document. No shell, SDK, contracts, server or Android change.
+
+### 9.1 EatWell recipes → Recipe Book (RB-9, `RB-Q2`)
+
+**Where the data is.** EatWell keeps recipes in `eatwell_recipes` (migration `1764633600_eatwell_plan.js`): `name`, `yield_servings`, `ingredients` `[{ qty?, unit?, name }]`, `notes`, `favorite`, and per-serving `kcal`, `protein_g`, `carbs_g`, `fat_g`, `fiber_g`, `sugar_g`, `sodium_mg`.
+
+**Why a bus event, not a read.** The SDK's data scope admits only the app's own prefix (`recipes_*`) or `core_*` (`packages/contracts/src/methods.ts` `dataScope`), and a manifest may only declare its own prefix (`manifest.ts`), so Recipe Book cannot read `eatwell_recipes`, and should not. The sanctioned path already exists: EatWell emits the durable topic `eatwell.recipes.export` (declared in both manifests, ADR-024), and Recipe Book, which owns `recipes_recipes`, creates the rows. No shared collection, file or core change is needed.
+
+**Field mapping** (`subapps/recipes/src/bridge.ts`, unit-tested in `bridge.test.ts`):
+
+| EatWell | Recipe Book |
+| :-- | :-- |
+| `id` | record id `legacyRecipeId(id)`: 15 characters derived by hash, the same every time |
+| `name` | `title` (first 120 characters; a longer name is kept in full in the notes) |
+| `yield_servings` | `yield_servings` |
+| `ingredients[].qty / unit / name` | `ingredients[].qty / unit / name` (up to 100 lines; a name over 120 characters and any extra keys go into that line's `note`) |
+| `notes` | `notes` (up to 8000) |
+| `favorite` | `favorite` |
+| `kcal, protein_g, carbs_g, fat_g, fiber_g, sugar_g, sodium_mg` | `nutrition` `{ kcal, protein_g, carb_g, fat_g, fiber_g, sugar_g, sodium_mg }`, per serving, in the keys `core_recipes` and EatWell's picker read; shown in Cook View as *Per serving: …* and kept through edits |
+| any other plain field | appended to `notes` under *Kept from EatWell:* |
+| — | `tags: ["from EatWell"]`, `source_kind: manual`, `course`, `steps` empty |
+
+**Idempotent.** Re-running never makes a copy: (1) the record id is derived from the EatWell id; (2) `importPlan` skips ids already on the phone, including ones the owner deleted after the move (they are not brought back); (3) the shell refuses a second create of the same id (`CONFLICT`), which counts as *already moved*; (4) each handled event is acked, and the bus treats a repeated `transferId` as the same event.
+
+**Trigger (simplest safe option).** Recipe Book imports **automatically**: every launch polls the waiting `eatwell.recipes.export` events and a live listener takes new ones; the toast reads *Added N recipes from EatWell.* No one-time marker is kept because the un-acked event queue *is* the marker: an acked event is never offered again, a failed write leaves its event un-acked so the next launch retries, and a marker could only hide a later send. **Manual:** *+ Add → Import from EatWell* polls again and says *Nothing new from EatWell.* (with *Open EatWell*), *Already moved. Nothing was duplicated.*, or how many it added.
+
+**Sender side (EatWell, not in this change).** Only EatWell can start a send. Until 0.2.0 that was EatWell's *Move legacy recipes to Recipe Book* button on its Recipes page. With that page retired, EatWell needs another sender: the recommended, subapp-only change in EatWell is to call its existing `moveLegacyRecipes()` once on launch when `legacyRecipes(raw.recipes)` is not empty (a one-time marker in EatWell is optional, since Recipe Book dedupes), and keep a manual *Send recipes to Recipe Book* action elsewhere (for example Settings). EatWell's `legacyExportPayloads` currently trims `notes` to 2000 characters, sends at most 60 ingredient lines, and leaves out `fiber_g`, `sugar_g` and `sodium_mg`; Recipe Book 0.2.0 already accepts all of these, so widening the sender is enough for a lossless move.
+
+### 9.2 Ingredients by UPC / barcode
+
+- Draft Review → **+ Add by barcode**: type the numbers (8 to 14 digits; spaces and dashes are ignored) or **Scan with camera** (a photo read by the browser's `BarcodeDetector`, as in EatWell). The lookup is EatWell's: `sa.food.lookup` through the owner's server (Open Food Facts, ADR-017); only the barcode leaves the phone. The reader is copied into `subapps/recipes/src/upc.ts`, because subapps import only `@superapp/sdk` and shared packages, never each other.
+- The new line takes the product name and carries `product: { upc, name, brand, per100 { kcal, protein_g, carbs_g, fat_g, fiber_g?, sugar_g?, sodium_mg? }, serving { label, grams }, label[] }` inside the `ingredients` JSON (no schema change). The cook sets the amount. The line shows `UPC … · brand · name · kcal per 100 g · serving` in Draft Review and Cook View.
+- Label ingredients (at most 30 lines, 600 characters) are scanned by the FODMAP, allergen and avoid-list engine, so *Greek yogurt* is flagged for milk from its label. If a recipe would pass the 32 KB `ingredients` field, label lists are dropped first, then product names that repeat the line name; past that, Save explains instead of failing.
+- Unknown barcode: *Add with barcode* keeps the UPC on a line whose name the cook types. Store-only SKUs that are not UPC/EAN numbers cannot be looked up (no service knows them).
+- Manifest: optional scopes `food.lookup` (granted by declaring) and `files.read` (asked on first scan). The button appears only when the shell reports `food.lookup` (API 1.5).
+
+### 9.3 Search by ingredient
+
+The Library search is case-insensitive and matches parts of words. Every word typed must appear in the title, a tag, or an ingredient's name, note, product name, brand or UPC, so *garlic rice* finds a dish with both. A barcode typed with spaces or dashes matches its digits. When a recipe is listed because of an ingredient, its row says *Has: …*. The hint under the box reads *Title, tag, ingredient, product or barcode*.
+
+### 9.4 Fix
+
+*Open EatWell* after Send to Menu / Send to Groceries opened `superapp://eatwell/plan` and `/groceries`, which EatWell does not declare, so the shell refused them. It now opens EatWell's root, which needs no declaration (SA-2026-005 Q-7).
+
+### 9.5 Tests
+
+Unit: `bridge.test.ts` (mapping, kept fields, bad rows, idempotency across repeats, replays and deletes) and `upc.test.ts` (barcode cleaning, product on the line, round trip, 32 KB fit, label flags, search). E2E (`apps/shell/tests/e2e/recipes.spec.ts`): three overlapping export events seeded into `core_events` import as exactly two recipes with every field mapped, all events acked, nothing added by *Import from EatWell* or on reopen; barcode add (known and unknown), save, Cook View, and search by ingredient, brand and UPC, with axe on the barcode dialog.
+
+---
+
+## Change log
+
+| Version | Date | Change |
+| :-- | :-- | :-- |
+| 1.1 | 2026-12-12 | §9 addendum for Recipe Book `0.2.0` (Zero APK): EatWell recipe import over `eatwell.recipes.export` with full field mapping, automatic plus manual *Import from EatWell*, idempotent by derived ids; ingredients by UPC/barcode through `food.lookup` with the product stored on the line; search by ingredient, product, brand and UPC; *Open EatWell* opens EatWell's root. Sender-side follow-up for EatWell recorded in §9.1 |
+| 1.0 | 2026-12-08 | Approved by Nick; `RB-Q1`..`RB-Q6` accepted as recommended |

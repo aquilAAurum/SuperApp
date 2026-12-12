@@ -11,13 +11,44 @@ export type Course = (typeof COURSES)[number];
 
 export type SourceKind = 'web' | 'youtube' | 'paste' | 'manual';
 
+/** Label nutrients per 100 g (sodium in mg), as the packaged-food lookup returns them (contracts `FoodProduct`). */
+export interface Per100 {
+  kcal: number;
+  protein_g?: number;
+  carbs_g?: number;
+  fat_g?: number;
+  fiber_g?: number;
+  sugar_g?: number;
+  sodium_mg?: number;
+}
+
+/** A packaged product an ingredient was added from by barcode (UPC/EAN). Stored inside the ingredient line. */
+export interface ProductInfo {
+  /** 8 to 14 digits, no spaces. */
+  upc: string;
+  /** Product name and brand from the label (may be empty when the barcode was unknown). */
+  name?: string;
+  brand?: string;
+  per100?: Per100;
+  serving?: { label: string; grams: number };
+  /** Label ingredients, capped, so allergen and trigger checks can see inside the package. */
+  label?: string[];
+}
+
 export interface Ingredient {
   qty?: number;
   unit?: string;
   name: string;
   note?: string;
   group?: string;
+  product?: ProductInfo;
 }
+
+/** Per-serving nutrition, in the keys the core_recipes projection and EatWell's picker read (`carb_g`). */
+export const NUTRITION_KEYS = ['kcal', 'protein_g', 'carb_g', 'fat_g', 'fiber_g', 'sugar_g', 'sodium_mg'] as const;
+export type NutritionKey = (typeof NUTRITION_KEYS)[number];
+export type RecipeNutrition = Partial<Record<NutritionKey, number>>;
+export const NUTRITION_MAX: Record<NutritionKey, number> = { kcal: 20000, protein_g: 2000, carb_g: 2000, fat_g: 2000, fiber_g: 1000, sugar_g: 2000, sodium_mg: 100000 };
 
 export interface Step {
   text: string;
@@ -40,6 +71,8 @@ export interface Recipe {
   notes: string;
   dietary_notes: string;
   favorite: boolean;
+  /** Per serving; kept from EatWell's legacy recipes (RB-9) and carried through edits. */
+  nutrition?: RecipeNutrition;
 }
 
 /** What the Draft Review sheet edits and `data.create` saves (no id yet). */
@@ -51,6 +84,78 @@ export const LIMITS = { title: 120, ingredient: 120, step: 500, servingsMax: 99 
 
 const str = (v: unknown, max = 8000): string => (typeof v === 'string' ? v.slice(0, max) : '');
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : null);
+const inRange = (v: unknown, max: number): number | undefined => (typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= max ? v : undefined);
+
+export const PRODUCT_LIMITS = { name: 120, brand: 80, servingLabel: 60, labelItems: 30, labelItem: 80, labelChars: 600 } as const;
+export const UPC_PATTERN = /^\d{8,14}$/;
+
+/** Typed barcode text → digits, or null when it is not 8 to 14 digits once spaces and dashes are gone. */
+export function cleanUpc(text: string): string | null {
+  const t = text.replace(/[\s-]/g, '');
+  return UPC_PATTERN.test(t) ? t : null;
+}
+
+/** Label ingredients, bounded by count, length and total size (the ingredients JSON field is 32 KB per recipe). */
+export function capLabel(lines: readonly unknown[]): string[] {
+  const out: string[] = [];
+  let total = 0;
+  for (const l of lines.slice(0, PRODUCT_LIMITS.labelItems)) {
+    const t = typeof l === 'string' ? l.replace(/\s+/g, ' ').trim().slice(0, PRODUCT_LIMITS.labelItem) : '';
+    if (!t) continue;
+    if (total + t.length > PRODUCT_LIMITS.labelChars) break;
+    out.push(t);
+    total += t.length;
+  }
+  return out;
+}
+
+/** Defensive read of a stored or looked-up product; null when it has no valid barcode. */
+export function normalizeProduct(v: unknown): ProductInfo | null {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return null;
+  const p = v as Record<string, unknown>;
+  const upc = typeof p.upc === 'string' ? cleanUpc(p.upc) : null;
+  if (!upc) return null;
+  const out: ProductInfo = { upc };
+  const name = str(p.name, PRODUCT_LIMITS.name).trim();
+  const brand = str(p.brand, PRODUCT_LIMITS.brand).trim();
+  if (name) out.name = name;
+  if (brand) out.brand = brand;
+  if (p.per100 && typeof p.per100 === 'object') {
+    const n = p.per100 as Record<string, unknown>;
+    const kcal = inRange(n.kcal, 1000);
+    if (kcal !== undefined) {
+      const per: Per100 = { kcal };
+      for (const [k, max] of [['protein_g', 100], ['carbs_g', 100], ['fat_g', 100], ['fiber_g', 100], ['sugar_g', 100], ['sodium_mg', 100_000]] as const) {
+        const x = inRange(n[k], max);
+        if (x !== undefined) per[k] = x;
+      }
+      out.per100 = per;
+    }
+  }
+  if (p.serving && typeof p.serving === 'object') {
+    const s = p.serving as Record<string, unknown>;
+    const label = str(s.label, PRODUCT_LIMITS.servingLabel).trim();
+    const grams = num(s.grams);
+    if (label && grams !== null && grams <= 100_000) out.serving = { label, grams };
+  }
+  if (Array.isArray(p.label)) {
+    const label = capLabel(p.label);
+    if (label.length) out.label = label;
+  }
+  return out;
+}
+
+/** Per-serving nutrition with only known keys in range; undefined when nothing is left. `carbs_g` is read as `carb_g`. */
+export function normalizeNutrition(v: unknown): RecipeNutrition | undefined {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return undefined;
+  const n = v as Record<string, unknown>;
+  const out: RecipeNutrition = {};
+  for (const k of NUTRITION_KEYS) {
+    const x = inRange(k === 'carb_g' ? (n.carb_g ?? n.carbs_g) : n[k], NUTRITION_MAX[k]);
+    if (x !== undefined) out[k] = x;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
 
 /** Defensive read of a synced row: anything malformed becomes an empty field, never a crash. */
 export function normalizeRecipe(row: unknown): Recipe {
@@ -66,6 +171,8 @@ export function normalizeRecipe(row: unknown): Recipe {
     if (str(i.unit, 20)) out.unit = str(i.unit, 20);
     if (str(i.note, 200)) out.note = str(i.note, 200);
     if (str(i.group, 80)) out.group = str(i.group, 80);
+    const product = normalizeProduct(i.product);
+    if (product) out.product = product;
     return [out];
   });
   const steps: Step[] = (Array.isArray(r.steps) ? r.steps : []).flatMap((x: unknown) => {
@@ -77,6 +184,7 @@ export function normalizeRecipe(row: unknown): Recipe {
     return [typeof t === 'number' && Number.isInteger(t) && t >= 0 && t < 86_400 ? { text, timestamp_s: t } : { text }];
   });
   const kind = r.source_kind;
+  const nutrition = normalizeNutrition(r.nutrition);
   return {
     id: str(r.id, 40),
     title: str(r.title, LIMITS.title) || 'Untitled recipe',
@@ -93,6 +201,7 @@ export function normalizeRecipe(row: unknown): Recipe {
     notes: str(r.notes),
     dietary_notes: str(r.dietary_notes, 2000),
     favorite: r.favorite === true,
+    ...(nutrition ? { nutrition } : {}),
   };
 }
 
@@ -118,13 +227,73 @@ export function toRecord(r: RecipeInput): Record<string, unknown> {
   if (r.yield_servings !== null) out.yield_servings = r.yield_servings;
   if (r.prep_min !== null) out.prep_min = r.prep_min;
   if (r.cook_min !== null) out.cook_min = r.cook_min;
+  if (r.nutrition && Object.keys(r.nutrition).length) out.nutrition = r.nutrition;
+  out.ingredients = fitIngredients(out.ingredients as Ingredient[]);
   return out;
+}
+
+/** The ingredients JSON field holds 32 KB (server migration 1766700000). */
+export const INGREDIENTS_MAX_BYTES = 32_000;
+const fits = (list: Ingredient[]): boolean => JSON.stringify(list).length <= INGREDIENTS_MAX_BYTES;
+
+/**
+ * Keeps barcode details inside the 32 KB field: label lists go first, then a product name that only repeats the
+ * line's name. The barcode, brand, nutrients and serving always stay. Past that, `saveBlocker` asks for fewer lines.
+ */
+export function fitIngredients(list: Ingredient[]): Ingredient[] {
+  if (fits(list)) return list;
+  const noLabels = list.map((i) => {
+    if (!i.product?.label) return i;
+    const { label: _label, ...product } = i.product;
+    return { ...i, product };
+  });
+  if (fits(noLabels)) return noLabels;
+  return noLabels.map((i) => {
+    if (!i.product?.name || i.product.name !== i.name) return i;
+    const { name: _name, ...product } = i.product;
+    return { ...i, product };
+  });
+}
+
+/** A new ingredient line from a barcode lookup: the label name, the product kept on the line, quantity left to the cook. */
+export function ingredientFromProduct(p: { barcode: string | null; name: string; brand: string; per100: Per100; serving: { label: string; grams: number } | null; ingredients: string[] }, code: string): Ingredient {
+  const product = normalizeProduct({ upc: p.barcode ?? code, name: p.name, brand: p.brand, per100: p.per100, serving: p.serving, label: p.ingredients }) ?? { upc: code };
+  const name = (product.name ?? '').slice(0, LIMITS.ingredient);
+  return { name, product };
+}
+
+/** "UPC 0818290011565 · Demo Dairy · 80 kcal per 100 g · 1 container (150 g)": the product line shown under an ingredient. */
+export function productLine(p: ProductInfo): string {
+  return [
+    `UPC ${p.upc}`,
+    p.brand ?? '',
+    p.name ?? '',
+    p.per100 ? `${round(p.per100.kcal, 0)} kcal per 100 g` : '',
+    p.serving ? `serving ${p.serving.label}` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
+/** "Per serving: 520 kcal · protein 30 g · carbs 60 g · fat 12 g". */
+export function nutritionLine(n: RecipeNutrition): string {
+  const parts: string[] = [];
+  if (n.kcal !== undefined) parts.push(`${round(n.kcal, 0)} kcal`);
+  const g = (k: NutritionKey, label: string, unit = 'g') => n[k] !== undefined && parts.push(`${label} ${round(n[k]!, 1)} ${unit}`);
+  g('protein_g', 'protein');
+  g('carb_g', 'carbs');
+  g('fat_g', 'fat');
+  g('fiber_g', 'fiber');
+  g('sugar_g', 'sugar');
+  g('sodium_mg', 'sodium', 'mg');
+  return parts.length ? `Per serving: ${parts.join(' · ')}` : '';
 }
 
 /** Why Save is disabled, or null when it can go ahead (B3). */
 export function saveBlocker(r: RecipeInput): string | null {
   if (!r.title.trim()) return 'Add a title and at least one ingredient or step';
   if (!r.ingredients.some((i) => i.name.trim()) && !r.steps.some((s) => s.text.trim())) return 'Add a title and at least one ingredient or step';
+  if (!fits(fitIngredients(r.ingredients))) return 'Too many ingredient details to save: remove some lines';
   return null;
 }
 
@@ -368,7 +537,9 @@ function kindOf(id: string): FlagKind {
   return 'Sensitivity';
 }
 
-const asFood = (ing: Ingredient): Scannable => ({ name: ing.name, ingredients: [ing.name] });
+/** What the engine scans for one line: its name, plus the package label when it was added by barcode. */
+const scanLines = (ing: Ingredient): string[] => [ing.name, ...(ing.product?.label ?? [])];
+const asFood = (ing: Ingredient): Scannable => ({ name: ing.name, ingredients: scanLines(ing) });
 
 /** Flags on one ingredient line, with the personal avoid list applied. */
 export function ingredientFlags(ing: Ingredient, avoid: readonly string[]): IngredientFlag[] {
@@ -406,7 +577,7 @@ export interface RecipeFlags {
 
 /** Recipe-level summary, from the same engine call EatWell and the server projection use. */
 export function recipeFlags(r: Pick<RecipeInput, 'title' | 'ingredients'>, avoid: readonly string[]): RecipeFlags {
-  const f = flagsFor({ name: r.title, ingredients: r.ingredients.map((i) => i.name) }, [...avoid]);
+  const f = flagsFor({ name: r.title, ingredients: r.ingredients.flatMap(scanLines) }, [...avoid]);
   return { fodmap: f.fodmap, flareSafe: f.flareSafe, allergenIds: f.allergenIds, avoidedIds: f.avoided.map((h) => h.id) };
 }
 
@@ -458,13 +629,44 @@ export function activeFilterNames(f: LibraryFilter): string[] {
   ];
 }
 
-/** Search (title, ingredient names, tags) + Course + Dietary pills (AND); favourites first, then A–Z. */
+/** Lower-case words of a search box; a typed barcode with spaces or dashes ("0 81829-00115 65") becomes one run of digits. */
+export function queryTerms(query: string): string[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return [];
+  if (/^[\d\s-]+$/.test(q) && /\d/.test(q)) return [q.replace(/[\s-]/g, '')];
+  return q.split(/\s+/).filter(Boolean);
+}
+
+/** The searchable text of one ingredient line: its name, note, and the product name, brand and barcode when present. */
+const ingredientTexts = (i: Ingredient): string[] => [i.name, i.note ?? '', i.product?.name ?? '', i.product?.brand ?? '', i.product?.upc ?? ''].map((t) => t.toLowerCase());
+
+/**
+ * Case-insensitive partial match: every word must appear in the title, a tag, or an ingredient
+ * (name, note, product name, brand or UPC). "garlic rice" finds a dish with both, in any field.
+ */
+export function matchesQuery(r: Pick<Recipe, 'title' | 'tags' | 'ingredients'>, query: string): boolean {
+  const terms = queryTerms(query);
+  if (!terms.length) return true;
+  const hay = [r.title.toLowerCase(), ...r.tags.map((t) => t.toLowerCase()), ...r.ingredients.flatMap(ingredientTexts)];
+  return terms.every((t) => hay.some((x) => x.includes(t)));
+}
+
+/** The ingredient lines a search matched (by name, product or UPC), to show why a recipe is listed. Empty when the title says it all. */
+export function ingredientHits(r: Pick<Recipe, 'title' | 'tags' | 'ingredients'>, query: string): string[] {
+  const terms = queryTerms(query);
+  if (!terms.length) return [];
+  const title = r.title.toLowerCase();
+  const left = terms.filter((t) => !title.includes(t));
+  if (!left.length) return [];
+  return r.ingredients.filter((i) => ingredientTexts(i).some((x) => left.some((t) => x.includes(t)))).map((i) => i.name || i.product?.name || `UPC ${i.product?.upc ?? ''}`);
+}
+
+/** Search (title, tags, ingredients incl. product and UPC) + Course + Dietary pills (AND); favourites first, then A–Z. */
 export function filterRecipes(recipes: Recipe[], f: LibraryFilter, avoid: readonly string[]): Recipe[] {
-  const q = f.query.trim().toLowerCase();
   const out = recipes.filter((r) => {
     if (f.course && r.course !== f.course) return false;
     if (f.favorites && !r.favorite) return false;
-    if (q && !(r.title.toLowerCase().includes(q) || r.tags.some((t) => t.toLowerCase().includes(q)) || r.ingredients.some((i) => i.name.toLowerCase().includes(q)))) return false;
+    if (!matchesQuery(r, f.query)) return false;
     if (f.lowFodmap || f.flareSafe || f.avoidClear || f.excludeAllergens.length) {
       const fl = recipeFlags(r, avoid);
       if (f.lowFodmap && fl.fodmap !== 'low') return false;

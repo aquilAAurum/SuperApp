@@ -1,6 +1,6 @@
 {
   "name": "@superapp/subapp-recipes",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Recipe Book: import from a web page, YouTube or pasted text, cook with a serving scaler, and see FODMAP/allergen flags (SA-2026-016).",
   "license": "UNLICENSED",
