@@ -9,6 +9,7 @@ import { publish } from './glance.ts';
 import { checklistModel, checklistView, glanceItems } from './checklist-view.ts';
 import { setFamilyLabels } from './family.ts';
 import { refreshItemDetail } from './item-detail.ts';
+import { refreshManualPanel } from './manual-view.ts';
 import { closeAllSheets, closeTopSheet, initEditingMode, sheetOpen } from './sheet.ts';
 import { LIVE, S, TABS, assetById, consumeOwnEcho, loadAll, loadCapabilities, loadCollections, logCount, sa, ui, type Tab, type ToastOpts } from './store.ts';
 import { skeleton } from './widgets.ts';
@@ -39,6 +40,7 @@ function render(focusKey?: string): void {
   window.scrollTo(0, scroll);
   refreshDetail();
   refreshItemDetail();
+  refreshManualPanel();
   syncBack();
   if (S.ready) queuePublish();
 }

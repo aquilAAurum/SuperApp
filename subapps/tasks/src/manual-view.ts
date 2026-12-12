@@ -11,7 +11,10 @@ import { button, glyph, h } from './dom.ts';
 import { sanitizeText, type HomeAsset, type HomeTask } from './model.ts';
 import { parseManual, readParsed, summarize, type ParsedManual, type SectionKind } from './manual-parse.ts';
 import { extractPdfText } from './pdf-text.ts';
-import { intervalWords } from './recur.ts';
+import { cadenceLabel } from './recur.ts';
+
+/** "Monthly", "Seasonal / Quarterly", "Every 6 months": the same words as the repeat button. */
+const every = (days: number): string => cadenceLabel({ recurrence_mode: 'after_completion', interval_days: days });
 import { openSheet, type SheetApi } from './sheet.ts';
 import { assetById, hasMethod, haptic, launch, logCount, newId, putAsset, putTask, sa, tasks, ui, type ManualRef } from './store.ts';
 import { chip, radios, twoStep, type Opt } from './widgets.ts';
@@ -200,7 +203,7 @@ export function manualsSection(a: HomeAsset & { manual_files?: ManualRef[] }): H
       'div',
       { class: 'row' },
       canUpload ? button('Add manual (PDF) or photo', () => void addManual(a.id), { class: 'secondary', 'data-k': 'add-manual' }) : null,
-      find ? button('Find it online', () => void launch(find), { class: 'link', 'aria-label': `Find the ${model} manual online (web search for the model number)` }) : null,
+      find ? button('Find it online', () => void launch(find), { class: 'link', 'aria-label': `Find it online: web search for the ${model} manual` }) : null,
     ),
   );
 }
@@ -245,7 +248,7 @@ async function addRoutines(assetId: string, list: ParsedManual['maintenance'], m
   }
   haptic();
   ui.render();
-  if (made.length) ui.toast(made.length === 1 ? `Added to the checklist: repeats ${intervalWords(made[0]!.interval_days!).toLowerCase()}.` : `Added ${made.length} repeating items to the checklist.`);
+  if (made.length) ui.toast(made.length === 1 ? `Added to the checklist: repeats ${every(made[0]!.interval_days!)}.` : `Added ${made.length} repeating items to the checklist.`);
 }
 
 function body(m: ParsedManual, view: View, a: HomeAsset, ref: ManualRef, st: { shown: number; jump: number | null }, api: SheetApi): HTMLElement[] {
@@ -267,7 +270,7 @@ function body(m: ParsedManual, view: View, a: HomeAsset, ref: ManualRef, st: { s
               'li',
               { class: 'card inner' },
               h('p', {}, h('strong', {}, r.title)),
-              h('p', { class: 'muted small' }, `${r.interval_days ? intervalWords(r.interval_days) : 'No set interval'} · page ${r.page}`),
+              h('p', { class: 'muted small' }, `${r.interval_days ? every(r.interval_days) : 'No set interval'} · page ${r.page}`),
               r.interval_days
                 ? added
                   ? chip('On the checklist', '✓')
@@ -309,7 +312,7 @@ function body(m: ParsedManual, view: View, a: HomeAsset, ref: ManualRef, st: { s
               {},
               ...m.toc.map((t) =>
                 h('li', {}, t.page
-                  ? button(`${t.title} · page ${t.page}`, () => { st.jump = t.page; st.shown = Math.max(st.shown, t.page! + 1); setView('text'); }, { class: 'link', 'aria-label': `${t.title}, go to page ${t.page}` })
+                  ? button(`${t.title} · page ${t.page}`, () => { st.jump = t.page; st.shown = Math.max(st.shown, t.page! + 1); setView('text'); }, { class: 'link' })
                   : h('p', {}, t.title)),
               ),
             ),
@@ -327,7 +330,7 @@ function body(m: ParsedManual, view: View, a: HomeAsset, ref: ManualRef, st: { s
       const shop = hasMethod('launcher.open') && a.model_number ? amazonSearchUrl(a.make, a.model_number, 'replacement parts') : null;
       return keep([
         h('div', { class: 'card inner' }, summaryChips(s)),
-        m.maintenance.length ? h('div', { class: 'stack' }, h('h3', {}, 'Routine maintenance'), h('ul', {}, ...m.maintenance.slice(0, 4).map((r) => h('li', {}, `${r.title}${r.interval_days ? ` (${intervalWords(r.interval_days).toLowerCase()})` : ''}`)))) : null,
+        m.maintenance.length ? h('div', { class: 'stack' }, h('h3', {}, 'Routine maintenance'), h('ul', {}, ...m.maintenance.slice(0, 4).map((r) => h('li', {}, `${r.title}${r.interval_days ? ` (${every(r.interval_days)})` : ''}`)))) : null,
         m.warranty.length ? h('div', { class: 'stack' }, h('h3', {}, 'Warranty & service'), lines(m.warranty.slice(0, 3))) : null,
         m.parts.length ? h('p', {}, `${m.parts.length} spare part${m.parts.length === 1 ? '' : 's'} with part numbers. See Parts.`) : null,
         h(
@@ -346,6 +349,12 @@ function body(m: ParsedManual, view: View, a: HomeAsset, ref: ManualRef, st: { s
 }
 
 const current = { view: 'summary' as View };
+let openPanel: SheetApi | null = null;
+
+/** Redraws an open manual panel after a data change (a routine added to the checklist shows "On the checklist"). */
+export function refreshManualPanel(): void {
+  openPanel?.redraw();
+}
 
 export function openManualPanel(assetId: string, fileId: string): void {
   const a = assetById(assetId);
@@ -377,7 +386,8 @@ export function openManualPanel(assetId: string, fileId: string): void {
       target?.scrollIntoView({ block: 'start' });
       target?.focus({ preventScroll: true });
     }
-  }, { side: true });
+  }, { side: true, onClose: () => { openPanel = null; } });
+  openPanel = api;
   void loadParsed(ref).then(
     (p) => {
       parsed = p;
