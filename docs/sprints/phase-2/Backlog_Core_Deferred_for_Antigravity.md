@@ -206,14 +206,14 @@ All fourteen: **owner Antigravity**, deferred by Nick on 2026-12-11/12. CD-7..CD
   2. Add `--color-ctx-work|personal|family|events` with fills.
   3. Remove `--color-cat-fyi` with CD-11.
   4. Extend the contrast unit test (`apps/shell/src/core/theme.test.ts`) to check every ink at least 4.5:1 on bg, surface and raised, and every swatch with its text at least 4.5:1.
-  5. Keep the mapping of Partner, Kid 1 and Kid 2 to Addy, Ryleigh and Kaylin (assumed from the order Nick gave; one-line swap if not).
+  5. Map Partner to Kaylin (Peacock), Kid 1 to Ryleigh (Amethyst) and Kid 2 to Addy (Banana), as Nick confirmed on 2026-12-12. This matches Home Director 0.4.1.
 
   | Token | Google colour | Swatch | Ink Light | Ink Dark | Ink Veridian |
   | :-- | :-- | :-- | :-- | :-- | :-- |
   | `cat-you` (Nick) | Sage | `#33B679` | `#237C52` | `#33B679` | `#33B679` |
-  | `cat-partner` (Addy) | Banana | `#F6BF26` | `#876915` | `#F6BF26` | `#F6BF26` |
+  | `cat-partner` (Kaylin) | Peacock | `#039BE5` | `#0274AC` | `#039BE5` | `#1AA4E7` |
   | `cat-kid1` (Ryleigh) | Amethyst | `#A26FB3` L · `#9E69AF` D · `#A472B5` V | `#8B5C9A` | `#A878B7` | `#B58DC2` |
-  | `cat-kid2` (Kaylin) | Peacock | `#039BE5` | `#0274AC` | `#039BE5` | `#1AA4E7` |
+  | `cat-kid2` (Addy) | Banana | `#F6BF26` | `#876915` | `#F6BF26` | `#F6BF26` |
   | `cat-family` | Pumpkin (orange) | `#EF6C00` | `#B35100` | `#EF6C00` | `#F17B19` |
   | `ctx-work` | Blueberry | `#3F51B5` L · `#6878C4` D · `#7280C8` V | `#3F51B5` | `#7985CB` | `#8E98D3` |
   | `ctx-personal` | Cherry Blossom | `#D81B60` L · `#DF3875` D · `#E24D84` V | `#D41A5E` | `#E3598B` | `#E876A0` |
@@ -221,7 +221,7 @@ All fourteen: **owner Antigravity**, deferred by Nick on 2026-12-11/12. CD-7..CD
   | `ctx-events` | Eucalyptus | `#009688` | `#007C71` | `#0A9A8D` | `#36ACA1` |
 
   `--color-cat-on`: `#111827` on Light swatches (white on Blueberry and Cherry Blossom), `#0B0E14` on Dark, `#1A1E17` on Veridian. Ratios were computed against the shell's surfaces: Light `#FFFFFF`, `#F5F7FA`, `#EEF1F6`; Dark `#0B0E14`, `#131822`, `#1C2333`; Veridian `#1A1E17`, `#252A23`, `#2F352C`. Every ink is at least 4.5:1, and every swatch is at least 4.5:1 with its text.
-- **Waiting subapps and interim:** Home Director 0.4.0 already uses these values for its Who chips, and Contacts 0.12.0 for its context chips (each checked against its own surfaces by a unit test that reads the shipped CSS). Until this ships, Agenda keeps its current family colours, so Agenda and Home Director differ.
+- **Waiting subapps and interim:** Home Director 0.4.1 already uses these values for its Who chips, and Contacts 0.12.0 for its context chips (each checked against its own surfaces by a unit test that reads the shipped CSS). Until this ships, Agenda keeps its current family colours, so Agenda and Home Director differ.
 - **Acceptance:**
   1. Today, Week, QuickAdd and the Event sheet show the new colours in all three themes; `theme.test.ts` checks the ratios above.
   2. Home Director's Who chips and Agenda's **For** chips show the same colour for the same person.

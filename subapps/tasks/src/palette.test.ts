@@ -36,8 +36,10 @@ describe('people palette: distinct and WCAG AA in light, dark and Veridian', () 
     });
   }
 
-  it('uses Nick\'s Google Calendar hues as the swatches (Sage, Banana, Amethyst, Peacock, Pumpkin)', () => {
-    expect(CATS.map((c) => dark[`--hd-catfill-${c}`])).toEqual(['#33b679', '#f6bf26', '#9e69af', '#039be5', '#ef6c00']);
+  // Nick confirmed the mapping 2026-12-12 (0.4.1): You Sage, Partner Peacock (Kaylin), Kid 1 Amethyst (Ryleigh),
+  // Kid 2 Banana (Addy), Family Pumpkin.
+  it('uses Nick\'s Google Calendar hues as the swatches (Sage, Peacock, Amethyst, Banana, Pumpkin)', () => {
+    expect(CATS.map((c) => dark[`--hd-catfill-${c}`])).toEqual(['#33b679', '#039be5', '#9e69af', '#f6bf26', '#ef6c00']);
     expect(new Set(CATS.map((c) => light[`--hd-catfill-${c}`])).size).toBe(5);
   });
 });

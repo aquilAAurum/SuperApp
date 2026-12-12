@@ -295,7 +295,7 @@ test.describe('Home Director subapp', () => {
     await expect(f.locator('.task')).toHaveCount(3);
   });
 
-  test('Who chips use the people palette (Sage, Banana, Amethyst, Peacock, Pumpkin): a pressed chip fills with the person\'s colour; axe is clean in Light, Dark and Veridian (0.4.0)', async ({ page, server }) => {
+  test('Who chips use the people palette (Sage, Peacock, Amethyst, Banana, Pumpkin): a pressed chip fills with the person\'s colour; axe is clean in Light, Dark and Veridian (0.4.1, mapping confirmed by Nick)', async ({ page, server }) => {
     await page.emulateMedia({ reducedMotion: 'reduce' });
     task(server, 'Take out recycling', { assignee: 'kid1', notes: '⟦x cat:partner⟧' });
     await openTasks(page);
@@ -311,9 +311,9 @@ test.describe('Home Director subapp', () => {
         else delete el.dataset.palette;
       }, p);
     const want = {
-      light: { 'Kid 1': 'rgb(162, 111, 179)', Partner: 'rgb(246, 191, 38)' },
-      dark: { 'Kid 1': 'rgb(158, 105, 175)', Partner: 'rgb(246, 191, 38)' },
-      veridian: { 'Kid 1': 'rgb(164, 114, 181)', Partner: 'rgb(246, 191, 38)' },
+      light: { 'Kid 1': 'rgb(162, 111, 179)', Partner: 'rgb(3, 155, 229)' },
+      dark: { 'Kid 1': 'rgb(158, 105, 175)', Partner: 'rgb(3, 155, 229)' },
+      veridian: { 'Kid 1': 'rgb(164, 114, 181)', Partner: 'rgb(3, 155, 229)' },
     } as const;
     for (const p of ['light', 'dark', 'veridian'] as const) {
       await paint(p);
